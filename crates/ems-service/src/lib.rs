@@ -52,6 +52,7 @@ pub mod config;
 #[cfg(feature = "postgres")]
 pub mod db;
 pub mod edge;
+pub mod envelope;
 pub mod health;
 pub mod http;
 pub mod mcp;
@@ -62,6 +63,7 @@ pub mod telemetry;
 #[cfg(feature = "testkit")]
 pub mod testdb;
 pub mod update;
+pub mod webhook;
 
 pub use auth::{Authority, Capabilities, Credentials, OperatorCredential, SiteScope};
 pub use config::{ConfigError, Secret, Settings, load, load_from};

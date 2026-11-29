@@ -885,7 +885,7 @@ async fn close_the_day(
                 Ok(closed) => carried.last_day = closed,
                 Err(error) => tracing::warn!(%error, %finished, "the closed day could not be kept"),
             }
-            let event = ems_events::Event::new(
+            let event = ems_service::envelope::Event::new(
                 ems_events::SITE_DAY_REPORTED,
                 format!("ems://sites/{site}"),
                 // Derived from what the report is *about*, so a box that
@@ -893,14 +893,18 @@ async fn close_the_day(
                 // sending a second (D110).
                 format!("{site}:{finished}"),
                 now,
+                site.as_str(),
                 &day,
             )
             .about(finished.to_string());
             match event.to_bytes() {
                 Ok(body) => {
-                    if let Err(error) =
-                        guard.queue_event(&event.id, ems_events::SITE_DAY_REPORTED, &body, now)
-                    {
+                    if let Err(error) = guard.queue_event(
+                        &event.id,
+                        ems_events::SITE_DAY_REPORTED.as_str(),
+                        &body,
+                        now,
+                    ) {
                         tracing::error!(%error, %finished, "the day report could not be queued");
                     } else {
                         tracing::info!(

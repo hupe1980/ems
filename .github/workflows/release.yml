@@ -290,7 +290,7 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           set -uo pipefail
-          for crate in ems-core ems-events ems-service ems-device \
+          for crate in ems-core ems-events ems-device \
                        ems-forecast ems-grid ems-sim ems-drv ems-flex \
                        ems-realtime ems-tariff ems-optimizer; do
             echo "::group::$crate"

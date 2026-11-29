@@ -70,7 +70,7 @@ ems-forecast  = { path = "crates/ems-forecast",  version = "0.10" }
 ems-optimizer = { path = "crates/ems-optimizer", version = "0.10" }
 ems-realtime  = { path = "crates/ems-realtime",  version = "0.10" }
 ems-events    = { path = "crates/ems-events",    version = "0.10" }
-ems-service   = { path = "crates/ems-service",   version = "0.10" }
+ems-service   = { path = "crates/ems-service" }
 ems-sim       = { path = "crates/ems-sim",       version = "0.10" }
 
 # Shared runtime dependencies

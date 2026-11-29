@@ -18,11 +18,14 @@ serde        = { workspace = true, optional = true }
 thiserror    = { workspace = true }
 time         = { workspace = true }
 uuid         = { workspace = true }
+schemars     = { workspace = true, optional = true }
 
 [features]
 default = ["serde"]
 ## Serialize/deserialize every public type.
 serde = ["dep:serde", "metering/serde", "uuid/serde", "time/serde-well-known"]
+## JSON Schema for the types that cross a wire between daemons (`report`).
+schemars = ["serde", "dep:schemars"]
 
 [dev-dependencies]
 serde_json = { workspace = true }

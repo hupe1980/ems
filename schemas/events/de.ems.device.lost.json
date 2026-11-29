@@ -16,21 +16,37 @@
   },
   "$id": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.device.lost.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "A configured asset stopped reporting",
   "properties": {
     "data": {
       "$ref": "#/$defs/DeviceLost"
     },
+    "datacategory": {
+      "const": "standard"
+    },
+    "dataclassification": {
+      "const": "confidential"
+    },
     "datacontenttype": {
       "const": "application/json"
+    },
+    "dataregulation": {
+      "const": "GDPR"
     },
     "dataschema": {
       "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.device.lost.json#/properties/data"
     },
     "id": {
+      "description": "Unique per `source`; a receiver deduplicates on the pair.",
+      "type": "string"
+    },
+    "partitionkey": {
+      "description": "The site the event is about; events with one key are ordered.",
       "type": "string"
     },
     "source": {
+      "description": "`ems://sites/<site>`",
       "type": "string"
     },
     "specversion": {
@@ -41,6 +57,7 @@
     },
     "time": {
       "format": "date-time",
+      "pattern": "Z$",
       "type": "string"
     },
     "type": {
@@ -53,8 +70,13 @@
     "source",
     "type",
     "time",
+    "datacontenttype",
     "dataschema",
-    "data"
+    "partitionkey",
+    "dataclassification",
+    "data",
+    "dataregulation",
+    "datacategory"
   ],
   "title": "de.ems.device.lost",
   "type": "object"

@@ -12,7 +12,7 @@ rust-version.workspace = true
 
 [dependencies]
 ems-core     = { workspace = true, features = ["serde"] }
-ems-events   = { workspace = true }
+ems-events   = { workspace = true, features = ["serde"] }
 ems-forecast = { workspace = true }
 ems-service  = { workspace = true, features = ["postgres"] }
 tokio-postgres    = { workspace = true }

@@ -1,260 +1,443 @@
-//! Event type constants, CloudEvents envelopes and Standard Webhooks signatures.
+//! The CloudEvents types EMS sends, and nothing else.
 //!
-//! Use [`ALL`] for the catalogue. [`SITE_DAY_REPORTED`] carries household
-//! KPIs to the fleet. [`SITE_DAY_CLOSED`] delivers a receipt to household
-//! subscribers. [`webhook`] authenticates the original event bytes.
+//! Every [`EventType`] is one that some EMS component actually puts on the wire.
+//! Each one carries:
+//!
+//! - its wire name (`de.ems.<aggregate>.<event>`, past tense),
+//! - the versioned JSON Schema its `data` follows ([`EventType::dataschema`]),
+//! - its data classification ([`EventType::classification`]),
+//! - whether it is personal data under the GDPR, and of which category
+//!   ([`EventType::personal_data`]).
+//!
+//! The sending path takes the last three from here, so no handler decides them.
+//!
+//! With default features the crate has no dependencies and no `std`. Enable
+//! `serde` for typed payloads ([`departure`]) and `schemars` for their schemas.
+//!
+//! # Filtering what arrives
+//!
+//! ```
+//! use ems_events::{EventType, Classification, matches};
+//!
+//! let received = "de.ems.grid.lpc.limit.received";
+//! let kind: EventType = received.parse().expect("an EMS type");
+//! assert!(matches("de.ems.grid.*", kind.as_str()));
+//! assert_eq!(kind.classification(), Classification::Confidential);
+//! assert!("de.ems.grid.lpc.limit.invented".parse::<EventType>().is_err());
+//! ```
 
+#![cfg_attr(not(feature = "serde"), no_std)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use core::fmt;
+use core::str::FromStr;
+
+#[cfg(feature = "serde")]
 pub mod departure;
-pub mod envelope;
-pub mod webhook;
 
-pub use envelope::{EnvelopeError, Event};
-pub use webhook::{Signed, WebhookError};
-
-// ── Grid ────────────────────────────────────────────────────────────────────
-
-/// A network operator's § 14a limit arrived.
-pub const GRID_LPC_LIMIT_RECEIVED: &str = "de.ems.grid.lpc.limit.received";
-/// A § 14a limit stopped applying.
-pub const GRID_LPC_LIMIT_RELEASED: &str = "de.ems.grid.lpc.limit.released";
-/// The link to the Energy Guard failed and the failsafe took over.
-pub const GRID_LPC_FAILSAFE_ENTERED: &str = "de.ems.grid.lpc.failsafe.entered";
-/// The failsafe was released, either by contact returning or by its own timer.
-pub const GRID_LPC_FAILSAFE_LEFT: &str = "de.ems.grid.lpc.failsafe.left";
-/// A § 9 EEG feed-in limit arrived.
-pub const GRID_LPP_LIMIT_RECEIVED: &str = "de.ems.grid.lpp.limit.received";
-/// A control event was recorded for the two-year evidence log, `[A1 7.3]`.
-pub const GRID_EVIDENCE_RECORDED: &str = "de.ems.grid.evidence.recorded";
-/// The commanded ceiling was below the minimum power owed, `[A1 4.5]`.
-pub const GRID_BELOW_MINIMUM_DETECTED: &str = "de.ems.grid.below-minimum.detected";
-
-// ── Settlement ──────────────────────────────────────────────────────────────
-
-/// A month's MiSpeL Abgrenzung was computed for a site, `[MiSpeL A1]`.
-pub const SETTLEMENT_MISPEL_ABGRENZUNG_COMPUTED: &str =
-    "de.ems.settlement.mispel.abgrenzung.computed";
-/// A year's MiSpeL Pauschal figures were computed for a site, `[MiSpeL A2]`.
-pub const SETTLEMENT_MISPEL_PAUSCHAL_COMPUTED: &str = "de.ems.settlement.mispel.pauschal.computed";
-/// A quarter hour was allocated over an energy-sharing community, § 42c EnWG.
-pub const SETTLEMENT_SHARING_ALLOCATED: &str = "de.ems.settlement.sharing.allocated";
-
-// ── Site ────────────────────────────────────────────────────────────────────
-
-/// A site was commissioned or re-configured.
-pub const SITE_CONFIGURED: &str = "de.ems.site.configured";
-/// A new plan was published by the optimiser.
-pub const SITE_PLAN_PUBLISHED: &str = "de.ems.site.plan.published";
-/// The optimiser could not produce a plan.
-pub const SITE_PLAN_FAILED: &str = "de.ems.site.plan.failed";
-/// A setpoint was issued to a device.
-pub const SITE_SETPOINT_ISSUED: &str = "de.ems.site.setpoint.issued";
-/// The measured grid power and the sum of the assets disagree.
-pub const SITE_BALANCE_DIVERGED: &str = "de.ems.site.balance.diverged";
-/// A box reported what one local day came to, `ems_core::report::DayKpis`.
-///
-/// Keyed by site and local day so a retransmission can update the original day.
-pub const SITE_DAY_REPORTED: &str = "de.ems.site.day.reported";
-/// A simulated household outlet reported departure evidence.
-pub const SITE_DEPARTURE_REHEARSED: &str = "de.ems.site.departure.rehearsed";
-/// A local day closed, as the household's receipt: whole cents, Wh and the
-/// § 14a lines. Sent to the systems a household subscribed, not to the fleet —
-/// a type of its own because its `data` is not [`SITE_DAY_REPORTED`]'s.
-pub const SITE_DAY_CLOSED: &str = "de.ems.site.day.closed";
-/// A goal the household set turned *tight* or *impossible*.
-pub const SITE_GOAL_AT_RISK: &str = "de.ems.site.goal.at-risk";
-
-// ── Devices ─────────────────────────────────────────────────────────────────
-
-/// A device was discovered on the local network.
-pub const DEVICE_DISCOVERED: &str = "de.ems.device.discovered";
-/// A device was paired and trusted.
-pub const DEVICE_PAIRED: &str = "de.ems.device.paired";
-/// A device stopped reporting.
-pub const DEVICE_LOST: &str = "de.ems.device.lost";
-/// A device refused a command.
-pub const DEVICE_COMMAND_REJECTED: &str = "de.ems.device.command.rejected";
-/// A device has not done what it was asked for ten minutes.
-pub const DEVICE_DEVIATION_DETECTED: &str = "de.ems.device.deviation.detected";
-
-// ── Tests ───────────────────────────────────────────────────────────────────
-
-/// Sent on request to check that a receiver hears the box and verifies it.
-pub const TEST_PING: &str = "de.ems.test.ping";
-
-// ── Tariffs and forecasts ───────────────────────────────────────────────────
-
-/// New prices are available for a site.
-pub const TARIFF_PUBLISHED: &str = "de.ems.tariff.published";
-/// A quarter hour with a negative day-ahead price is coming (§ 51 EEG).
-pub const TARIFF_NEGATIVE_PRICE_AHEAD: &str = "de.ems.tariff.negative-price.ahead";
-/// A new forecast is available.
-pub const FORECAST_PUBLISHED: &str = "de.ems.forecast.published";
-/// A forecast failed its calibration check.
-pub const FORECAST_MISCALIBRATED: &str = "de.ems.forecast.miscalibrated";
-
-// ── Flexibility ─────────────────────────────────────────────────────────────
-
-/// A site offered its flexibility to an aggregator.
-pub const FLEX_ENVELOPE_OFFERED: &str = "de.ems.flex.envelope.offered";
-/// An aggregator dispatched a site.
-pub const FLEX_DISPATCH_CONFIRMED: &str = "de.ems.flex.dispatch.confirmed";
-
-/// Every type in the catalogue.
-pub const ALL: &[&str] = &[
-    GRID_LPC_LIMIT_RECEIVED,
-    GRID_LPC_LIMIT_RELEASED,
-    GRID_LPC_FAILSAFE_ENTERED,
-    GRID_LPC_FAILSAFE_LEFT,
-    GRID_LPP_LIMIT_RECEIVED,
-    GRID_EVIDENCE_RECORDED,
-    GRID_BELOW_MINIMUM_DETECTED,
-    SETTLEMENT_MISPEL_ABGRENZUNG_COMPUTED,
-    SETTLEMENT_MISPEL_PAUSCHAL_COMPUTED,
-    SETTLEMENT_SHARING_ALLOCATED,
-    SITE_CONFIGURED,
-    SITE_PLAN_PUBLISHED,
-    SITE_PLAN_FAILED,
-    SITE_SETPOINT_ISSUED,
-    SITE_BALANCE_DIVERGED,
-    SITE_DAY_REPORTED,
-    SITE_DEPARTURE_REHEARSED,
-    SITE_DAY_CLOSED,
-    SITE_GOAL_AT_RISK,
-    DEVICE_DISCOVERED,
-    DEVICE_PAIRED,
-    DEVICE_LOST,
-    DEVICE_COMMAND_REJECTED,
-    DEVICE_DEVIATION_DETECTED,
-    TEST_PING,
-    TARIFF_PUBLISHED,
-    TARIFF_NEGATIVE_PRICE_AHEAD,
-    FORECAST_PUBLISHED,
-    FORECAST_MISCALIBRATED,
-    FLEX_ENVELOPE_OFFERED,
-    FLEX_DISPATCH_CONFIRMED,
-];
-
-/// Whether `candidate` is a catalogued event type.
-#[must_use]
-pub fn is_known(candidate: &str) -> bool {
-    ALL.contains(&candidate)
-}
-
-/// The prefix every hems event type starts with.
+/// The prefix every EMS event type starts with.
 pub const PREFIX: &str = "de.ems.";
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The `dataregulation` value of every event that carries personal data.
+pub const GDPR: &str = "GDPR";
 
-    #[test]
-    fn every_type_is_namespaced_and_lower_case() {
-        for t in ALL {
-            assert!(t.starts_with(PREFIX), "{t} is outside the namespace");
-            assert_eq!(*t, t.to_lowercase(), "{t} is not lower case");
-            assert!(
-                !t.contains('_'),
-                "{t} uses an underscore; the separator is '-'"
-            );
+/// A catalogued event type.
+///
+/// Only this crate can make one, so an envelope built from an `EventType` names
+/// a type that exists. Look one up from the wire with [`str::parse`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct EventType {
+    name: &'static str,
+    dataschema: &'static str,
+    classification: Classification,
+    personal: Option<PersonalData>,
+}
+
+impl EventType {
+    /// The wire name, the CloudEvents `type`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.name
+    }
+
+    /// The versioned URI of the schema `data` follows, the CloudEvents
+    /// `dataschema`. Receivers match it exactly.
+    #[must_use]
+    pub const fn dataschema(self) -> &'static str {
+        self.dataschema
+    }
+
+    /// How sensitive the event is, the `dataclassification` extension.
+    #[must_use]
+    pub const fn classification(self) -> Classification {
+        self.classification
+    }
+
+    /// The GDPR category when the event is about a household, its devices or
+    /// its meter: `datacategory`, with `dataregulation` set to [`GDPR`].
+    #[must_use]
+    pub const fn personal_data(self) -> Option<PersonalData> {
+        self.personal
+    }
+}
+
+impl fmt::Display for EventType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+impl AsRef<str> for EventType {
+    fn as_ref(&self) -> &str {
+        self.name
+    }
+}
+
+/// A string that names no catalogued event type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct UnknownEventType;
+
+impl fmt::Display for UnknownEventType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not an event type EMS sends")
+    }
+}
+
+impl core::error::Error for UnknownEventType {}
+
+impl FromStr for EventType {
+    type Err = UnknownEventType;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        ALL.iter()
+            .copied()
+            .find(|t| t.name == s)
+            .ok_or(UnknownEventType)
+    }
+}
+
+/// A value an extension attribute does not define.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct UnknownValue;
+
+impl fmt::Display for UnknownValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not a value the extension defines")
+    }
+}
+
+impl core::error::Error for UnknownValue {}
+
+/// The CloudEvents `dataclassification` extension's four levels.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Classification {
+    /// Anyone may read it.
+    Public,
+    /// The operator's own business, no household in it.
+    Internal,
+    /// About one household, its devices or its meter.
+    Confidential,
+    /// Would cause serious harm if disclosed.
+    Restricted,
+}
+
+impl Classification {
+    /// The wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Internal => "internal",
+            Self::Confidential => "confidential",
+            Self::Restricted => "restricted",
         }
     }
+}
 
-    #[test]
-    fn the_catalogue_has_no_duplicates() {
-        for (i, t) in ALL.iter().enumerate() {
-            assert!(!ALL[..i].contains(t), "{t} appears twice");
+impl FromStr for Classification {
+    type Err = UnknownValue;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "public" => Ok(Self::Public),
+            "internal" => Ok(Self::Internal),
+            "confidential" => Ok(Self::Confidential),
+            "restricted" => Ok(Self::Restricted),
+            _ => Err(UnknownValue),
         }
     }
+}
 
-    #[test]
-    fn lookup_works_both_ways() {
-        assert!(is_known(GRID_LPC_LIMIT_RECEIVED));
-        assert!(!is_known("de.ems.grid.lpc.limit.invented"));
+/// The `datacategory` of personal data under the GDPR.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum PersonalData {
+    /// Ordinary personal data: what a household consumed and when.
+    Standard,
+    /// Data whose disclosure needs extra care.
+    Sensitive,
+    /// Art. 9 GDPR special categories.
+    SpecialCategory,
+}
+
+impl PersonalData {
+    /// The wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Sensitive => "sensitive",
+            Self::SpecialCategory => "special-category",
+        }
     }
+}
+
+impl FromStr for PersonalData {
+    type Err = UnknownValue;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "standard" => Ok(Self::Standard),
+            "sensitive" => Ok(Self::Sensitive),
+            "special-category" => Ok(Self::SpecialCategory),
+            _ => Err(UnknownValue),
+        }
+    }
+}
+
+/// Declares each type once: the constant, its schema URI and its place in [`ALL`].
+macro_rules! catalogue {
+    ($( $(#[$doc:meta])* $id:ident = $name:literal, $class:ident $(, $personal:ident)?; )*) => {
+        $(
+            $(#[$doc])*
+            pub const $id: EventType = EventType {
+                name: $name,
+                dataschema: concat!(
+                    "https://hupe1980.github.io/ems/contracts/events/v1/", $name, ".json#/properties/data"
+                ),
+                classification: Classification::$class,
+                personal: catalogue!(@personal $($personal)?),
+            };
+        )*
+
+        /// Every type EMS sends, subscriber events first, then the fleet's.
+        pub const ALL: &[EventType] = &[$($id),*];
+    };
+    (@personal) => { None };
+    (@personal $p:ident) => { Some(PersonalData::$p) };
+}
+
+catalogue! {
+    // ── Sent to subscribers by hemsd ────────────────────────────────────────
+    /// hemsd: the network operator reduced the connection (§ 14a EnWG).
+    GRID_LPC_LIMIT_RECEIVED = "de.ems.grid.lpc.limit.received", Confidential, Standard;
+    /// hemsd: the § 14a reduction ended.
+    GRID_LPC_LIMIT_RELEASED = "de.ems.grid.lpc.limit.released", Confidential, Standard;
+    /// hemsd: the control box fell silent and the failsafe value applies.
+    GRID_LPC_FAILSAFE_ENTERED = "de.ems.grid.lpc.failsafe.entered", Confidential, Standard;
+    /// hemsd: the failsafe ended, by contact returning or by its own timer.
+    GRID_LPC_FAILSAFE_LEFT = "de.ems.grid.lpc.failsafe.left", Confidential, Standard;
+    /// hemsd: the § 9 EEG feed-in ceiling changed.
+    GRID_LPP_LIMIT_RECEIVED = "de.ems.grid.lpp.limit.received", Confidential, Standard;
+    /// hemsd: a configured device stopped reporting.
+    DEVICE_LOST = "de.ems.device.lost", Confidential, Standard;
+    /// hemsd: a device has not done what it was asked for ten minutes.
+    DEVICE_DEVIATION_DETECTED = "de.ems.device.deviation.detected", Confidential, Standard;
+    /// hemsd: a goal the household set turned *tight* or *impossible*.
+    SITE_GOAL_AT_RISK = "de.ems.site.goal.at-risk", Confidential, Standard;
+    /// hemsd: a local day closed — the household's receipt in whole cents and Wh.
+    SITE_DAY_CLOSED = "de.ems.site.day.closed", Confidential, Standard;
+    /// hemsd: sent on request to check that a receiver hears and verifies the box.
+    /// Its data is `{"test": true}`, so it carries no household data.
+    TEST_PING = "de.ems.test.ping", Internal;
+
+    // ── Sent to the fleet ───────────────────────────────────────────────────
+    /// hemsd → obsd: what one local day came to (`ems_core::report::DayKpis`),
+    /// keyed by site and day so a retransmission updates the original.
+    SITE_DAY_REPORTED = "de.ems.site.day.reported", Confidential, Standard;
+    /// hemsd (simulated household) → obsd: outlet evidence at departure
+    /// ([`departure::SimulatedDeparture`] with the `serde` feature).
+    SITE_DEPARTURE_REHEARSED = "de.ems.site.departure.rehearsed", Confidential, Standard;
 }
 
 /// Whether `event_type` matches a subscription `pattern`.
 ///
-/// A glob: `*` stands for any run of characters and `?` for one. So
-/// `de.ems.grid.*` wakes on every § 14a event and `*` on all of them.
+/// A glob: `*` stands for any run of characters and `?` for one, so
+/// `de.ems.grid.*` wakes on every grid event and `*` on all of them.
 ///
-/// The one matcher every subscription mechanism uses, for the reason [`ALL`]
-/// exists: a pattern written at the place that dispatches is one nobody can
-/// list, and a typo in one silently matches nothing — which looks exactly like a
-/// subscriber with nothing to say.
+/// Iterative with one backtrack point, no recursion and no allocation: time is
+/// bounded by the pattern's length times the type's, whatever the pattern.
 #[must_use]
 pub fn matches(pattern: &str, event_type: &str) -> bool {
-    if pattern == "*" {
-        return true;
-    }
-    // Iterative rather than recursive, with one backtrack point: a pattern is
-    // short and a stack overflow on a configuration string would be a poor way
-    // to learn that somebody wrote `**`.
-    let p: Vec<char> = pattern.chars().collect();
-    let v: Vec<char> = event_type.chars().collect();
+    let (p, v) = (pattern.as_bytes(), event_type.as_bytes());
     let (mut pi, mut vi) = (0usize, 0usize);
+    // After a `*`: where the pattern resumes, and where in the value it last tried.
     let mut star: Option<(usize, usize)> = None;
-
     while vi < v.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == v[vi]) {
+        let here = char_len(event_type, vi);
+        if pi < p.len() && p[pi] == b'?' {
             pi += 1;
-            vi += 1;
-        } else if pi < p.len() && p[pi] == '*' {
+            vi += here;
+        } else if pi < p.len() && p[pi] == b'*' {
+            pi += 1;
             star = Some((pi, vi));
-            pi += 1;
-        } else if let Some((sp, sv)) = star {
-            pi = sp + 1;
-            vi = sv + 1;
-            star = Some((sp, vi));
+        } else if pi < p.len() && pattern[pi..].starts_with(&event_type[vi..vi + here]) {
+            pi += here;
+            vi += here;
+        } else if let Some((resume, tried)) = star {
+            // Let the star swallow one more character of the value.
+            let next = tried + char_len(event_type, tried);
+            pi = resume;
+            vi = next;
+            star = Some((resume, next));
         } else {
             return false;
         }
     }
-    while pi < p.len() && p[pi] == '*' {
+    while pi < p.len() && p[pi] == b'*' {
         pi += 1;
     }
     pi == p.len()
 }
 
+/// The UTF-8 length of the character starting at byte `at`.
+fn char_len(s: &str, at: usize) -> usize {
+    s[at..].chars().next().map_or(1, char::len_utf8)
+}
+
 #[cfg(test)]
-mod subscription_patterns {
+mod tests {
+    extern crate std;
     use super::*;
+    use std::string::String;
+
+    #[test]
+    fn every_type_is_namespaced_lower_case_and_unique() {
+        for (i, t) in ALL.iter().enumerate() {
+            let name = t.as_str();
+            assert!(name.starts_with(PREFIX), "{name} is outside the namespace");
+            assert_eq!(name, name.to_lowercase(), "{name} is not lower case");
+            assert!(!name.contains('_'), "{name} uses '_'; the separator is '-'");
+            assert!(!ALL[..i].contains(t), "{name} appears twice");
+        }
+    }
+
+    #[test]
+    fn the_schema_uri_is_derived_from_the_name() {
+        assert_eq!(
+            SITE_DAY_CLOSED.dataschema(),
+            "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.closed.json#/properties/data"
+        );
+    }
+
+    #[test]
+    fn every_household_type_is_confidential_gdpr_standard() {
+        // CE-6: an event about one household is confidential personal data; one
+        // with no household in it says so rather than inheriting the default.
+        for t in ALL {
+            match t.classification() {
+                Classification::Confidential => {
+                    assert_eq!(t.personal_data(), Some(PersonalData::Standard), "{t}");
+                }
+                Classification::Internal => assert_eq!(*t, TEST_PING),
+                other => panic!("{t} is {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn lookup_works_both_ways() {
+        assert_eq!("de.ems.device.lost".parse(), Ok(DEVICE_LOST));
+        assert_eq!(
+            "de.ems.grid.lpc.limit.invented".parse::<EventType>(),
+            Err(UnknownEventType)
+        );
+        assert_eq!(std::format!("{DEVICE_LOST}"), "de.ems.device.lost");
+    }
+
+    #[test]
+    fn extension_values_round_trip_and_unknown_ones_are_refused() {
+        for c in [
+            Classification::Public,
+            Classification::Internal,
+            Classification::Confidential,
+            Classification::Restricted,
+        ] {
+            assert_eq!(c.as_str().parse(), Ok(c));
+        }
+        for p in [
+            PersonalData::Standard,
+            PersonalData::Sensitive,
+            PersonalData::SpecialCategory,
+        ] {
+            assert_eq!(p.as_str().parse(), Ok(p));
+        }
+        assert_eq!("secret".parse::<Classification>(), Err(UnknownValue));
+        assert_eq!("Confidential".parse::<Classification>(), Err(UnknownValue));
+    }
 
     #[test]
     fn a_family_wakes_on_everything_under_it() {
-        assert!(matches("de.ems.grid.*", GRID_LPC_LIMIT_RECEIVED));
-        assert!(matches("de.ems.grid.*", GRID_BELOW_MINIMUM_DETECTED));
-        assert!(!matches("de.ems.grid.*", SITE_DAY_REPORTED));
-        assert!(matches("*", SITE_DAY_REPORTED));
+        let grid: std::vec::Vec<_> = ALL
+            .iter()
+            .filter(|t| matches("de.ems.grid.*", t.as_str()))
+            .collect();
+        assert_eq!(grid.len(), 5);
+        assert!(!matches("de.ems.grid.*", SITE_DAY_REPORTED.as_str()));
+        assert!(matches("*", SITE_DAY_REPORTED.as_str()));
     }
 
     #[test]
     fn an_exact_pattern_wakes_on_one_type() {
-        assert!(matches(SITE_DAY_REPORTED, SITE_DAY_REPORTED));
-        assert!(!matches(SITE_DAY_REPORTED, SITE_PLAN_PUBLISHED));
+        assert!(matches(
+            "de.ems.site.day.reported",
+            "de.ems.site.day.reported"
+        ));
+        assert!(!matches(
+            "de.ems.site.day.reported",
+            "de.ems.site.day.closed"
+        ));
     }
 
     #[test]
     fn a_pattern_that_matches_nothing_in_the_catalogue_is_findable() {
-        // The reason this lives beside `ALL`: a subscription nobody can list is
-        // a subscriber that never runs, and that looks exactly like a
-        // subscriber with nothing to say.
         assert!(
-            !ALL.iter().any(|t| matches("de.ems.grid.lpc.limit", t)),
-            "the family needs its wildcard, and a test says so rather than a \
-             specialist silently never waking"
+            !ALL.iter()
+                .any(|t| matches("de.ems.grid.lpc.limit", t.as_str()))
         );
-        assert!(ALL.iter().any(|t| matches("de.ems.grid.lpc.*", t)));
+        assert!(ALL.iter().any(|t| matches("de.ems.grid.lpc.*", t.as_str())));
     }
 
     #[test]
     fn a_star_in_the_middle_backtracks_correctly() {
-        assert!(matches("de.*.day.reported", SITE_DAY_REPORTED));
-        assert!(matches("de.ems.*.reported", SITE_DAY_REPORTED));
-        assert!(!matches("de.ems.*.refused", SITE_DAY_REPORTED));
-        assert!(matches("de.ems.site.day.reporte?", SITE_DAY_REPORTED));
+        let day = "de.ems.site.day.reported";
+        assert!(matches("de.*.day.reported", day));
+        assert!(matches("de.ems.*.reported", day));
+        assert!(!matches("de.ems.*.refused", day));
+        assert!(matches("de.ems.site.day.reporte?", day));
+        assert!(matches("**", day));
+        assert!(matches("", ""));
+        assert!(!matches("", day));
+        assert!(matches("de.ems.site.day.*d", day));
+    }
+
+    #[test]
+    fn a_question_mark_is_one_character_not_one_byte() {
+        assert!(matches("gr?n", "grün"));
+        assert!(!matches("gr??n", "grün"));
+        assert!(matches("*ü*", "grün"));
+        assert!(matches("ü", "ü"));
+        assert!(!matches("ü", "u"));
+    }
+
+    #[test]
+    fn a_pathological_pattern_stays_bounded() {
+        // SR-175: alternating stars cannot drive exponential backtracking. With
+        // one backtrack point the work is at most |pattern| × |value| steps, so
+        // this returns at once; a recursive matcher would not return at all.
+        let pattern: String = "*a".repeat(32);
+        let value: String = "a".repeat(4095) + "b";
+        assert!(!matches(&pattern, &value));
+        assert!(matches(&pattern, &"a".repeat(4096)));
     }
 }

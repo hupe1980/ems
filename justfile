@@ -105,13 +105,17 @@ purity:
     #!/usr/bin/env bash
     set -uo pipefail
     pure="ems-core ems-device ems-drv ems-flex ems-grid ems-tariff ems-forecast ems-optimizer ems-realtime ems-events"
+    paths=""
+    for crate in $pure; do paths="$paths crates/$crate/src"; done
+    # The envelope and signing live in the daemon shell (D-018) but stay sans-I/O.
+    paths="$paths crates/ems-service/src/envelope.rs crates/ems-service/src/webhook.rs"
     fail=0
-    for crate in $pure; do
+    for path in $paths; do
         hits="$(grep -rn --include='*.rs' -E \
             'SystemTime::now|Instant::now|OffsetDateTime::now|std::(fs|env|net|process)|\bunsafe\b' \
-            "crates/$crate/src" 2>/dev/null | grep -vE ':[[:space:]]*(///|//!|//)' || true)"
+            "$path" 2>/dev/null | grep -vE ':[[:space:]]*(///|//!|//)' || true)"
         if [ -n "$hits" ]; then
-            echo "❌ $crate reached for ambient state:" >&2
+            echo "❌ $path reached for ambient state:" >&2
             echo "$hits" >&2
             fail=1
         fi

@@ -50,11 +50,11 @@ async fn main() -> anyhow::Result<()> {
     // Flattened to (site, secret) pairs: `verify` reports *which* key signed a
     // report, and the site beside it is how `obsd` learns who sent it rather
     // than believing what the payload claims (D114).
-    let mut secrets: Vec<(String, ems_events::webhook::Webhook)> = Vec::new();
+    let mut secrets: Vec<(String, ems_service::webhook::Webhook)> = Vec::new();
     for (site, keys) in &settings.webhook_secrets {
         for key in keys {
             let key = key.resolve_from_process()?;
-            let key = ems_events::webhook::parse_secret(&key)
+            let key = ems_service::webhook::parse_secret(&key)
                 .with_context(|| format!("invalid webhook secret for site {site}"))?;
             secrets.push((site.clone(), key));
         }
@@ -88,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
                 && token.trim() == token
                 && customers.authority_of(&token).is_none()
                 && readers.authority_of(&token).is_none()
-                && !ems_events::webhook::parse_secret(&token)
+                && !ems_service::webhook::parse_secret(&token)
                     .is_ok_and(|parsed| secrets.iter().any(|(_, key)| key == &parsed)),
             "customer token for {site} must be unique and separate from gateway and operator credentials"
         );

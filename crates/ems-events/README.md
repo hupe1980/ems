@@ -1,14 +1,41 @@
 # ems-events
 
-Event types, CloudEvents envelopes and Standard Webhooks signatures used by EMS producers and consumers.
+These are the CloudEvents types EMS sends. Each type has a name, a versioned schema URI and a data classification, and the crate includes a wildcard matcher. Use it to build your own service against EMS. It has no dependencies with default features, it is `no_std`, and its MSRV is 1.85.
 
-Use a catalogue constant for the CloudEvent `type`, for example `SITE_DAY_REPORTED` when a household reports its day to `obsd`. Types are past tense and use the `de.ems` namespace. `cargo xtask check-events` checks new event names against the catalogue.
+```console
+$ cargo add ems-events
+```
 
-The webhook signature covers the message ID, timestamp and exact body bytes. Verify those bytes before decoding the payload. The verifier accepts a set of secrets during key rotation and a caller-provided time for replay-window checks.
+```rust
+use ems_events::{EventType, matches};
 
-Parse a configured `whsec_<standard Base64>` secret encoding 24–64 bytes with `webhook::parse_secret` and pass the resulting SDK key to `sign`. Pass the original HTTP headers, body and receiver clock to `verify`. The SDK authenticates the message and enforces its five-minute window. EMS returns the index of the matching site key. The gateway publishes a versioned `dataschema` URI with each subscribed event. [Gateway schemas](https://github.com/hupe1980/ems/tree/main/schemas/events)
+let kind: EventType = "de.ems.grid.lpc.limit.received".parse()?;
+assert!(matches("de.ems.grid.*", kind.as_str()));
+assert_eq!(kind.dataschema(), "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.limit.received.json#/properties/data");
+# Ok::<(), ems_events::UnknownEventType>(())
+```
 
-[API reference](https://docs.rs/ems-events) · [Guide](https://hupe1980.github.io/ems/docs/services/)
+| Type | Sent by → to | Classification |
+|---|---|---|
+| `de.ems.grid.lpc.limit.received`, `…limit.released`, `…failsafe.entered`, `…failsafe.left` | gateway → subscribers | confidential · GDPR · standard |
+| `de.ems.grid.lpp.limit.received` | gateway → subscribers | confidential · GDPR · standard |
+| `de.ems.device.lost`, `de.ems.device.deviation.detected` | gateway → subscribers | confidential · GDPR · standard |
+| `de.ems.site.goal.at-risk`, `de.ems.site.day.closed` | gateway → subscribers | confidential · GDPR · standard |
+| `de.ems.test.ping` | gateway → subscribers | internal |
+| `de.ems.site.day.reported`, `de.ems.site.departure.rehearsed` | gateway → fleet | confidential · GDPR · standard |
+
+Every type in this list is sent by something, and `cargo xtask check-events` fails on any type nothing sends.
+
+Each event arrives with:
+
+- `dataschema`, its schema URI;
+- `partitionkey`, the site the event is about;
+- `dataclassification`;
+- `dataregulation` and `datacategory`, for personal data.
+
+Refuse an event that has a classification value you do not recognise. The schemas describe the whole envelope, and each one is closed against extra members. [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events) · [Events guide](https://hupe1980.github.io/ems/docs/api/#events-out)
+
+Enable `serde` for the typed `departure::SimulatedDeparture` payload, and `schemars` for its JSON Schema.
 
 ## License
 

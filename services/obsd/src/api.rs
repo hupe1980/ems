@@ -10,8 +10,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use ems_core::report::DayKpis;
-use ems_events::webhook::{self, WebhookError};
 use ems_service::auth::Credentials;
+use ems_service::webhook::{self, WebhookError};
 
 use crate::fleet::Fleet;
 use crate::store::Store;
@@ -184,20 +184,23 @@ async fn report(
         .to_owned();
 
     let event =
-        ems_events::Event::<DayKpis>::parse(&body, ems_events::SITE_DAY_REPORTED).map_err(|e| {
-            tracing::warn!(error = %e, "a signed report was not a day report");
-            StatusCode::BAD_REQUEST
-        })?;
+        ems_service::envelope::Event::<DayKpis>::parse(&body, ems_events::SITE_DAY_REPORTED)
+            .map_err(|e| {
+                tracing::warn!(error = %e, "a signed report was not a day report");
+                StatusCode::BAD_REQUEST
+            })?;
 
+    let partition = event.partitionkey;
     let day = event.data;
     // The key says who sent it; the payload says which household it is about.
     // They have to agree, or a box that holds a key can write a § 14a breach
     // onto a household that is not its own (D114). Refused as a `401` like every
     // other credential failure, because from outside it is one.
-    if day.site != signer {
+    if day.site != signer || partition != signer {
         tracing::warn!(
             signer,
             claimed = day.site,
+            partition,
             "a box signed a day for a household that is not its own"
         );
         return Err(StatusCode::UNAUTHORIZED);

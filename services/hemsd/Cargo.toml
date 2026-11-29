@@ -23,9 +23,9 @@ ems-device = { workspace = true, optional = true }
 uuid = { workspace = true }
 tokio-tungstenite = { version = "0.29", optional = true, default-features = false, features = ["connect"] }
 futures-util = { version = "0.3", optional = true, features = ["sink"] }
-ems-core      = { workspace = true }
+ems-core      = { workspace = true, features = ["schemars"] }
 ems-drv       = { workspace = true, features = ["eebus", "modbus", "mbus"] }
-ems-events    = { workspace = true }
+ems-events    = { workspace = true, features = ["schemars"] }
 ems-flex      = { workspace = true }
 ems-forecast  = { workspace = true }
 ems-grid      = { workspace = true }

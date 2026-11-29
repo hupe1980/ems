@@ -1110,37 +1110,45 @@ fn manifest_file(manifest: &str, key: &str, default: &str) -> Option<String> {
 
 // ── check-events ────────────────────────────────────────────────────────────
 
-/// Every string that looks like a hems CloudEvents type has to be in the
-/// catalogue, and every type pattern has to match something in it.
+/// Every string that looks like an EMS CloudEvents type has to be in the
+/// catalogue, every type pattern has to match something in it, and every
+/// catalogued type has to have a sender.
 ///
-/// The failure it prevents: an emitter and a consumer that spell the same event
-/// differently. Nothing breaks, nothing logs, and the feature simply never
-/// happens.
+/// The failures it prevents: an emitter and a consumer that spell the same event
+/// differently, and a catalogue entry nothing sends — a subscription to it is
+/// one that never fires. Nothing breaks, nothing logs, and the feature simply
+/// never happens.
 fn check_events(root: &Path) -> Result<()> {
-    let prefix = ems_events::PREFIX;
-    let mut unknown: Vec<(PathBuf, String)> = Vec::new();
-    let mut found = 0usize;
-
+    let catalogue_dir = root.join("crates/ems-events");
+    let catalogue = std::fs::read_to_string(catalogue_dir.join("src/lib.rs"))?;
+    let mut sources = Vec::new();
     for file in rust_sources(root)? {
-        // The catalogue itself is where the names are declared.
-        if file.ends_with("ems-events/src/lib.rs") {
+        if file.starts_with(&catalogue_dir) {
             continue;
         }
-        let text = std::fs::read_to_string(&file)?;
-        for literal in string_literals(&text) {
-            if !literal.starts_with(prefix) {
+        let in_tests = file
+            .strip_prefix(root)
+            .is_ok_and(|rel| rel.components().any(|c| c.as_os_str() == "tests"));
+        sources.push((file.clone(), in_tests, std::fs::read_to_string(&file)?));
+    }
+
+    let mut unknown: Vec<(PathBuf, String)> = Vec::new();
+    let mut found = 0usize;
+    for (file, _, text) in &sources {
+        for literal in string_literals(text) {
+            if !literal.starts_with(ems_events::PREFIX) {
                 continue;
             }
             found += 1;
             // A pattern a subscriber asks for (`de.ems.grid.*`) is as good as
-            // the types it matches — and one that matches none is the same
-            // silent failure as a misspelt type: a subscription that never fires.
+            // the types it matches, and one that matches none is the same
+            // silent failure as a misspelt type.
             let known = if literal.contains('*') || literal.contains('?') {
                 ems_events::ALL
                     .iter()
-                    .any(|t| ems_events::matches(&literal, t))
+                    .any(|t| ems_events::matches(&literal, t.as_str()))
             } else {
-                ems_events::is_known(&literal)
+                literal.parse::<ems_events::EventType>().is_ok()
             };
             if !known {
                 unknown.push((file.clone(), literal));
@@ -1148,15 +1156,88 @@ fn check_events(root: &Path) -> Result<()> {
         }
     }
 
-    if unknown.is_empty() {
-        println!("check-events: {found} event references, all in the catalogue");
-        Ok(())
-    } else {
-        eprintln!("check-events: event types that are not in ems-events:");
-        for (file, literal) in &unknown {
-            eprintln!("  {}: {literal:?}", file.display());
-        }
-        bail!("{} uncatalogued event type(s)", unknown.len())
+    // SR-173: a fixture in an integration test is not a sender.
+    let senders: Vec<&str> = sources
+        .iter()
+        .filter(|(_, in_tests, _)| !in_tests)
+        .map(|(_, _, text)| text.as_str())
+        .collect();
+    let unsent = unsent_types(&catalogue, &senders);
+
+    if unknown.is_empty() && unsent.is_empty() {
+        println!(
+            "check-events: {found} event references, all in the catalogue; {} catalogued types, each with a sender",
+            ems_events::ALL.len()
+        );
+        return Ok(());
+    }
+    for (file, literal) in &unknown {
+        eprintln!(
+            "check-events: {}: {literal:?} is not in ems-events",
+            file.display()
+        );
+    }
+    for name in &unsent {
+        eprintln!("check-events: {name} has no sender outside the catalogue and integration tests");
+    }
+    bail!(
+        "{} uncatalogued event type(s), {} catalogued type(s) without a sender",
+        unknown.len(),
+        unsent.len()
+    )
+}
+
+/// The constants the `catalogue!` table declares that no sender names.
+fn unsent_types(catalogue: &str, senders: &[&str]) -> Vec<String> {
+    let start = catalogue.find("catalogue! {").unwrap_or(catalogue.len());
+    catalogue[start..]
+        .lines()
+        .filter_map(|line| {
+            let (name, rest) = line.trim().split_once(" = \"")?;
+            (rest.contains(ems_events::PREFIX)
+                && !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+            .then(|| name.to_owned())
+        })
+        .filter(|name| !senders.iter().any(|text| names_word(text, name)))
+        .collect()
+}
+
+/// Whether `word` occurs in `text` as a whole identifier.
+fn names_word(text: &str, word: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(ident) && !after.is_some_and(ident)
+    })
+}
+
+#[cfg(test)]
+mod check_events_tests {
+    use super::*;
+
+    const CATALOGUE: &str = r#"
+catalogue! {
+    /// sent
+    DEVICE_LOST = "de.ems.device.lost", Confidential, Standard;
+    /// only a fixture names it
+    SITE_PLAN_PUBLISHED = "de.ems.site.plan.published", Confidential, Standard;
+}
+"#;
+
+    #[test]
+    fn a_type_only_a_test_names_has_no_sender() {
+        // SR-173: the way `site.plan.published` survived for months.
+        let sender = "out.push(ems_events::DEVICE_LOST);";
+        assert_eq!(unsent_types(CATALOGUE, &[sender]), ["SITE_PLAN_PUBLISHED"]);
+        assert!(unsent_types(CATALOGUE, &[sender, "SITE_PLAN_PUBLISHED"]).is_empty());
+    }
+
+    #[test]
+    fn a_longer_identifier_does_not_count_as_a_sender() {
+        assert!(!names_word("DEVICE_LOST_AGAIN", "DEVICE_LOST"));
+        assert!(names_word("(ems_events::DEVICE_LOST)", "DEVICE_LOST"));
     }
 }
 

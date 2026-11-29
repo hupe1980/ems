@@ -22,10 +22,12 @@ pub(super) async fn receive(
 ) -> Result<StatusCode, StatusCode> {
     let now = OffsetDateTime::now_utc();
     let site = verify(&state, &headers, &body, now).map_err(|_| StatusCode::UNAUTHORIZED)?;
-    let event =
-        ems_events::Event::<SimulatedDeparture>::parse(&body, ems_events::SITE_DEPARTURE_REHEARSED)
-            .map_err(|_| StatusCode::BAD_REQUEST)?;
-    if event.source != format!("ems://sites/{site}") {
+    let event = ems_service::envelope::Event::<SimulatedDeparture>::parse(
+        &body,
+        ems_events::SITE_DEPARTURE_REHEARSED,
+    )
+    .map_err(|_| StatusCode::BAD_REQUEST)?;
+    if event.source != format!("ems://sites/{site}") || event.partitionkey != site {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let receipt = event.data;

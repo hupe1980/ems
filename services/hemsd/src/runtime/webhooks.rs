@@ -36,11 +36,6 @@ use tokio::sync::Mutex;
 use crate::runtime::push::{Event as Detected, Grid, Occurrence, Signals};
 use crate::store::Store;
 
-/// Versioned JSON Schema for the payload inside a published gateway event.
-pub fn payload_schema(kind: &str) -> String {
-    format!("https://hupe1980.github.io/ems/contracts/events/v1/{kind}.json#/properties/data")
-}
-
 /// The most subscriptions a box keeps.
 pub const AT_MOST: u64 = 8;
 
@@ -63,7 +58,7 @@ const ATTEMPT: std::time::Duration = std::time::Duration::from_secs(10);
 const BACKOFF_S: [i64; 6] = [30, 120, 600, 1_800, 3_600, 10_800];
 
 /// Every type this box sends to a subscriber, and nothing else.
-pub const EMITTED: [&str; 10] = [
+pub const EMITTED: [ems_events::EventType; 10] = [
     ems_events::GRID_LPC_FAILSAFE_LEFT,
     ems_events::GRID_LPP_LIMIT_RECEIVED,
     ems_events::DEVICE_LOST,
@@ -431,6 +426,8 @@ pub struct Webhooks {
     loopback: bool,
     memory: Arc<Mutex<Vec<Kept>>>,
     source: String,
+    /// The partition key of every event: they are all about this site (CE-5).
+    site: String,
     state: Arc<Mutex<Watch>>,
 }
 
@@ -449,7 +446,12 @@ impl Watch {
         &mut self,
         home: &serde_json::Value,
         grid: Grid,
-        out: &mut Vec<(uuid::Uuid, &'static str, Option<String>, serde_json::Value)>,
+        out: &mut Vec<(
+            uuid::Uuid,
+            ems_events::EventType,
+            Option<String>,
+            serde_json::Value,
+        )>,
     ) {
         let previous = self.grid.replace(grid);
         let feed_in = home["feed_in_limit_w"].as_f64();
@@ -507,6 +509,7 @@ impl Webhooks {
             loopback: false,
             memory: Arc::new(Mutex::new(Vec::new())),
             source: format!("ems://sites/{site}"),
+            site: site.to_owned(),
             state: Arc::new(Mutex::new(Watch::default())),
         }
     }
@@ -564,7 +567,10 @@ impl Webhooks {
     /// [`Refused`], each with the sentence the page shows.
     pub async fn subscribe(&self, asked: Asked, now: OffsetDateTime) -> Result<Created, Refused> {
         for wanted in &asked.types {
-            if !EMITTED.iter().any(|t| ems_events::matches(wanted, t)) {
+            if !EMITTED
+                .iter()
+                .any(|t| ems_events::matches(wanted, t.as_str()))
+            {
                 return Err(Refused::UnknownType(wanted.clone()));
             }
         }
@@ -665,14 +671,14 @@ impl Webhooks {
         let Some(kept) = self.all().await?.into_iter().find(|k| k.id == id) else {
             return Ok(None);
         };
-        let event = ems_events::envelope::Event::new(
+        let event = ems_service::envelope::Event::new(
             ems_events::TEST_PING,
             self.source.clone(),
             uuid::Uuid::new_v4().to_string(),
             now,
+            self.site.clone(),
             TestPing { test: true },
-        )
-        .with_dataschema(payload_schema(ems_events::TEST_PING));
+        );
         let body = event.to_bytes().unwrap_or_default();
         let started = std::time::Instant::now();
         let (status, error) = attempt(&kept, &event.id, &body, now, self.loopback).await;
@@ -681,7 +687,7 @@ impl Webhooks {
         let entry = Delivery {
             subscription: kept.id.clone(),
             event: event.id.clone(),
-            r#type: ems_events::TEST_PING.into(),
+            r#type: ems_events::TEST_PING.as_str().into(),
             at: now,
             attempt: 1,
             status,
@@ -709,8 +715,12 @@ impl Webhooks {
         now: OffsetDateTime,
     ) {
         let signals = Signals::of(home);
-        let mut out: Vec<(uuid::Uuid, &'static str, Option<String>, serde_json::Value)> =
-            Vec::new();
+        let mut out: Vec<(
+            uuid::Uuid,
+            ems_events::EventType,
+            Option<String>,
+            serde_json::Value,
+        )> = Vec::new();
         {
             let mut watch = self.state.lock().await;
             watch.observe(home, signals.grid, &mut out);
@@ -816,7 +826,7 @@ impl Webhooks {
     async fn owe(
         &self,
         id: uuid::Uuid,
-        r#type: &'static str,
+        r#type: ems_events::EventType,
         subject: Option<String>,
         data: serde_json::Value,
         now: OffsetDateTime,
@@ -825,14 +835,14 @@ impl Webhooks {
         let Ok(all) = self.all().await else {
             return;
         };
-        let mut event = ems_events::envelope::Event::new(
+        let mut event = ems_service::envelope::Event::new(
             r#type,
             self.source.clone(),
             id.to_string(),
             now,
+            self.site.clone(),
             data,
-        )
-        .with_dataschema(payload_schema(r#type));
+        );
         if let Some(subject) = &subject {
             event = event.about(subject.clone());
         }
@@ -841,7 +851,10 @@ impl Webhooks {
         };
         let body = String::from_utf8_lossy(&body).into_owned();
         for mut kept in all {
-            let wanted = kept.types.iter().any(|t| ems_events::matches(t, r#type));
+            let wanted = kept
+                .types
+                .iter()
+                .any(|t| ems_events::matches(t, r#type.as_str()));
             let about = kept.subjects.is_empty()
                 || subject.as_ref().is_some_and(|s| kept.subjects.contains(s));
             if !wanted || !about {
@@ -852,7 +865,7 @@ impl Webhooks {
             }
             kept.owed.push_back(Owed {
                 id: event.id.clone(),
-                r#type: r#type.into(),
+                r#type: r#type.as_str().into(),
                 body: body.clone(),
                 first: now.unix_timestamp(),
                 next: now.unix_timestamp(),
@@ -1030,8 +1043,8 @@ async fn post_checked(
         Ok(target) => target,
         Err(refused) => return (None, Some(refused.to_string())),
     };
-    let signed = match ems_events::webhook::Webhook::from_bytes(kept.key.clone())
-        .and_then(|key| ems_events::webhook::sign(&key, id, now, body))
+    let signed = match ems_service::webhook::Webhook::from_bytes(kept.key.clone())
+        .and_then(|key| ems_service::webhook::sign(&key, id, now, body))
     {
         Ok(signed) => signed,
         Err(e) => return (None, Some(e.to_string())),
@@ -1162,7 +1175,7 @@ mod tests {
         let page = include_str!("../../../../site/content/docs/api.md");
         let at = page.find("trigger.json.type == '").expect("the automation") + 22;
         let named = &page[at..at + page[at..].find('\'').expect("its end")];
-        assert!(EMITTED.contains(&named), "{named}");
+        assert!(EMITTED.iter().any(|t| t.as_str() == named), "{named}");
         let fields = schemars::schema_for!(LimitReceived);
         let properties = fields.get("properties").expect("properties");
         for read in ["limit_w", "minimum_w"] {
@@ -1175,9 +1188,18 @@ mod tests {
     }
 
     #[test]
-    fn every_emitted_type_is_in_the_catalogue() {
+    fn every_subscriber_type_is_in_the_catalogue_and_fleet_types_are_not_offered() {
         for t in EMITTED {
-            assert!(ems_events::is_known(t), "{t}");
+            assert_eq!(t.as_str().parse(), Ok(t));
+        }
+        for fleet in [
+            ems_events::SITE_DAY_REPORTED,
+            ems_events::SITE_DEPARTURE_REHEARSED,
+        ] {
+            assert!(
+                !EMITTED.contains(&fleet),
+                "{fleet} goes to the fleet, not to subscribers"
+            );
         }
     }
 }

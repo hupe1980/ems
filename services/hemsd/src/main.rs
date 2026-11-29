@@ -932,7 +932,11 @@ async fn execute(command: Command) -> anyhow::Result<()> {
                 let secret = std::env::var("EMS_OBSD_SECRET")
                     .context("set EMS_OBSD_SECRET to the site's signing key")?;
                 receipt
-                    .publish(&origin, &site, &ems_events::webhook::parse_secret(&secret)?)
+                    .publish(
+                        &origin,
+                        &site,
+                        &ems_service::webhook::parse_secret(&secret)?,
+                    )
                     .await?;
             }
             println!("{receipt}");
@@ -1095,7 +1099,7 @@ async fn execute(command: Command) -> anyhow::Result<()> {
                     // platform's own store. A box on a wall reads its own
                     // `[service.http]` and may pin instead.
                     &ems_service::HttpSettings::default(),
-                    &ems_events::webhook::parse_secret(&secret)?,
+                    &ems_service::webhook::parse_secret(&secret)?,
                     &site,
                     &result.kpis(&site, scenario.date),
                     store.as_deref(),
@@ -1245,17 +1249,18 @@ fn record_day(
 async fn report_day(
     url: &str,
     http: &ems_service::HttpSettings,
-    secret: &ems_events::webhook::Webhook,
+    secret: &ems_service::webhook::Webhook,
     site: &str,
     kpis: &ems_core::report::DayKpis,
     store: Option<&std::path::Path>,
     now: time::OffsetDateTime,
 ) -> anyhow::Result<()> {
-    let event = ems_events::Event::new(
+    let event = ems_service::envelope::Event::new(
         ems_events::SITE_DAY_REPORTED,
         format!("ems://sites/{site}"),
         format!("{site}:{}", kpis.date),
         now,
+        site,
         kpis,
     )
     .about(kpis.date.to_string());
@@ -1273,12 +1278,17 @@ async fn report_day(
     let queued = match store {
         Some(path) => {
             let mut store = hemsd::store::Store::open(path)?;
-            Some(store.queue_event(&event.id, ems_events::SITE_DAY_REPORTED, &body, now)?)
+            Some(store.queue_event(
+                &event.id,
+                ems_events::SITE_DAY_REPORTED.as_str(),
+                &body,
+                now,
+            )?)
         }
         None => None,
     };
 
-    let signature = ems_events::webhook::sign(secret, &event.id, now, &body)?;
+    let signature = ems_service::webhook::sign(secret, &event.id, now, &body)?;
     match hemsd::report::post_event(&endpoint, http, body, &signature.headers()).await {
         Ok(status) if (200..300).contains(&status) => {
             eprintln!("\n  reported to {endpoint} — HTTP {status}");

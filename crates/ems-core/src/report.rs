@@ -38,6 +38,7 @@ use crate::plan::CostBreakdown;
 /// rather than contributing a zero.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct ForecastScores {
     /// The production band's coverage on this day, in `[0, 1]`.
@@ -65,6 +66,7 @@ pub struct ForecastScores {
 /// figure about its own product that no meter saw (D116).
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Economics {
     /// What the day cost, in the currency every term of the objective is in.
@@ -102,12 +104,14 @@ pub fn self_sufficiency(imported_kwh: f64, produced_kwh: f64, exported_kwh: f64)
 /// One site's day, as the fleet is told about it.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct DayKpis {
     /// Which site.
     pub site: String,
     /// Which local day.
     #[cfg_attr(feature = "serde", serde(with = "crate::wire::iso_date"))]
+    #[cfg_attr(feature = "schemars", schemars(with = "String", extend("format" = "date")))]
     pub date: Date,
 
     // ── Energy ──────────────────────────────────────────────────────────────

@@ -159,7 +159,7 @@ impl Receipt {
         &self,
         origin: &str,
         site: &str,
-        secret: &ems_events::webhook::Webhook,
+        secret: &ems_service::webhook::Webhook,
     ) -> Result<()> {
         let endpoint = format!("{}/v1/departures", origin.trim_end_matches('/'));
         crate::report::is_confidential(&endpoint)?;
@@ -171,7 +171,7 @@ impl Receipt {
             closing_wh: self.stop,
         };
         let now = time::OffsetDateTime::now_utc();
-        let event = ems_events::Event::new(
+        let event = ems_service::envelope::Event::new(
             ems_events::SITE_DEPARTURE_REHEARSED,
             format!("ems://sites/{site}"),
             format!(
@@ -180,6 +180,7 @@ impl Receipt {
                 self.stop.is_some()
             ),
             self.departure,
+            site,
             evidence,
         );
         let client = reqwest::Client::builder()

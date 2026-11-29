@@ -1,0 +1,306 @@
+{
+  "$defs": {
+    "CostBreakdown": {
+      "description": "What following a plan costs, term by term.\n\nThe objective the planner minimises prices battery wear, curtailed\nproduction, time outside the comfort band and **service it decided not to\ndeliver** alongside the energy bill, all in euros, so that the terms can\nhonestly be added up. Reporting only the energy bill would put the saving\nback exactly where § 9.2 of the concept says it must not be: a number that\ncredits the optimiser for a cycle it paid for in battery life.\n\nSo the same terms are reported for the plan **and** for the baseline it is\nmeasured against. A baseline with no battery pays no wear, which is\nprecisely the point — the comparison is only fair once both sides carry\nevery cost they incur.\n\n# Every term of the objective is a term of the report\n\nThe invariant this type exists to hold. A term the plan may *spend* and is\nnot *charged* for is a discount the optimiser helps itself to: leave the car\ntwo kilowatt-hours short, let the tank run cold before the morning shower,\nand the electricity bill falls while nothing else on the report moves.",
+      "properties": {
+        "curtailment_eur": {
+          "description": "Production that could be neither used nor exported.",
+          "format": "double",
+          "type": "number"
+        },
+        "discomfort_eur": {
+          "description": "Kelvin-hours outside the comfort band, at the household's own price.",
+          "format": "double",
+          "type": "number"
+        },
+        "energy_eur": {
+          "description": "Grid energy: what was imported, less what feeding in earned.",
+          "format": "double",
+          "type": "number"
+        },
+        "sharing_eur": {
+          "default": 0.0,
+          "description": "What a § 42c energy-sharing community took off the bill — a **credit**,\nso it is negative or zero.\n\nKept as an entry of its own rather than folded into\n[`CostBreakdown::energy_eur`] because it answers a question the energy\nline cannot: *what did belonging to the community buy?* A household\ndeciding whether to join one, or an operator setting the Aufteilungs-\nschlüssel, needs the number on its own — and it belongs in\n[`CostBreakdown::billed_eur`] as well as in the total, because unlike\nwear and comfort it really is on the invoice.\n\nThe **baseline is in the same community**, so the saving a report shows\nis the value of *shifting load into the community's generation*, not the\nvalue of the membership. Crediting the plan with the membership would be\nthe same asymmetry as measuring it against a household that ignored the\nnetwork operator.",
+          "format": "double",
+          "type": "number"
+        },
+        "stored_eur": {
+          "default": 0.0,
+          "description": "Energy the period **borrowed** from the stores, valued at what it would\ncost to put back.\n\nA plan that starts the day with a full battery and ends with an empty one\nhas not saved what the meter says it saved; it has spent something it\nstarted with, and a comparison over one day would otherwise credit it for\nexactly that. The objective already values what it leaves behind\n(`terminal_value_factor`), so this is the same number on the other side\nof the ledger and the plan and the period that judges it agree.\n\n**Never negative, on purpose.** The mirror case — ending with *more* in\nthe stores than the period began with — is a real credit and it is\ndeliberately not taken, because the baseline the saving is measured\nagainst has no battery to store anything in and so can never earn it. The\nasymmetry runs the safe way: a saving figure may understate itself, and it\nmay not flatter itself. Over a period that starts and ends in the same\nstate, which is what a week or a month does, it is zero either way.",
+          "format": "double",
+          "type": "number"
+        },
+        "unserved_eur": {
+          "default": 0.0,
+          "description": "Service the household asked for and did not get, at its own price: the\nkilowatt-hours the car was promised and did not receive by its\ndeparture, and the hot water drawn from a tank that had none left.\n\nThe objective prices both — that is what makes the charging deadline and\nthe morning shower *soft* rather than infeasible — so a report that left\nthem out would reward giving up: a plan abandoning the last two\nkilowatt-hours of a charging session buys two kilowatt-hours less\nelectricity. Energy nobody used is energy nobody bought.\n\nIt is charged on **both** sides. A thermostat and an unmanaged wallbox\ncan fall short too — a car plugged in an hour before it leaves is short\nwhatever anybody does — and a baseline that never pays this while the\nplan does would be the same mistake pointing the other way.",
+          "format": "double",
+          "type": "number"
+        },
+        "vehicle_eur": {
+          "default": 0.0,
+          "description": "Charge put into the car **beyond what the household asked for**, valued\nat what it would cost to buy — a credit, and zero on any period that\ndelivered exactly the service it was asked to.\n\n# Why the excess and not the whole charge\n\nEnergy delivered *up to* the target is the service the household bought;\nit is already in the bill, and crediting it again would report a day with\na €21 electricity bill as costing €12. Energy delivered *past* it is\nsomething nobody asked for, and that is the case this entry exists for.\n\n# Why it is not [`CostBreakdown::stored_eur`]\n\n`stored_eur` is deliberately one-sided: the credit for ending fuller than\nyou started is refused on **both** sides, so neither household can earn\nit and a saving cannot flatter itself with it. **Both households have the same car.** A\nkilowatt-hour a controller pushed into it past the target is a\nkilowatt-hour nobody buys later, and refusing to credit it measures a\nmanager that absorbed a sunny afternoon into the car against one that\nexported the same energy at the feed-in tariff — and loses. That is not a\nmodelling nicety: it is how a switchable wallbox came to *appear* to be\nrewarded for charging past the household's own Ladelimit.\n\nThe other direction — a car left short — is\n[`CostBreakdown::unserved_eur`]'s, at the household's own price for it.",
+          "format": "double",
+          "type": "number"
+        },
+        "wear_eur": {
+          "description": "Battery life spent moving energy through the store.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "energy_eur",
+        "wear_eur",
+        "curtailment_eur",
+        "discomfort_eur"
+      ],
+      "type": "object"
+    },
+    "DayKpis": {
+      "additionalProperties": false,
+      "description": "One site's day, as the fleet is told about it.",
+      "properties": {
+        "below_minimum_commanded": {
+          "default": false,
+          "description": "Whether a commanded ceiling went below the minimum the customer is owed,\n`[A1 4.5]`.",
+          "type": "boolean"
+        },
+        "clipped_kwh": {
+          "default": 0.0,
+          "description": "The energy the hardware refused over those ticks, kWh.\n\nThe count says how often; this says whether it mattered. A wallbox\nclipped for one tick at the tail of a slot whose energy is already\ndelivered is a rounding error; one clipped for an hour is a plan built on\na device that does not exist.",
+          "format": "double",
+          "type": "number"
+        },
+        "clipped_ticks": {
+          "default": 0,
+          "description": "Control ticks in which a device could not hold the command it was given.\n\nThe seam between the arbiter and the hardware. A charge point is off or\nabove 6 A with nothing in between, so the arbiter routinely decides a\nvalue a device cannot hold and `ems_device::realisable` resolves it\ncorrectly and **silently**. No property test can report that — every line\nof it behaves exactly as specified — so the day counts it instead.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "control_events": {
+          "default": 0,
+          "description": "How many § 14a control events the day recorded, `[A1 7.2]`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "date": {
+          "description": "Which local day.",
+          "format": "date",
+          "type": "string"
+        },
+        "economics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Economics"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the day cost and what it would have cost unmanaged.\n\n`None` from a box: see [`Economics`]."
+        },
+        "exported_kwh": {
+          "description": "Fed into the grid, kWh.",
+          "format": "double",
+          "type": "number"
+        },
+        "forecast": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForecastScores"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How the day's own forecasts scored, where the box scored them.\n\n`None` is a day nobody scored, and it is **not** a day that scored zero.\nA fleet merges these as episodes, so a box that reported an unmeasured\ncoverage as `0.0` would drag every calibration figure toward zero while\nlooking like it had contributed a measurement (D116)."
+        },
+        "foresight_was_perfect": {
+          "default": false,
+          "description": "Whether the planner was shown the weather in advance.\n\nA day with perfect foresight is an upper bound rather than a result, and\na fleet that mixed the two into one saving figure would be publishing a\nnumber no household can reach.",
+          "type": "boolean"
+        },
+        "imported_kwh": {
+          "description": "Drawn from the grid, kWh.",
+          "format": "double",
+          "type": "number"
+        },
+        "minutes_without_a_plan": {
+          "default": 0,
+          "description": "Minutes the arbiter spent with no plan it was willing to follow.\n\nThe seam number that found a defect costing €1,50 a day for the life of\nthe project without violating a single property.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "produced_kwh": {
+          "description": "Produced, kWh.",
+          "format": "double",
+          "type": "number"
+        },
+        "respected_the_grid": {
+          "description": "Whether every § 14a instruction was respected throughout.\n\nAggregated by **counting the falses**, never by averaging. See the module\nnote.",
+          "type": "boolean"
+        },
+        "self_sufficiency": {
+          "description": "The share of consumption the site covered from its own roof and store.\n\nAlways [`self_sufficiency`], never a second arithmetic. A fleet averages\nthese across boxes and simulations alike, and two definitions in one mean\nis a number about nothing.",
+          "format": "double",
+          "type": "number"
+        },
+        "shared_kwh": {
+          "default": 0.0,
+          "description": "Allocated by a § 42c community, kWh.",
+          "format": "double",
+          "type": "number"
+        },
+        "site": {
+          "description": "Which site.",
+          "type": "string"
+        },
+        "worst_feed_in_overshoot_w": {
+          "default": 0.0,
+          "description": "The furthest the Einspeiseleistung ever went over the § 9 EEG ceiling,\nwatts. Zero on a compliant day.\n\n§ 14a has had a compliance answer since the first day this type existed\nand § 9 EEG had none, which is a strange asymmetry to keep: both are\nstatutory limits on the same connection point, both are enforced by the\nsame guard on the same tick, and only one of them was ever checked. A\nfleet could not tell that a roof was feeding in over its cap.\n\nMeasured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG\nsays Leistung. The quarter-hour register a settlement is built from is a\ndifferent and coarser question, and a roof can sit above the statutory\nlimit for minutes inside a slot whose average is under it.\n\nThere is no companion boolean, deliberately:\n[`DayKpis::respected_the_feed_in_ceiling`] derives from this number, so\nthe two cannot disagree. Its § 14a neighbour has one because\n[`DayKpis::respected_the_grid`] is *not* derivable — a `[A1 7.2]` record\ncan be non-compliant for reasons an overshoot in watts does not capture.",
+          "format": "double",
+          "type": "number"
+        },
+        "worst_overshoot_w": {
+          "default": 0.0,
+          "description": "The furthest the netzwirksamer Leistungsbezug ever went over a commanded\nceiling, watts. Zero on a compliant day.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "site",
+        "date",
+        "imported_kwh",
+        "exported_kwh",
+        "produced_kwh",
+        "self_sufficiency",
+        "respected_the_grid"
+      ],
+      "type": "object"
+    },
+    "Economics": {
+      "additionalProperties": false,
+      "description": "What a day cost, and what it would have cost with no energy manager.\n\n**Both or neither.** A cost with no baseline is a number with nothing to\ncompare it against, and a baseline is only comparable to a cost the same\nmodel produced. Keeping them together makes the third state — a cost that\nlooks complete beside a missing counterfactual — unrepresentable.\n\nOnly a **simulator** has these. Five of `CostBreakdown`'s six terms are\nmodelled rather than metered — battery wear, curtailment, discomfort, energy\nborrowed from the stores, charge delivered past what was asked for — and the\nbaseline is a counterfactual that has to be re-run. A box on a wall meters\nits energies and its compliance and reports those; it does not publish a\nfigure about its own product that no meter saw (D116).",
+      "properties": {
+        "baseline": {
+          "$ref": "#/$defs/CostBreakdown",
+          "description": "What the same day would have cost with no energy manager, under the same\nweather and the same grid rules."
+        },
+        "cost": {
+          "$ref": "#/$defs/CostBreakdown",
+          "description": "What the day cost, in the currency every term of the objective is in."
+        }
+      },
+      "required": [
+        "cost",
+        "baseline"
+      ],
+      "type": "object"
+    },
+    "ForecastScores": {
+      "additionalProperties": false,
+      "description": "How one day's forecasts scored against what actually happened.\n\nReported rather than judged locally, because one day is close to **one\ndraw**: forecast error is correlated across a day, so ninety-six quarter\nhours of one Tuesday are nearly one observation. Only a fleet's merge of many\ndays is a calibration figure, which is why these travel as a group that is\neither present or absent — a day that was not scored contributes nothing\nrather than contributing a zero.",
+      "properties": {
+        "load_coverage": {
+          "description": "The load band's coverage.",
+          "format": "double",
+          "type": "number"
+        },
+        "load_crps": {
+          "description": "The load band's CRPS, watts.",
+          "format": "double",
+          "type": "number"
+        },
+        "pv_coverage": {
+          "description": "The production band's coverage on this day, in `[0, 1]`.",
+          "format": "double",
+          "type": "number"
+        },
+        "pv_crps": {
+          "description": "The production band's CRPS, watts.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "pv_coverage",
+        "pv_crps",
+        "load_coverage",
+        "load_crps"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.reported.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What one local day came to, for the fleet",
+  "properties": {
+    "data": {
+      "$ref": "#/$defs/DayKpis"
+    },
+    "datacategory": {
+      "const": "standard"
+    },
+    "dataclassification": {
+      "const": "confidential"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataregulation": {
+      "const": "GDPR"
+    },
+    "dataschema": {
+      "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.reported.json#/properties/data"
+    },
+    "id": {
+      "description": "Unique per `source`; a receiver deduplicates on the pair.",
+      "type": "string"
+    },
+    "partitionkey": {
+      "description": "The site the event is about; events with one key are ordered.",
+      "type": "string"
+    },
+    "source": {
+      "description": "`ems://sites/<site>`",
+      "type": "string"
+    },
+    "specversion": {
+      "const": "1.0"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "time": {
+      "format": "date-time",
+      "pattern": "Z$",
+      "type": "string"
+    },
+    "type": {
+      "const": "de.ems.site.day.reported"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "partitionkey",
+    "dataclassification",
+    "data",
+    "dataregulation",
+    "datacategory"
+  ],
+  "title": "de.ems.site.day.reported",
+  "type": "object"
+}

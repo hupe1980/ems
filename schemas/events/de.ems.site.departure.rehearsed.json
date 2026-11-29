@@ -1,0 +1,111 @@
+{
+  "$defs": {
+    "SimulatedDeparture": {
+      "additionalProperties": false,
+      "description": "Whole watt-hour transaction registers from a single simulated OCPP outlet.",
+      "properties": {
+        "closing_wh": {
+          "description": "Register observed at departure, if received.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "departure": {
+          "description": "Time the car was due to leave the simulated site.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "opening_wh": {
+          "description": "Register when the transaction started.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "rejoin_wh": {
+          "description": "Last register on reconnection.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "requested_wh": {
+          "description": "Energy requested at the outlet.",
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "departure",
+        "requested_wh",
+        "opening_wh",
+        "rejoin_wh"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.departure.rehearsed.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Outlet evidence from a simulated household departure",
+  "properties": {
+    "data": {
+      "$ref": "#/$defs/SimulatedDeparture"
+    },
+    "datacategory": {
+      "const": "standard"
+    },
+    "dataclassification": {
+      "const": "confidential"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataregulation": {
+      "const": "GDPR"
+    },
+    "dataschema": {
+      "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.departure.rehearsed.json#/properties/data"
+    },
+    "id": {
+      "description": "Unique per `source`; a receiver deduplicates on the pair.",
+      "type": "string"
+    },
+    "partitionkey": {
+      "description": "The site the event is about; events with one key are ordered.",
+      "type": "string"
+    },
+    "source": {
+      "description": "`ems://sites/<site>`",
+      "type": "string"
+    },
+    "specversion": {
+      "const": "1.0"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "time": {
+      "format": "date-time",
+      "pattern": "Z$",
+      "type": "string"
+    },
+    "type": {
+      "const": "de.ems.site.departure.rehearsed"
+    }
+  },
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "partitionkey",
+    "dataclassification",
+    "data",
+    "dataregulation",
+    "datacategory"
+  ],
+  "title": "de.ems.site.departure.rehearsed",
+  "type": "object"
+}

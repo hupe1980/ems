@@ -1768,7 +1768,7 @@ fn a_fleet_that_is_down_costs_a_delay_and_not_a_day() {
         store
             .queue_event(
                 "haus-1:2026-01-14",
-                ems_events::SITE_DAY_REPORTED,
+                ems_events::SITE_DAY_REPORTED.as_str(),
                 br#"{"specversion":"1.0"}"#,
                 now,
             )
@@ -1894,17 +1894,20 @@ fn a_box_closes_its_day_from_what_it_wrote_down() {
     assert_eq!(kpis.control_events, 0);
 
     // And it travels as the same signed CloudEvent the simulator's day does.
-    let event = ems_events::Event::new(
+    let event = ems_service::envelope::Event::new(
         ems_events::SITE_DAY_REPORTED,
         "ems://sites/reference-household".to_owned(),
         format!("reference-household:{day}"),
         midnight,
+        "reference-household",
         &kpis,
     );
     let body = event.to_bytes().expect("a day serialises");
-    let back =
-        ems_events::Event::<ems_core::report::DayKpis>::parse(&body, ems_events::SITE_DAY_REPORTED)
-            .expect("and `obsd` can read it back");
+    let back = ems_service::envelope::Event::<ems_core::report::DayKpis>::parse(
+        &body,
+        ems_events::SITE_DAY_REPORTED,
+    )
+    .expect("and `obsd` can read it back");
     assert_eq!(back.data, kpis, "through the type both sides share");
 
     let _ = std::fs::remove_file(&path);

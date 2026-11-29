@@ -1,21 +1,32 @@
 [package]
 name        = "ems-events"
-description = "EMS CloudEvents and signed webhook deliveries"
-keywords    = ["energy", "cloudevents", "hems", "events"]
-categories  = ["science"]
+description = "The catalogue of CloudEvents types EMS sends: names, schema URIs, data classification and wildcard matching"
+keywords    = ["energy", "cloudevents", "hems", "events", "no-std"]
+categories  = ["no-std", "science"]
 readme      = "README.md"
-version.workspace      = true
-authors.workspace      = true
-edition.workspace      = true
-license.workspace      = true
-repository.workspace   = true
-homepage.workspace     = true
-rust-version.workspace = true
+version.workspace    = true
+authors.workspace    = true
+edition.workspace    = true
+license.workspace    = true
+repository.workspace = true
+homepage.workspace   = true
+# Older than the platform's own toolchain on purpose: a receiver building its
+# own service against EMS should not have to track it (umbrella EMS-07).
+rust-version = "1.85"
+
+# SR-176: with default features the catalogue resolves no other package and
+# builds without the standard library. Payload types are opt-in.
+[features]
+default  = []
+## Typed payloads that have no domain-crate home (`departure`).
+serde    = ["dep:serde", "dep:time"]
+## JSON Schema derives for those payloads.
+schemars = ["serde", "dep:schemars"]
 
 [dependencies]
-standardwebhooks = { workspace = true }
-http = { workspace = true }
-serde      = { workspace = true }
-serde_json = { workspace = true }
-thiserror  = { workspace = true }
-time       = { workspace = true }
+serde    = { workspace = true, optional = true }
+time     = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true

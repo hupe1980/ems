@@ -189,6 +189,7 @@ impl SlotPlan {
 /// and the electricity bill falls while nothing else on the report moves.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct CostBreakdown {
     /// Grid energy: what was imported, less what feeding in earned.
     pub energy_eur: f64,

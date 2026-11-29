@@ -5,6 +5,17 @@ All notable changes to ems. The format follows
 [Semantic Versioning](https://semver.org/) — before 1.0, a minor version may
 break anything, and says so here.
 
+## [Unreleased]
+
+### Breaking changes
+
+- `ems-service` is no longer published. It is the daemon shell, and only the EMS daemons use it. Versions up to 0.10.0 stay on crates.io.
+- `ems-events` is now the catalogue only. It has no dependencies with default features, is `no_std` and declares MSRV 1.85. The CloudEvents envelope and Standard Webhooks signing moved to `ems_service::{envelope, webhook}`. There is no re-export.
+- Catalogue types are `ems_events::EventType` values that only the catalogue can construct. Each one carries its `dataschema` URI, data classification and GDPR category. `is_known` is gone; use `str::parse::<EventType>()`.
+- The catalogue lists the 12 types EMS sends. The 18 types that had no sender are removed. `cargo xtask check-events` now fails on a catalogued type with no sender outside integration tests.
+- Every event now carries `partitionkey` (the site), `dataclassification`, and for personal data `dataregulation: GDPR` and `datacategory`. These are taken from the catalogue. `dataschema` is required, and `time` is UTC. Receivers refuse a missing or unrecognised value, a different schema and a missing partition key. `obsd` also refuses a partition key that is not the signing site's.
+- `schemas/events/` publishes a closed schema for all 12 types, including the fleet reports `de.ems.site.day.reported` and `de.ems.site.departure.rehearsed`. `platform.toml` lists them all.
+
 ## [0.10.0] — 2026-11-28
 
 ### Breaking changes
@@ -361,6 +372,7 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.10.0...HEAD
 [0.10.0]: https://github.com/hupe1980/ems/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/hupe1980/ems/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/hupe1980/ems/compare/v0.7.0...v0.8.0

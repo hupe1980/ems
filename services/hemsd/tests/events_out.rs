@@ -391,7 +391,18 @@ async fn export_limit_lost_device_and_failsafe_exit_each_arrive_once() {
         .map(|(_, body)| serde_json::from_slice(body).unwrap())
         .collect();
     assert_eq!(events.len(), 3);
-    let event = |kind: &str| events.iter().find(|e| e["type"] == kind).unwrap();
+    let event =
+        |kind: ems_events::EventType| events.iter().find(|e| e["type"] == kind.as_str()).unwrap();
+    // SR-177 and CE-3/5/6/12 on what actually leaves the box, for every type sent.
+    for sent in &events {
+        let kind: ems_events::EventType = sent["type"].as_str().unwrap().parse().unwrap();
+        assert_eq!(sent["dataschema"], kind.dataschema());
+        assert_eq!(sent["partitionkey"], "home");
+        assert_eq!(sent["dataclassification"], "confidential");
+        assert_eq!(sent["dataregulation"], "GDPR");
+        assert_eq!(sent["datacategory"], "standard");
+        assert!(sent["time"].as_str().unwrap().ends_with('Z'), "{sent}");
+    }
     assert_eq!(event(ems_events::DEVICE_LOST)["subject"], "ev");
     assert_eq!(event(ems_events::DEVICE_LOST)["data"]["last_seen"], last);
     assert_eq!(
@@ -459,7 +470,7 @@ async fn a_restart_drops_expired_deliveries_and_a_reset_erases_the_subscription(
     let received = seen.lock().await;
     assert_eq!(received.bodies.len(), 1);
     let closed: serde_json::Value = serde_json::from_slice(&received.bodies[0].1).unwrap();
-    assert_eq!(closed["type"], ems_events::SITE_DAY_CLOSED);
+    assert_eq!(closed["type"], ems_events::SITE_DAY_CLOSED.as_str());
     assert_eq!(closed["data"]["day"], day.day);
     drop(received);
     let log = restarted.deliveries(later).await.unwrap();
@@ -523,7 +534,7 @@ async fn a_redirect_and_a_stalled_receiver_have_bounded_outcomes() {
                 Asked {
                     name: path.into(),
                     url: format!("http://{addr}/{path}"),
-                    types: vec![ems_events::TEST_PING.into()],
+                    types: vec![ems_events::TEST_PING.as_str().into()],
                     subjects: vec![],
                     public: false,
                 },

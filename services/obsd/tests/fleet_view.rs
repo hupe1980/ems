@@ -14,8 +14,8 @@ use obsd::api::{Observed, router};
 use time::macros::date;
 
 /// A distinct deterministic key for each fixture household.
-fn key_for(site: &str) -> ems_events::webhook::Webhook {
-    ems_events::webhook::Webhook::from_bytes(format!("test-signing-key-for-{site}").into_bytes())
+fn key_for(site: &str) -> ems_service::webhook::Webhook {
+    ems_service::webhook::Webhook::from_bytes(format!("test-signing-key-for-{site}").into_bytes())
         .unwrap()
 }
 /// The credential an operator reads the fleet view with.
@@ -181,19 +181,20 @@ async fn request(
 /// The body and headers a box sends for one day.
 fn signed_report(
     day: &DayKpis,
-    secret: &ems_events::webhook::Webhook,
+    secret: &ems_service::webhook::Webhook,
     at: time::OffsetDateTime,
 ) -> (String, Vec<(&'static str, String)>) {
-    let event = ems_events::Event::new(
+    let event = ems_service::envelope::Event::new(
         ems_events::SITE_DAY_REPORTED,
         format!("ems://sites/{}", day.site),
         format!("{}:{}", day.site, day.date),
         at,
+        day.site.clone(),
         day.clone(),
     )
     .about(day.date.to_string());
     let body = String::from_utf8(event.to_bytes().unwrap()).unwrap();
-    let signature = ems_events::webhook::sign(secret, &event.id, at, body.as_bytes()).unwrap();
+    let signature = ems_service::webhook::sign(secret, &event.id, at, body.as_bytes()).unwrap();
     (body, signature.headers().to_vec())
 }
 
@@ -293,7 +294,7 @@ async fn a_report_with_a_field_this_build_does_not_know_is_refused() {
     let at = time::OffsetDateTime::now_utc();
     let id = headers[0].1.clone();
     let key = key_for("site-1");
-    let signature = ems_events::webhook::sign(&key, &id, at, tampered.as_bytes()).unwrap();
+    let signature = ems_service::webhook::sign(&key, &id, at, tampered.as_bytes()).unwrap();
     let (status, _) = request(
         address,
         "POST",
@@ -306,6 +307,43 @@ async fn a_report_with_a_field_this_build_does_not_know_is_refused() {
         status, 400,
         "a schema the fleet does not understand is refused"
     );
+    trigger.trigger();
+}
+
+#[tokio::test]
+async fn a_report_with_an_unrecognised_classification_is_refused() {
+    // SR-177, CE-6: a receiver that does not recognise a classification value
+    // rejects the event. Correctly signed, so this is a `400` and not a `401`.
+    let (address, trigger) = start().await;
+    let (body, headers) = report_now(&good_day("site-1", 15));
+    for (attribute, value) in [
+        ("dataclassification", Some("secret")),
+        ("dataclassification", None),
+        ("datacategory", Some("special")),
+        ("partitionkey", None),
+    ] {
+        let mut event: serde_json::Value = serde_json::from_str(&body).unwrap();
+        match value {
+            Some(v) => event[attribute] = serde_json::json!(v),
+            None => {
+                event.as_object_mut().unwrap().remove(attribute);
+            }
+        }
+        let edited = serde_json::to_string(&event).unwrap();
+        let at = time::OffsetDateTime::now_utc();
+        let signature =
+            ems_service::webhook::sign(&key_for("site-1"), &headers[0].1, at, edited.as_bytes())
+                .unwrap();
+        let (status, _) = request(
+            address,
+            "POST",
+            "/v1/days",
+            Some(&edited),
+            &signature.headers(),
+        )
+        .await;
+        assert_eq!(status, 400, "{attribute} = {value:?}");
+    }
     trigger.trigger();
 }
 
@@ -327,6 +365,7 @@ async fn an_unsigned_report_is_refused() {
 
 #[tokio::test]
 async fn a_report_edited_after_signing_is_refused() {
+    // SR-174
     // Not the box's build being newer — the body being changed on the way. The
     // signature is over the bytes, so a compliant day rewritten into a breach
     // does not verify.
@@ -344,6 +383,7 @@ async fn a_report_edited_after_signing_is_refused() {
 
 #[tokio::test]
 async fn a_captured_report_stops_working() {
+    // SR-174
     // Replay: the exact bytes and the exact signature a box sent, six minutes
     // later. Without the timestamp inside the signed content, re-sending
     // yesterday's breach every hour would be a supported operation.
@@ -363,16 +403,17 @@ async fn an_event_of_another_type_does_not_become_a_day() {
     // independent and both have to hold.
     let (address, trigger) = start().await;
     let at = time::OffsetDateTime::now_utc();
-    let event = ems_events::Event::new(
-        ems_events::SITE_PLAN_PUBLISHED,
+    let event = ems_service::envelope::Event::new(
+        ems_events::SITE_DAY_CLOSED,
         "ems://sites/site-1",
         "site-1:plan",
         at,
+        "site-1",
         good_day("site-1", 15),
     );
     let body = String::from_utf8(event.to_bytes().unwrap()).unwrap();
     let key = key_for("site-1");
-    let signature = ems_events::webhook::sign(&key, &event.id, at, body.as_bytes()).unwrap();
+    let signature = ems_service::webhook::sign(&key, &event.id, at, body.as_bytes()).unwrap();
     let (status, _) = request(
         address,
         "POST",
@@ -476,6 +517,30 @@ async fn a_box_cannot_report_a_day_as_another_household() {
         Some(0),
         "nothing was recorded: {summary}"
     );
+
+    // Its own day filed under another household's partition is refused too:
+    // brokers order and route by `partitionkey` (CE-5), so it must be the signer's.
+    let (body, _) = signed_report(
+        &good_day("haus-1", 15),
+        &key_for("haus-1"),
+        time::OffsetDateTime::now_utc(),
+    );
+    let mut event: serde_json::Value = serde_json::from_str(&body).unwrap();
+    event["partitionkey"] = "haus-2".into();
+    let moved = serde_json::to_string(&event).unwrap();
+    let at = time::OffsetDateTime::now_utc();
+    let id = event["id"].as_str().unwrap();
+    let signature =
+        ems_service::webhook::sign(&key_for("haus-1"), id, at, moved.as_bytes()).unwrap();
+    let (status, _) = request(
+        address,
+        "POST",
+        "/v1/days",
+        Some(&moved),
+        &signature.headers(),
+    )
+    .await;
+    assert_eq!(status, 401, "the partition is the signer's household");
 
     // Its own day, under its own secret, is taken.
     let (body, headers) = signed_report(
@@ -730,15 +795,16 @@ async fn customer_receipt_requires_own_evidence_and_preserves_the_close() {
             rejoin_wh: 1600,
             closing_wh,
         };
-        let event = ems_events::Event::new(
+        let event = ems_service::envelope::Event::new(
             ems_events::SITE_DEPARTURE_REHEARSED,
             format!("ems://sites/{site}"),
             "receipt",
             at,
+            site,
             data,
         );
         let body = event.to_bytes().unwrap();
-        let sig = ems_events::webhook::sign(
+        let sig = ems_service::webhook::sign(
             &key_for("haus-1"),
             "receipt",
             time::OffsetDateTime::now_utc(),

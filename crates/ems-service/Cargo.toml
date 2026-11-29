@@ -4,6 +4,9 @@ description = "Shared configuration, health checks, HTTP serving and shutdown fo
 keywords    = ["energy", "daemon", "hems", "service"]
 categories  = ["network-programming"]
 readme      = "README.md"
+# Internal: the daemon shell, the envelope and signed delivery (umbrella D-018).
+# Versions up to 0.10.0 stay on crates.io; nothing after them is published.
+publish     = false
 version.workspace      = true
 authors.workspace      = true
 edition.workspace      = true
@@ -59,6 +62,9 @@ tokio-util         = { workspace = true }
 serde              = { workspace = true }
 serde_json         = { workspace = true }
 thiserror          = { workspace = true }
+ems-events         = { workspace = true }
+# Standard Webhooks signing for every event a daemon sends (`webhook`).
+standardwebhooks   = { workspace = true }
 time               = { workspace = true }
 tokio              = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time", "net", "sync"] }
 toml               = { workspace = true }

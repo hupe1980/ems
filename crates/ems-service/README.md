@@ -1,6 +1,8 @@
 # ems-service
 
-Shared HTTP, configuration, authentication and lifecycle support for the EMS services. The building and industrial previews use its loopback demo server.
+This is the shell the EMS daemons share. It handles HTTP, configuration, authentication, lifecycle, the CloudEvents envelope and Standard Webhooks delivery. The building and industrial previews use its loopback demo server.
+
+**Internal.** This crate is no longer published. Versions up to 0.10.0 stay on crates.io. Under the stack's rule that only services speak on the wire, an envelope, a delivery and a daemon shell belong to the services. To build your own service against EMS, use [`ems-events`](../ems-events/README.md), the published catalogue.
 
 | Endpoint | What to use it for |
 |---|---|
@@ -8,11 +10,24 @@ Shared HTTP, configuration, authentication and lifecycle support for the EMS ser
 | `/readyz` | Inspect dependency health and last successful checks before sending traffic. |
 | `/version` | Identify the running build. |
 
-Keep liveness and readiness probes separate. An unavailable upstream can make the service unready while its polling loop is healthy. Restarting the service in that state would interrupt recovery.
+Keep liveness and readiness probes separate. An unavailable upstream can make the service unready while its polling loop is healthy, and restarting the service in that state would interrupt recovery.
 
-`config::load_from` accepts an environment lookup supplied by the caller, allowing tests to exercise configuration overrides without changing process-wide variables.
+`config::load_from` accepts an environment lookup supplied by the caller. Tests can therefore exercise configuration overrides without changing process-wide variables.
 
-[API reference](https://docs.rs/ems-service) · [Guide](https://hupe1980.github.io/ems/docs/security/)
+## Events
+
+`envelope::Event::new` takes a catalogued `EventType` and the site as partition key. It sets `dataschema`, `dataclassification`, `dataregulation` and `datacategory` from the catalogue and writes `time` in UTC, so a handler cannot forget any of them.
+
+`Event::parse` refuses each of the following with its own error:
+
+- an unknown type, or the wrong type;
+- a missing attribute or an unrecognised value;
+- a different schema;
+- the wrong data.
+
+`webhook::sign` and `webhook::verify` cover the message id, the timestamp and the exact body bytes. They take the caller's clock and accept timestamps within 300 seconds of it, inclusive. During key rotation, verify returns which configured key matched.
+
+[Guide](https://hupe1980.github.io/ems/docs/security/)
 
 ## License
 

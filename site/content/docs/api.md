@@ -236,7 +236,24 @@ $ curl --cacert hems.pem -H "Authorization: Bearer $HEMS_TOKEN" -H 'Content-Type
 | `de.ems.test.ping` | `POST /v1/subscriptions/{id}/test` | `test` |
 
 `types` takes a trailing `*` (`de.ems.grid.*`); `subjects` narrows to asset
-ids. Each event carries a `dataschema` URI for its payload. OpenAPI also includes the payload types in its `webhooks` section.
+ids. Besides the CloudEvents core, every event carries the attributes below. A receiver must refuse an event with a classification value it does not recognise.
+
+| Attribute | Value |
+|---|---|
+| `dataschema` | The type's versioned schema, for example `https://hupe1980.github.io/ems/contracts/events/v1/de.ems.device.lost.json#/properties/data` |
+| `partitionkey` | The site the event is about. Events with the same key are ordered. |
+| `dataclassification` | `confidential` for everything about a household, its devices or its meter; `internal` for `de.ems.test.ping` |
+| `dataregulation`, `datacategory` | `GDPR` and `standard` on every `confidential` event |
+| `time` | UTC, ending in `Z` |
+
+Each type has a closed JSON Schema that describes the whole envelope and refuses extra members. [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events). OpenAPI also includes the payload types in its `webhooks` section, along with the two types the box sends only to the fleet: `de.ems.site.day.reported` and `de.ems.site.departure.rehearsed`.
+
+A Rust receiver can use the published catalogue, which has no dependencies:
+
+```rust
+let kind: ems_events::EventType = event_type.parse()?;    // refuses a type EMS does not send
+if ems_events::matches("de.ems.grid.*", kind.as_str()) { /* … */ }
+```
 
 For an episode that also triggers a browser notification, `notification.data.event_id` matches the CloudEvent `id`, including after quiet hours.
 

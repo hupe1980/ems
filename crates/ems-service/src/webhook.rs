@@ -1,4 +1,7 @@
 //! Authentication of structured EMS events with the Standard Webhooks SDK.
+//!
+//! SR-174: the signed content is `id.timestamp.body` over the exact envelope
+//! bytes, under the caller's clock, with a 300-second inclusive window.
 
 use http::HeaderMap;
 use time::OffsetDateTime;
@@ -122,6 +125,7 @@ mod tests {
 
     #[test]
     fn sdk_vector_and_time_extremes() {
+        // SR-174: the official vector, and the 300-second boundary on both sides.
         let key = parse_secret(SECRET).unwrap();
         let at = OffsetDateTime::from_unix_timestamp(1_649_367_553).unwrap();
         let signed = sign(&key, "msg_27UH4WbU6Z5A5EzD8u03UvzRbpk", at, BODY).unwrap();
@@ -143,6 +147,22 @@ mod tests {
                 verify([&key], &headers, BODY, at),
                 Err(WebhookError::InvalidTimestamp)
             );
+        }
+    }
+
+    #[test]
+    fn a_body_that_changes_length_is_refused() {
+        // SR-174: an insertion, a truncation and an extension, not only a flip.
+        let key = parse_secret(SECRET).unwrap();
+        let headers = headers(&sign(&key, "msg", NOW, BODY).unwrap());
+        assert_eq!(verify([&key], &headers, BODY, NOW), Ok(0));
+        let mut inserted = BODY.to_vec();
+        inserted.insert(1, b' ');
+        let truncated = &BODY[..BODY.len() - 1];
+        let mut extended = BODY.to_vec();
+        extended.push(b'\n');
+        for body in [inserted.as_slice(), truncated, extended.as_slice()] {
+            assert!(verify([&key], &headers, body, NOW).is_err());
         }
     }
 

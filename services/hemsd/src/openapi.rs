@@ -983,84 +983,142 @@ fn content(body: Body, generator: &mut SchemaGenerator) -> Option<Value> {
 /// CloudEvent whose `data` has the schema below, signed per Standard Webhooks.
 fn webhooks(generator: &mut SchemaGenerator) -> Value {
     use crate::runtime::webhooks as w;
+    const SUBSCRIBER: &str = "Sent to a subscription. Headers `webhook-id` (the event's `id`), \
+        `webhook-timestamp` and `webhook-signature` per Standard Webhooks, keyed with the \
+        subscription's `whsec_` secret. Answer `2xx`; anything else is retried for 24 h.";
+    const FLEET: &str = "Sent by the box to the fleet observer, not to subscriptions. Signed per \
+        Standard Webhooks with the site's fleet key; `obsd` refuses a report whose site is not \
+        the key's.";
     let data = [
         (
             ems_events::GRID_LPC_FAILSAFE_LEFT,
             "Control-box contact restored or failsafe expired",
+            SUBSCRIBER,
             generator.subschema_for::<w::FailsafeLeft>(),
         ),
         (
             ems_events::GRID_LPP_LIMIT_RECEIVED,
             "Operator feed-in ceiling received",
+            SUBSCRIBER,
             generator.subschema_for::<w::FeedInLimit>(),
         ),
         (
             ems_events::DEVICE_LOST,
             "A configured asset stopped reporting",
+            SUBSCRIBER,
             generator.subschema_for::<w::DeviceLost>(),
         ),
         (
             ems_events::GRID_LPC_LIMIT_RECEIVED,
             "The network operator reduced the connection (§ 14a)",
+            SUBSCRIBER,
             generator.subschema_for::<w::LimitReceived>(),
         ),
         (
             ems_events::GRID_LPC_LIMIT_RELEASED,
             "The reduction ended",
+            SUBSCRIBER,
             generator.subschema_for::<w::LimitReleased>(),
         ),
         (
             ems_events::GRID_LPC_FAILSAFE_ENTERED,
             "The control box fell silent; the failsafe value applies",
+            SUBSCRIBER,
             generator.subschema_for::<w::FailsafeEntered>(),
         ),
         (
             ems_events::SITE_GOAL_AT_RISK,
             "A goal turned tight or impossible",
+            SUBSCRIBER,
             generator.subschema_for::<w::GoalAtRisk>(),
         ),
         (
             ems_events::DEVICE_DEVIATION_DETECTED,
             "A device has not done what it was asked for ten minutes",
+            SUBSCRIBER,
             generator.subschema_for::<w::DeviationDetected>(),
         ),
         (
             ems_events::SITE_DAY_CLOSED,
             "A day closed: the receipt, in whole cents and Wh",
+            SUBSCRIBER,
             generator.subschema_for::<crate::month::ClosedDay>(),
         ),
         (
             ems_events::TEST_PING,
             "Sent on request, to check a receiver",
+            SUBSCRIBER,
             generator.subschema_for::<w::TestPing>(),
+        ),
+        (
+            ems_events::SITE_DAY_REPORTED,
+            "What one local day came to, for the fleet",
+            FLEET,
+            generator.subschema_for::<ems_core::report::DayKpis>(),
+        ),
+        (
+            ems_events::SITE_DEPARTURE_REHEARSED,
+            "Outlet evidence from a simulated household departure",
+            FLEET,
+            generator.subschema_for::<ems_events::departure::SimulatedDeparture>(),
         ),
     ];
     let mut out = serde_json::Map::new();
-    for (kind, summary, schema) in data {
-        out.insert(kind.to_owned(), json!({ "post": {
+    for (kind, summary, sent, schema) in data {
+        out.insert(
+            kind.as_str().to_owned(),
+            json!({ "post": {
             "summary": summary,
-            "description": "A CloudEvent 1.0 in structured mode. Headers `webhook-id` (the event's `id`), \
-                            `webhook-timestamp` and `webhook-signature` per Standard Webhooks, keyed with \
-                            the subscription's `whsec_` secret. Answer `2xx`; anything else is retried for 24 h.",
-            "requestBody": { "required": true, "content": { "application/cloudevents+json": { "schema": {
-                "type": "object",
-                "required": ["specversion", "id", "source", "type", "time", "dataschema", "data"],
-                "properties": {
-                    "specversion": { "const": "1.0" },
-                    "id": { "type": "string" },
-                    "source": { "type": "string" },
-                    "type": { "const": kind },
-                    "time": { "type": "string", "format": "date-time" },
-                    "subject": { "type": "string" },
-                    "dataschema": { "const": w::payload_schema(kind) },
-                    "datacontenttype": { "const": "application/json" },
-                    "data": schema
-                }
-            } } } },
+            "description": format!("A CloudEvent 1.0 in structured mode. {sent}"),
+            "requestBody": { "required": true, "content": { "application/cloudevents+json": {
+                "schema": envelope(kind, &schema)
+            } } },
             "responses": { "200": { "description": "Received" } }
-        } }));
+        } }),
+        );
     }
     out.into()
+}
+
+/// The closed CloudEvents envelope of one catalogued type, with the stack's
+/// required attributes fixed by the catalogue (CE-3, CE-5, CE-6, CE-12).
+fn envelope(kind: ems_events::EventType, data: &Schema) -> Value {
+    let mut required = vec![
+        "specversion",
+        "id",
+        "source",
+        "type",
+        "time",
+        "datacontenttype",
+        "dataschema",
+        "partitionkey",
+        "dataclassification",
+        "data",
+    ];
+    let mut properties = json!({
+        "specversion": { "const": "1.0" },
+        "id": { "type": "string", "description": "Unique per `source`; a receiver deduplicates on the pair." },
+        "source": { "type": "string", "description": "`ems://sites/<site>`" },
+        "type": { "const": kind.as_str() },
+        "time": { "type": "string", "format": "date-time", "pattern": "Z$" },
+        "datacontenttype": { "const": "application/json" },
+        "dataschema": { "const": kind.dataschema() },
+        "partitionkey": { "type": "string", "description": "The site the event is about; events with one key are ordered." },
+        "dataclassification": { "const": kind.classification().as_str() },
+        "subject": { "type": "string" },
+        "data": data
+    });
+    if let Some(personal) = kind.personal_data() {
+        properties["dataregulation"] = json!({ "const": ems_events::GDPR });
+        properties["datacategory"] = json!({ "const": personal.as_str() });
+        required.extend(["dataregulation", "datacategory"]);
+    }
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": required,
+        "properties": properties
+    })
 }
 
 /// A refusal's body: one schema, named once, for every route.
@@ -1207,18 +1265,26 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn the_published_webhooks_cover_every_emitted_type() {
+    fn the_published_webhooks_cover_every_catalogued_type_and_are_closed() {
         let contract = document();
-        let actual: BTreeSet<_> = contract["webhooks"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(
-            actual,
-            crate::runtime::webhooks::EMITTED.into_iter().collect()
-        );
+        let webhooks = contract["webhooks"].as_object().unwrap();
+        let actual: BTreeSet<_> = webhooks.keys().map(String::as_str).collect();
+        assert_eq!(actual, ems_events::ALL.iter().map(|t| t.as_str()).collect());
+        for (kind, hook) in webhooks {
+            let envelope =
+                &hook["post"]["requestBody"]["content"]["application/cloudevents+json"]["schema"];
+            assert_eq!(envelope["additionalProperties"], false, "{kind}");
+            for attribute in ["dataschema", "partitionkey", "dataclassification"] {
+                assert!(
+                    envelope["required"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r == attribute),
+                    "{kind} lacks {attribute}"
+                );
+            }
+        }
     }
 
     /// Every `(METHOD, path)` a `.route(…)` call in `source` mounts.

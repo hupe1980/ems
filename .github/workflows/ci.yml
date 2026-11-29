@@ -296,6 +296,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo check --workspace --all-features
 
+  catalogue:
+    # The published event catalogue promises receivers more than the workspace
+    # does: no dependencies with default features, no standard library, and an
+    # older toolchain than the platform's.
+    name: Event catalogue (no_std, no dependencies, Rust 1.85)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.85"
+          targets: wasm32-unknown-unknown
+      - name: No dependency with default features
+        run: test "$(cargo +1.85 tree -p ems-events -e normal --prefix none | sort -u | wc -l)" -eq 1
+      - run: cargo +1.85 build -p ems-events --target wasm32-unknown-unknown
+
   deny:
     name: Licences and advisories
     runs-on: ubuntu-latest
