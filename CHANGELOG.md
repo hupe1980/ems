@@ -20,6 +20,10 @@ break anything, and says so here.
 
 - `eebus` 0.16. A § 14a or § 9 limit reaches the guard as the exact decimal the Energy Guard wrote: 4200.5 W stays 4200.5 W, with no `f64` rounding on the way in. Logged limit values print exactly. Partial SPINE notifications are merged onto the driver's own snapshot as before. Disconnect handling is unchanged, because the Controllable System's failsafe runs off the stopped heartbeat.
 - `s2-kit` 0.7. The S2 session, descriptions and instructions are unchanged. ems already reads a `3_PHASE_SYMMETRIC` value as the total over three phases, which is how s2-kit now defines it (S2 erratum E32). ems uses neither `Explanation::electric_power` nor `Steps`, whose meaning changed.
+- `metering` 0.29, `meterstore` 0.21 and `ocpp-kit` 0.9. metering and meterstore moved from `time` to `jiff`. ems still speaks `time`, and `ems_core::calendar` is the single place where instants and dates convert between the two. The conversion is exact to the nanosecond.
+- The § 14a minimum power the guard grants is now whole watts rounded **up**, because it is a guaranteed minimum `[BK6-22-300 A1 4.5]`: 0.4 × 20.001 kW is 8 000.4 W and grants 8 001 W, never 8 000.
+- Energy-sharing credits use `metering`'s exact intermediates for each quarter hour and its window, with the quantity rounding (each nominal share cut to six decimals, then capped at consumption).
+- OCPP instants reach the departure evidence exactly. They were truncated to whole seconds before.
 - The optional industrial OpenADR simulation uses `openadr` 0.11, required by caret. Report values are exact decimals: a fractional kWh reading such as 285.001 reads back exactly, with no arbitrary-precision JSON needed. The simulation uses `openadr::model::Decimal` and no longer depends on `rust_decimal` directly. Its receipts are unchanged.
 
 ## [0.10.0] — 2026-11-28

@@ -49,6 +49,7 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
+use ems_core::calendar::{from_civil, from_jiff, to_civil, to_jiff};
 use ems_core::prelude::Slot;
 use metering::eeg::EegError;
 use metering::eeg::mispel::geltung::{self as mg, Optionsart, Umstaende};
@@ -104,9 +105,9 @@ impl RuleSet {
     /// The day these rules take effect, `[MiSpeL Tenor 8]` — `metering`'s
     /// [`mg::WIRKSAM_AB`], held there to the Amtsblatt notice.
     #[must_use]
-    pub const fn effective_from(self) -> Date {
+    pub fn effective_from(self) -> Date {
         match self {
-            RuleSet::Festlegung20261001 => mg::WIRKSAM_AB,
+            RuleSet::Festlegung20261001 => from_civil(mg::WIRKSAM_AB),
         }
     }
 
@@ -119,9 +120,9 @@ impl RuleSet {
     /// The last day on which the rules apply only with the network and
     /// metering operators' consent, `[MiSpeL Tenor 9]` a).
     #[must_use]
-    pub const fn consent_required_until(self) -> Option<Date> {
+    pub fn consent_required_until(self) -> Option<Date> {
         match self {
-            RuleSet::Festlegung20261001 => Some(mg::EINVERSTAENDNIS_BIS),
+            RuleSet::Festlegung20261001 => Some(from_civil(mg::EINVERSTAENDNIS_BIS)),
         }
     }
 
@@ -138,11 +139,11 @@ impl RuleSet {
                 Optionsart::Pauschal,
                 Umstaende {
                     einverstaendnis: true,
-                    genehmigung: Some(approved_on?),
+                    genehmigung: Some(to_civil(approved_on?)),
                 },
             )
             .ok()
-            .map(|g| g.ab),
+            .map(|g| from_civil(g.ab)),
         }
     }
 }
@@ -555,7 +556,7 @@ impl From<EegError> for MispelError {
     fn from(e: EegError) -> Self {
         match e {
             EegError::Empty => MispelError::NoValues,
-            EegError::OutsidePeriod { at } => MispelError::OutsidePeriod(at),
+            EegError::OutsidePeriod { at } => MispelError::OutsidePeriod(from_jiff(at)),
             other => MispelError::Metering(other.to_string()),
         }
     }
@@ -589,7 +590,7 @@ fn series(
     let intervals = quarters
         .iter()
         .map(|q| {
-            MeterInterval::quarter_hour(q.slot.start(), value(q), QualityFlag::Measured)
+            MeterInterval::quarter_hour(to_jiff(q.slot.start()), value(q), QualityFlag::Measured)
                 .map_err(|e| MispelError::Metering(e.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -597,7 +598,9 @@ fn series(
         .map_err(|e| MispelError::Metering(e.to_string()))
 }
 
-fn supported_quarters(quarters: &[QuarterHour]) -> Result<BTreeSet<OffsetDateTime>, MispelError> {
+fn supported_quarters(
+    quarters: &[QuarterHour],
+) -> Result<BTreeSet<metering::jiff::Timestamp>, MispelError> {
     if let Some(missing) = quarters
         .iter()
         .find(|q| q.grid_feed_in > Decimal::ZERO && q.anzulegender_wert.is_none())
@@ -610,11 +613,11 @@ fn supported_quarters(quarters: &[QuarterHour]) -> Result<BTreeSet<OffsetDateTim
 fn gate(
     quarters: &[QuarterHour],
     passes: impl Fn(&QuarterHour) -> bool,
-) -> BTreeSet<OffsetDateTime> {
+) -> BTreeSet<metering::jiff::Timestamp> {
     quarters
         .iter()
         .filter(|q| passes(q))
-        .map(|q| q.slot.start())
+        .map(|q| to_jiff(q.slot.start()))
         .collect()
 }
 
@@ -985,10 +988,13 @@ pub fn pauschal_period(
     let sp = gate(quarters, |q| q.spot_non_negative() == Some(true));
     let aw = supported_quarters(quarters)?;
     let zeitraum = match period {
-        PauschalPeriod::Year(year) => mp::Zeitraum::Kalenderjahr(year),
+        PauschalPeriod::Year(year) => mp::Zeitraum::Kalenderjahr(
+            i16::try_from(year)
+                .map_err(|_| MispelError::Metering(format!("{year} is outside the calendar")))?,
+        ),
         PauschalPeriod::Rumpfjahr { first, last } => mp::Zeitraum::Rumpfjahr {
-            erster_tag: first,
-            letzter_tag: last,
+            erster_tag: to_civil(first),
+            letzter_tag: to_civil(last),
         },
     };
     let jahr = mp::Pauschaloption {
@@ -1007,8 +1013,8 @@ pub fn pauschal_period(
     // states them; `kalenderjahr` holds the whole year's.
     let (support_cap, indifference_band, settlement_threshold) = (jahr.p1, jahr.p3, jahr.p4);
     let rumpfjahr = jahr.rumpfjahr.as_ref().map(|r| RumpfjahrDays {
-        first: r.erster_tag,
-        last: r.letzter_tag,
+        first: from_civil(r.erster_tag),
+        last: from_civil(r.letzter_tag),
         days: r.tr,
         summer_days: r.trs,
     });

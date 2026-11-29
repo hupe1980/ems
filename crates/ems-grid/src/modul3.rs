@@ -36,6 +36,7 @@
 //! not decoration — when a household is billed on a calendar, "which document
 //! said so" is the first question anyone asks.
 
+use ems_core::calendar::{to_civil, to_jiff};
 use ems_core::prelude::Slot;
 use metering::billing::zaehlzeit::{HT, NT};
 
@@ -121,12 +122,12 @@ impl Modul3Calendar {
         Ok(Self {
             definition: Zaehlzeitdefinition::modul_3(
                 id,
-                from,
+                to_civil(from),
                 hochtarif,
                 niedertarif,
                 &billed_quarters,
             )?
-            .until(to),
+            .until(to_civil(to)),
             billed_quarters,
             source: None,
         })
@@ -163,8 +164,8 @@ impl Modul3Calendar {
     #[must_use]
     pub fn is_billed_in(&self, slot: Slot) -> bool {
         let date = slot.local_date();
-        self.definition.is_valid_on(date)
-            && Quarter::of_month(u8::from(date.month()))
+        self.definition.is_valid_on(to_civil(date))
+            && Quarter::of_month(i8::try_from(u8::from(date.month())).unwrap_or(0))
                 .is_some_and(|q| self.billed_quarters.contains(&q))
     }
 
@@ -180,7 +181,7 @@ impl Modul3Calendar {
             return Preisstufe::St;
         }
         self.definition
-            .register_for(slot.start())
+            .register_for(to_jiff(slot.start()))
             .map_or(Preisstufe::St, Preisstufe::from_register)
     }
 }

@@ -16,7 +16,7 @@ opcua-kit = { version = "=0.2.0", default-features = false }
 openadr = { version = "0.11", default-features = false }
 mbus-kit = { version = "0.2.0", default-features = false }
 matter-kit = { version = "0.4", default-features = false }
-ocpp-kit = { version = "0.8", default-features = false, features = ["v1_6"] }
+ocpp-kit = { version = "0.9", default-features = false, features = ["v1_6"] }
 # ── External ────────────────────────────────────────────────────────────────
 thiserror    = "2"
 serde        = { version = "1", features = ["derive"] }
@@ -36,7 +36,7 @@ toml         = { version = "1", default-features = false, features = ["parse", "
 quick-xml    = { version = "0.42", default-features = false }
 
 # Berlin settlement calendar, OBIS identifiers and metering rules.
-metering     = { version = "0.26", features = ["serde"] }
+metering     = { version = "0.29", features = ["serde"] }
 
 # Keep transport and TLS in the edge daemon.
 eebus        = { version = "0.16", default-features = false, features = ["std"] }

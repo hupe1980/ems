@@ -210,7 +210,7 @@ fn power(value: Option<i32>) -> String {
 
 fn local_time(at: DateTime) -> String {
     // The bundled November incident is in Berlin standard time (UTC+1).
-    let seconds = (at.timestamp().as_second() + 3600).rem_euclid(86400);
+    let seconds = (crate::comfort::unix_seconds(at) + 3600).rem_euclid(86400);
     format!(
         "{:02}:{:02}:{:02}",
         seconds / 3600,

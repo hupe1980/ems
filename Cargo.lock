@@ -1439,7 +1439,7 @@ dependencies = [
  "chronix-query",
  "dashmap",
  "fs2",
- "jiff 1.0.1",
+ "jiff 1.0.3",
  "metrics",
  "parking_lot",
  "parquet 59.3.3",
@@ -1462,7 +1462,7 @@ checksum = "a4fdec73bbd7195a24d52c14bd3f312197777b0b18fac9c8a2820aab6d41819f"
 dependencies = [
  "dashmap",
  "fnv",
- "jiff 1.0.1",
+ "jiff 1.0.3",
  "postcard",
  "serde",
  "thiserror 2.0.21",
@@ -4461,12 +4461,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.0.1"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5d126d72eb017f10b302e73bdeca446bea405ee449af4d9e7866d6b082d83e"
+checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
 dependencies = [
- "jiff-core 1.0.1",
- "jiff-static 1.0.1",
+ "jiff-core 1.0.2",
+ "jiff-static 1.0.3",
  "jiff-tzdb 1.0.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
@@ -4487,9 +4487,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.0.1"
+version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6b46a105a9874634dd96231021526bf24ca04955a5998c59a9c7666e634b7b8"
+checksum = "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f"
 dependencies = [
  "log",
 ]
@@ -4508,11 +4508,12 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.0.1"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0127e9bde3c6130d6169e7d8d68676e4be69c4bf7573c308b6f960a5089c428"
+checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
 dependencies = [
- "jiff-core 1.0.1",
+ "jiff-core 1.0.2",
+ "jiff-tzdb 1.0.0",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
@@ -4888,22 +4889,22 @@ dependencies = [
 
 [[package]]
 name = "metering"
-version = "0.26.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b228d5aaf9630a880e08d8220ed812b784dfa8d3264a07ee3691162f9e57054"
+checksum = "bb11b53af70e9313ea477b8895b2e03848f0ab626780bfb400a849fa82cc79c2"
 dependencies = [
+ "bnum",
+ "jiff 1.0.3",
  "rust_decimal",
  "serde",
  "thiserror 2.0.21",
- "time",
- "time-tz",
 ]
 
 [[package]]
 name = "meterstore"
-version = "0.18.1"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "509e2f53eac5374c2aafb02cd765c10b9269e87f56bcff994b9fe57e4525b8e9"
+checksum = "3fa5fb6b34bb93913f8004c514921619b721932d5af843c09914d1a4957b9565"
 dependencies = [
  "arrow 58.4.2",
  "async-stream",
@@ -4914,6 +4915,7 @@ dependencies = [
  "hmac 0.12.1",
  "iceberg",
  "iceberg-datafusion",
+ "jiff 1.0.3",
  "metering",
  "opentelemetry",
  "parquet 58.4.2",
@@ -4924,8 +4926,6 @@ dependencies = [
  "sqlx",
  "sqlx-postgres",
  "thiserror 2.0.21",
- "time",
- "time-tz",
  "tokio",
  "toml",
  "tracing",
@@ -5245,16 +5245,16 @@ dependencies = [
 
 [[package]]
 name = "ocpp-kit"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f101fb4b3049d7c9135b3ff7ecf42391e690aadaf8b74509437099260e5a348c"
+checksum = "786d54f9970fddfaa8127ef53d13996219462503af10d8d7bb1d35eb942bd6de"
 dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-util",
  "getrandom 0.4.3",
  "http",
- "jiff 0.2.46",
+ "jiff 1.0.3",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -5326,7 +5326,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "http",
- "jiff 1.0.1",
+ "jiff 1.0.3",
  "rust_decimal",
  "rust_decimal_macros",
  "serde",
@@ -5473,15 +5473,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "parse-zoneinfo"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f2a05b18d44e2957b88f96ba460715e295bc1d7510468a2f3d3b44535d26c24"
-dependencies = [
- "regex",
-]
-
-[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5544,15 +5535,6 @@ dependencies = [
 
 [[package]]
 name = "phf"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fd6780a80ae0c52cc120a26a1a42c1ae51b247a253e4e06113d23d2c2edd078"
-dependencies = [
- "phf_shared 0.11.3",
-]
-
-[[package]]
-name = "phf"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
@@ -5568,35 +5550,6 @@ checksum = "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf"
 dependencies = [
  "phf_shared 0.13.1",
  "serde",
-]
-
-[[package]]
-name = "phf_codegen"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aef8048c789fa5e851558d709946d6d79a8ff88c0440c587967f8e94bfb1216a"
-dependencies = [
- "phf_generator",
- "phf_shared 0.11.3",
-]
-
-[[package]]
-name = "phf_generator"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c80231409c20246a13fddb31776fb942c38553c51e871f8cbd687a4cfb5843d"
-dependencies = [
- "phf_shared 0.11.3",
- "rand 0.8.8",
-]
-
-[[package]]
-name = "phf_shared"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67eabc2ef2a60eb7faa00097bd1ffdb5bd28e62bf39990626a582201b7a754e5"
-dependencies = [
- "siphasher",
 ]
 
 [[package]]
@@ -6654,18 +6607,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde-xml-rs"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65162e9059be2f6a3421ebbb4fef3e74b7d9e7c60c50a0e292c6239f19f1edfa"
-dependencies = [
- "log",
- "serde",
- "thiserror 1.0.69",
- "xml-rs",
-]
-
-[[package]]
 name = "serde_bytes"
 version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6775,7 +6716,7 @@ dependencies = [
  "indexmap 1.9.3",
  "indexmap 2.14.2",
  "jiff 0.2.46",
- "jiff 1.0.1",
+ "jiff 1.0.3",
  "schemars 0.9.0",
  "schemars 1.2.3",
  "serde_core",
@@ -7089,7 +7030,6 @@ dependencies = [
  "sha2 0.11.1",
  "smallvec",
  "thiserror 2.0.21",
- "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -7165,7 +7105,6 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror 2.0.21",
- "time",
  "tracing",
  "whoami",
 ]
@@ -7474,7 +7413,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
- "js-sys",
  "num-conv",
  "powerfmt",
  "serde_core",
@@ -7496,22 +7434,6 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
-]
-
-[[package]]
-name = "time-tz"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "733bc522e97980eb421cbf381160ff225bd14262a48a739110f6653c6258d625"
-dependencies = [
- "cfg-if",
- "parse-zoneinfo",
- "phf 0.11.3",
- "phf_codegen",
- "serde",
- "serde-xml-rs",
- "time",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -8583,12 +8505,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
 ]
-
-[[package]]
-name = "xml-rs"
-version = "0.8.29"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"

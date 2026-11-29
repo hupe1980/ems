@@ -339,7 +339,9 @@ impl DayType {
     /// The day type of `slot` in `land`.
     #[must_use]
     pub fn of(slot: Slot, land: Bundesland) -> Self {
-        match metering::time::holiday::SlpCalendar::new(land).day_type(slot.local_date()) {
+        match metering::time::holiday::SlpCalendar::new(land)
+            .day_type(crate::calendar::to_civil(slot.local_date()))
+        {
             metering::slp::strom::SlpDayType::Samstag => DayType::Saturday,
             metering::slp::strom::SlpDayType::SonnFeiertag => DayType::Sunday,
             metering::slp::strom::SlpDayType::Werktag => DayType::Workday,

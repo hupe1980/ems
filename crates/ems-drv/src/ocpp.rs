@@ -6,6 +6,13 @@ pub use ocpp_kit::{
     v1_6::{ChargingProfileStatus, MeterValuesRequest, SetChargingProfileResponse},
 };
 
+/// The same instant as a `time` value in UTC, to the nanosecond. `None` outside
+/// the range `time` represents.
+#[must_use]
+pub fn instant(at: DateTime) -> Option<time::OffsetDateTime> {
+    time::OffsetDateTime::from_unix_timestamp_nanos(at.as_unix_nanos()).ok()
+}
+
 /// Whole-station active import in kW at the specified instant, for a site that
 /// commissioned connector zero's inlet as the station total. Absent, invalid
 /// and ambiguous readings all leave the contribution unknown.

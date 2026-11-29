@@ -197,7 +197,9 @@ impl Network {
             }
         }
         let date = |month, day| {
-            Date::from_calendar_date(year, month, day).map_err(|_| invalid("priced_for_year"))
+            Date::from_calendar_date(year, month, day)
+                .map(ems_core::calendar::to_civil)
+                .map_err(|_| invalid("priced_for_year"))
         };
         let definition =
             Zaehlzeitdefinition::new(id, date(Month::January, 1)?, windows, Some("ST".into()))

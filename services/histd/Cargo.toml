@@ -11,7 +11,7 @@ homepage.workspace     = true
 rust-version.workspace = true
 
 [dependencies]
-meterstore = { version = "=0.18.1", default-features = false }
+meterstore = { version = "0.21", default-features = false }
 datafusion-common = "54.1"
 url = "2"
 ems-core    = { workspace = true }

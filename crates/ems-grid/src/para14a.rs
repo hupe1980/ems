@@ -71,6 +71,16 @@ fn from_kw(kw: rust_decimal::Decimal) -> Power {
     Power::from_kw(kw.to_f64().unwrap_or(0.0))
 }
 
+/// A § 14a floor as the power the guard grants: whole watts rounded **up**,
+/// because the Mindestleistung is a *mindestens zu gewährender* netzwirksamer
+/// Leistungsbezug `[BK6-22-300 A1 4.5]` — 0,4 × 20,001 kW is 8 001 W, never 8 000.
+fn from_minimum(floor: m14a::Mindestleistung) -> Power {
+    floor
+        .watts()
+        .and_then(|w| u32::try_from(w).ok())
+        .map_or_else(|| from_kw(floor.kw()), |w| Power::new(f64::from(w)))
+}
+
 /// The last day of the old world: a device commissioned after this date must
 /// take part, `[A1 3.1.b]`.
 pub const LEGACY_CUTOFF: Date = time::macros::date!(2023 - 12 - 31);
@@ -118,7 +128,7 @@ impl SteuVe {
         m14a::steuerbare_verbrauchseinrichtungen(&[self.as_metering()])
             .and_then(|steuve| steuve.first().copied())
             .map_or(Power::ZERO, |steuve| {
-                from_kw(m14a::mindestleistung_direktansteuerung(
+                from_minimum(m14a::mindestleistung_direktansteuerung(
                     &steuve,
                     &Para14aConfig::VERMUTUNG,
                 ))
@@ -181,7 +191,7 @@ pub fn minimum_power(devices: &[SteuVe], mode: ControlMode) -> Power {
         ControlMode::Ems => {
             let anlagen: Vec<m14a::Anlage> = devices.iter().map(SteuVe::as_metering).collect();
             m14a::mindestleistung_ems(&anlagen, &Para14aConfig::VERMUTUNG)
-                .map_or(Power::ZERO, from_kw)
+                .map_or(Power::ZERO, from_minimum)
         }
     }
 }

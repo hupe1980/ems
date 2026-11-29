@@ -1,7 +1,9 @@
 //! MeterStore's PostgreSQL hot tier holds one immutable assertion per site, quarter and revision.
 use crate::{StoreError, config::RegisterMeter};
 use datafusion_common::ScalarValue;
+use ems_core::calendar::to_jiff;
 use ems_grid::mispel::QuarterHour;
+use metering::jiff::SignedDuration;
 use metering::{
     QualityFlag, Resolution,
     series::interval::{MeterInterval, Sparte},
@@ -13,7 +15,7 @@ use meterstore::{
     encode::StoredSeries,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 
 const TABLE: &str = "histd_registers";
 const FIELDS: [&str; 7] = [
@@ -68,7 +70,7 @@ impl Registers {
         let options = meterstore::DatabaseOptions::new()
             .application_name(Some("histd-registers".into()))
             .max_connections(u32::try_from(settings.pool_size.max(1)).unwrap_or(u32::MAX))
-            .acquire_timeout(Duration::seconds(
+            .acquire_timeout(SignedDuration::from_secs(
                 i64::try_from(settings.acquire_timeout_s.max(1)).unwrap_or(i64::MAX),
             ));
         let hot = PostgresHot::new(Database::connect_with(url.as_str(), &options).await?);
@@ -98,7 +100,7 @@ impl Registers {
         let mut days = BTreeSet::new();
         let channel: metering::ObisCode = "1-0:1.8.0".parse().expect("standard import channel");
         for (&(slot, revision), &q) in rows {
-            let at = slot.start();
+            let at = to_jiff(slot.start());
             let interval = MeterInterval::quarter_hour(at, q.grid_draw, QualityFlag::Unknown)
                 .map_err(|_| StoreError::InvalidAssertion("invalid quarter-hour quantity"))?
                 .with_obis(channel);
@@ -110,7 +112,7 @@ impl Registers {
                     device_id: site.into(),
                     register: None,
                 },
-                revision,
+                to_jiff(revision),
             );
             series.resolution = Some(Resolution::QUARTER_HOUR);
             let micros = i64::try_from(revision.unix_timestamp_nanos() / 1000).map_err(|_| {
@@ -118,9 +120,12 @@ impl Registers {
             })?;
             let version = Version::new(u128::from(micros.cast_unsigned() ^ (1 << 63)))?;
             let scope = VersionScope::for_interval(meter.operator.to_string(), at, Sparte::Strom)?;
-            let mut stored =
-                StoredSeries::new(series, ScopedVersion::new(scope, version), received)
-                    .with_extra("site_id", ScalarValue::Utf8(Some(site.into())));
+            let mut stored = StoredSeries::new(
+                series,
+                ScopedVersion::new(scope, version),
+                to_jiff(received),
+            )
+            .with_extra("site_id", ScalarValue::Utf8(Some(site.into())));
             for (name, value) in FIELDS.into_iter().zip([
                 Some(q.grid_feed_in),
                 Some(q.device_consumption),
@@ -136,7 +141,7 @@ impl Registers {
                 );
             }
             deliveries.push(stored);
-            days.insert(at.to_offset(time::UtcOffset::UTC).date());
+            days.insert(slot.start().to_offset(time::UtcOffset::UTC).date());
         }
         let batch = meterstore::encode::to_record_batch_for(&deliveries, &self.config).map_err(
             |e| match e {
@@ -147,9 +152,10 @@ impl Registers {
             },
         )?;
         for day in days {
-            let start = day.midnight().assume_utc();
+            let start = to_jiff(day.midnight().assume_utc());
+            let one_day = SignedDuration::from_hours(24);
             self.hot
-                .ensure_partitions(TABLE, start, start + Duration::DAY, Duration::DAY)
+                .ensure_partitions(TABLE, start, start + one_day, one_day)
                 .await?;
         }
         self.hot

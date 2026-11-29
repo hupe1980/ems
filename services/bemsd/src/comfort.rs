@@ -101,7 +101,7 @@ async fn decide(
     let limit = BANK_LIMIT_KW - reserve;
     let (deadline, measured_bank_kw) = Recording::measure_bank(limit).await?;
     let feeder_comparisons = if condition == Condition::Fault {
-        crate::feeder::rehearse(deadline.timestamp().as_second(), measured_bank_kw).await?
+        crate::feeder::rehearse(unix_seconds(deadline), measured_bank_kw).await?
     } else {
         Vec::new()
     };
@@ -205,6 +205,11 @@ pub(super) async fn router() -> Result<Router> {
             "/v1/demo/building/comfort",
             get(async move || Json(evidence)),
         ))
+}
+
+/// Whole Unix seconds of an OCPP instant.
+pub(crate) fn unix_seconds(at: ems_drv::ocpp::DateTime) -> i64 {
+    ems_drv::ocpp::instant(at).map_or(i64::MAX, time::OffsetDateTime::unix_timestamp)
 }
 
 #[cfg(test)]

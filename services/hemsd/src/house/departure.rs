@@ -326,7 +326,8 @@ pub(super) async fn rehearse_on(
         .map_err(|_| anyhow::anyhow!("departure meter unavailable"))?;
     Ok(Receipt {
         grid,
-        departure: time::OffsetDateTime::from_unix_timestamp(times.leave.timestamp().as_second())?,
+        departure: ems_drv::ocpp::instant(times.leave)
+            .context("departure outside the representable range")?,
         goal,
         start: meter.start.context("missing plug-in register")?,
         resume: meter.resume.context("missing rejoin register")?,
@@ -359,7 +360,7 @@ fn allowed_watts(
     grid: ems_core::prelude::Measurement,
 ) -> Result<i32> {
     use rust_decimal::prelude::ToPrimitive;
-    let now = time::OffsetDateTime::from_unix_timestamp(at.timestamp().as_second())?;
+    let now = ems_drv::ocpp::instant(at).context("instant outside the representable range")?;
     let outlet = home.evse.as_ref().context("missing household outlet")?;
     super::allowed_power(
         home,

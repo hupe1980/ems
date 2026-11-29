@@ -57,7 +57,8 @@ use core::fmt;
 use ems_core::prelude::Slot;
 use std::collections::BTreeMap;
 
-use metering::allocation::community::{AllocationKey, allocate as allocate_series};
+use ems_core::calendar::to_jiff;
+use metering::allocation::community::{AllocationKey, ShareRounding, allocate as allocate_series};
 use metering::allocation::formula::SplitFactor;
 use metering::{DayBoundary, MeloId, MeterInterval, QualityFlag, Resolution, Series};
 use rust_decimal::Decimal;
@@ -256,6 +257,15 @@ impl fmt::Display for Allocation {
     }
 }
 
+/// One quarter hour of `kwh` as a `metering` series on the settlement grid.
+fn quarter_series(slot: Slot, kwh: Decimal) -> Result<Series, SharingError> {
+    let refused = |e: &dyn fmt::Display| SharingError::Allocation(e.to_string());
+    let interval = MeterInterval::quarter_hour(to_jiff(slot.start()), kwh, QualityFlag::Measured)
+        .map_err(|e| refused(&e))?;
+    Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![interval])
+        .map_err(|e| refused(&e))
+}
+
 /// Allocate one quarter hour's generation over a community, § 42c Abs. 3.
 ///
 /// [`allocate_by`] under [`Aufteilung::Dynamisch`].
@@ -321,12 +331,7 @@ pub fn allocate_by(
     let n = community.members.len();
     let total = community.key_total();
     let refused = |e: &dyn fmt::Display| SharingError::Allocation(e.to_string());
-    let one = |kwh: Decimal| -> Result<Series, SharingError> {
-        let interval = MeterInterval::quarter_hour(slot.start(), kwh, QualityFlag::Measured)
-            .map_err(|e| refused(&e))?;
-        Series::new(Resolution::QUARTER_HOUR, DayBoundary::Strom, vec![interval])
-            .map_err(|e| refused(&e))
-    };
+    let one = |kwh: Decimal| quarter_series(slot, kwh);
 
     // The key, in `metering`'s terms. A member with no share of it is no
     // participant: under either Aufteilung it is credited nothing.
@@ -371,7 +376,15 @@ pub fn allocate_by(
         .collect::<Result<Vec<_>, _>>()?;
     let participants: Vec<(MeloId, &Series)> =
         members.iter().map(|&i| melo(i)).zip(&series).collect();
-    let rows = allocate_series(&one(generation)?, &participants, &key).map_err(|e| refused(&e))?;
+    let window = (to_jiff(slot.start()), to_jiff(slot.end()));
+    let rows = allocate_series(
+        window,
+        &one(generation)?,
+        &participants,
+        &key,
+        ShareRounding::Quantity,
+    )
+    .map_err(|e| refused(&e))?;
     let row = rows
         .first()
         .ok_or_else(|| SharingError::Allocation("no interval was allocated".into()))?;
