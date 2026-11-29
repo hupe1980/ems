@@ -1,2 +1,8 @@
 [alias]
 xtask = "run --package xtask --release --"
+
+# The published catalogue (`ems-events`) declares Rust 1.85 so receivers need
+# not track the platform. Resolver 3 would then hold every dependency to 1.85;
+# the platform pins 1.99 (`rust-toolchain.toml`) and the `msrv` job checks it.
+[resolver]
+incompatible-rust-versions = "allow"

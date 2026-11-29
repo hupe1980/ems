@@ -70,13 +70,13 @@ Build the site with `just site-build` (Rust via rustup, Node, Python 3.11+ and Z
 
 ## ✅ Quality
 
-1 495 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
+1 508 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
 check that keeps clocks and sockets out of the domain crates, the whole suite,
 the workspace guards, `cargo-deny` and the docs. Workspace guards include:
 
-- `check-citations` — 465 citations across five document families; all 465 of them against an index of primary sources resolve, or the build fails.
+- `check-citations` — 463 citations across five document families; all 463 of them against an index of primary sources resolve, or the build fails.
 - `check-wire` — the 167 quantities and instants, each of which becomes money or evidence, say how they travel.
-- `check-deps-used` — 327 declared dependencies, every one reached from source.
+- `check-deps-used` — 325 declared dependencies, every one reached from source.
 - `check-actions` — every GitHub Action pinned by commit.
 
 Regulatory citations identify a decision, annex and clause, for example `[BK6-22-300 A1 4.5.2]`. See the [threat model](THREAT_MODEL.md) for trust boundaries and deployment assumptions.

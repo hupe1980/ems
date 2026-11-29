@@ -12,7 +12,7 @@ homepage     = "https://hupe1980.github.io/ems"
 rust-version = "1.99"
 
 [workspace.dependencies]
-opcua-kit = { version = "=0.2.0", default-features = false }
+opcua-kit = { version = "0.2", default-features = false }
 openadr = { version = "0.11", default-features = false }
 mbus-kit = { version = "0.2.0", default-features = false }
 matter-kit = { version = "0.4", default-features = false }
