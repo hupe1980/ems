@@ -6513,9 +6513,9 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s2-kit"
-version = "0.4.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17d757600f0d4886dae2fc24cd93f7cbedd5e0c5e6a0a75eb994062890206fa"
+checksum = "29820c57399d176c5a46acd9fa9904dbaa99706c28411ed0524bf0861cf07cfd"
 dependencies = [
  "base64 0.23.1",
  "bon",

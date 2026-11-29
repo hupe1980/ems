@@ -18,8 +18,9 @@
 //! parameter — the same contract [`ems_drv`] holds a protocol driver to, for
 //! the same reason: a handshake, a rejected instruction and a CEM that selects a
 //! control type nobody offered are all unit tests rather than a WebSocket and a
-//! sleep. `s2_kit::connection` is the async transport for anyone who wants
-//! one; `hemsd` owns the socket and hands the bytes here.
+//! sleep. `s2_kit::io` (`Driver`, `WebSocket`, feature `tokio`) is the async
+//! transport for anyone who wants one; `hemsd` owns the socket and hands the
+//! bytes here.
 //!
 //! [`ems_drv`]: https://docs.rs/ems-drv
 //!

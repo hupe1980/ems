@@ -42,7 +42,7 @@ metering     = { version = "0.26", features = ["serde"] }
 eebus        = { version = "0.16", default-features = false, features = ["std"] }
 
 # Use the sans-I/O session engines and the workspace time types. Default TLS features pull in ring.
-s2-kit       = { version = "0.4", default-features = false, features = ["std", "time", "uuid"] }
+s2-kit       = { version = "0.7", default-features = false, features = ["std", "time", "uuid"] }
 # Select local interfaces for mDNS announcements.
 if-addrs     = { version = "0.15" }
 
