@@ -16,6 +16,10 @@ break anything, and says so here.
 - Every event now carries `partitionkey` (the site), `dataclassification`, and for personal data `dataregulation: GDPR` and `datacategory`. These are taken from the catalogue. `dataschema` is required, and `time` is UTC. Receivers refuse a missing or unrecognised value, a different schema and a missing partition key. `obsd` also refuses a partition key that is not the signing site's.
 - `schemas/events/` publishes a closed schema for all 12 types, including the fleet reports `de.ems.site.day.reported` and `de.ems.site.departure.rehearsed`. `platform.toml` lists them all.
 
+### Changed
+
+- The optional industrial OpenADR simulation uses `openadr` 0.11, required by caret. Report values are exact decimals: a fractional kWh reading such as 285.001 reads back exactly, with no arbitrary-precision JSON needed. The simulation uses `openadr::model::Decimal` and no longer depends on `rust_decimal` directly. Its receipts are unchanged.
+
 ## [0.10.0] — 2026-11-28
 
 ### Breaking changes

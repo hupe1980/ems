@@ -1386,7 +1386,6 @@ dependencies = [
  "opcua-kit",
  "openadr",
  "reqwest 0.13.5",
- "rust_decimal",
  "serde",
  "serde_json",
  "time",
@@ -5318,21 +5317,21 @@ dependencies = [
 
 [[package]]
 name = "openadr"
-version = "0.6.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0864335b8de73cebd4b5f3635e003c67cb87f68cc673cb123aaeb4392c09a72"
+checksum = "cbd8073b73a5bd1e40dd36d095713ac3ea4ee809e9959f9e7425da0de25f508b"
 dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
  "futures-util",
  "http",
- "jiff 0.2.46",
+ "jiff 1.0.1",
  "rust_decimal",
  "rust_decimal_macros",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "tokio",
  "tower",

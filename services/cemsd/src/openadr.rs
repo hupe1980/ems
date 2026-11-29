@@ -4,15 +4,14 @@ use ems_sim::peak::{Moment, Trace, projected_mean};
 use openadr::{
     core::{Clock, IntervalExpander, Timeline},
     model::{
-        BlVenRequest, Event, EventPayloadDescriptor, EventRequest, Interval, IntervalPeriod,
-        ObjectId, Program, ProgramRequest, ReadingType, Report, ReportDescriptor,
+        BlVenRequest, Decimal, Event, EventPayloadDescriptor, EventRequest, Interval,
+        IntervalPeriod, ObjectId, Program, ProgramRequest, ReadingType, Report, ReportDescriptor,
         ReportPayloadDescriptor, ReportRequest, ReportResource, StartTime, Timestamp, Value,
         ValuesMap, VenRequest,
     },
     vtn::{Vtn, auth::StaticTokenAuth, store::MemoryStorage},
 };
 use reqwest::{Client, Method, RequestBuilder, redirect::Policy};
-use rust_decimal::Decimal;
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::{Arc, Mutex};
 use time::{Duration, OffsetDateTime};
@@ -274,7 +273,7 @@ impl Pilot {
                 .and_then(|i| i.payloads.first())
                 .and_then(|v| v.values.first())
                 .and_then(Value::as_decimal)
-                .and_then(|v| rust_decimal::prelude::ToPrimitive::to_f64(&v));
+                .and_then(|v| f64::try_from(v).ok());
             ensure!(energy.is_some(), "missing reported energy");
         }
         let reports: Vec<Report> = exchange(
@@ -395,6 +394,14 @@ mod tests {
         assert_eq!(receipt.projected_delayed_mean_kw, Some(1116.0));
         assert_eq!(receipt.reported_meter_kwh, Some(285.0));
         assert_eq!(receipt.original_meter_mean_kw, Some(1140.0));
+    }
+
+    #[tokio::test]
+    async fn fractional_meter_usage_survives_report_readback() {
+        let mut trace = Trace::bundled().unwrap();
+        trace.closed[0].wh += 1;
+        let receipt = simulate(&trace, false).await.unwrap();
+        assert_eq!(receipt.reported_meter_kwh, Some(285.001));
     }
 
     #[tokio::test]

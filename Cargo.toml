@@ -13,7 +13,7 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 opcua-kit = { version = "=0.2.0", default-features = false }
-openadr = { version = "=0.6.0", default-features = false }
+openadr = { version = "0.11", default-features = false }
 mbus-kit = { version = "0.2.0", default-features = false }
 matter-kit = { version = "0.4", default-features = false }
 ocpp-kit = { version = "0.8", default-features = false, features = ["v1_6"] }
