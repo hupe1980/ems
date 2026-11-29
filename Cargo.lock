@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "agentd"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "agentplane",
  "anyhow",
@@ -1073,7 +1073,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bemsd"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "cemsd"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3079,7 +3079,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "ems-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "metering",
  "schemars 1.2.3",
@@ -3092,7 +3092,7 @@ dependencies = [
 
 [[package]]
 name = "ems-device"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ems-core",
  "serde",
@@ -3100,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "ems-drv"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "eebus",
  "ems-core",
@@ -3119,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "ems-events"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3128,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "ems-flex"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ems-core",
  "ems-device",
@@ -3141,7 +3141,7 @@ dependencies = [
 
 [[package]]
 name = "ems-forecast"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ems-core",
  "serde",
@@ -3152,7 +3152,7 @@ dependencies = [
 
 [[package]]
 name = "ems-grid"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ems-core",
  "metering",
@@ -3164,7 +3164,7 @@ dependencies = [
 
 [[package]]
 name = "ems-optimizer"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ems-core",
  "ems-forecast",
@@ -3179,7 +3179,7 @@ dependencies = [
 
 [[package]]
 name = "ems-realtime"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ems-core",
  "ems-device",
@@ -3190,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "ems-service"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3225,7 +3225,7 @@ dependencies = [
 
 [[package]]
 name = "ems-sim"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "ems-core",
@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "ems-tariff"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ems-core",
  "ems-grid",
@@ -3252,7 +3252,7 @@ dependencies = [
 
 [[package]]
 name = "ems-wasm"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ems-core",
  "ems-device",
@@ -3423,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "fleetd"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3477,7 +3477,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forecastd"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3831,7 +3831,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hemsd"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -3911,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "histd"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5219,7 +5219,7 @@ dependencies = [
 
 [[package]]
 name = "obsd"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5662,7 +5662,7 @@ dependencies = [
 
 [[package]]
 name = "portald"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7308,7 +7308,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "tariffd"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8508,7 +8508,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "ems-events",
