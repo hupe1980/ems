@@ -1007,6 +1007,20 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_arrives_as_the_exact_value_the_guard_wrote() {
+        // eebus 0.16 holds every limit as the `ScaledNumber` it was written as:
+        // a fractional watt value reaches the guard unrounded.
+        let mut driver = lpc();
+        driver.on_heartbeat(at(0));
+        driver.on_limit(
+            &LimitWrite::active(eebus::model::ScaledNumber::new(42_005, -1)),
+            at(1),
+        );
+        assert_eq!(driver.state(), LpcState::Limited);
+        assert_eq!(driver.ceiling(), Some(Power::new(4_200.5)));
+    }
+
+    #[test]
     fn heartbeat_diagnostics_follow_the_protocol_clock() {
         let mut driver = lpc();
         assert_eq!(driver.last_lpc_heartbeat(), None);

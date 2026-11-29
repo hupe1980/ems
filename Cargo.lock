@@ -3035,9 +3035,9 @@ dependencies = [
 
 [[package]]
 name = "eebus"
-version = "0.13.1"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e3a590861b7126a1788e7687a539652b33f2f4aba3d94c4d2fdf5fd87ab3622"
+checksum = "5eeda47d22e1d132b43fb3f9b6a6c7ece50ffdd1b014e9fc63cbff9ed61eeaf8"
 dependencies = [
  "futures-util",
  "mdns-sd",

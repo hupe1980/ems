@@ -208,15 +208,20 @@ impl EvCharger {
                     (Some(_), true) => {}
                 }
             }
+            // `is_partial` needs no branch here: `data` is what the car sent, so a
+            // fragment that carries a SoC is still a fresh sample, and `resolved`
+            // merges onto the snapshot the driver's own read fetched.
             SpineEvent::DataNotified {
                 feature,
                 data,
                 resolved,
+                ..
             }
             | SpineEvent::ReplyReceived {
                 feature,
                 data,
                 resolved,
+                ..
             } => {
                 let ours = self.measurement.as_ref() == Some(feature)
                     || self.electrical.as_ref() == Some(feature);

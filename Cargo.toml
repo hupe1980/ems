@@ -39,7 +39,7 @@ quick-xml    = { version = "0.42", default-features = false }
 metering     = { version = "0.26", features = ["serde"] }
 
 # Keep transport and TLS in the edge daemon.
-eebus        = { version = "0.13.1", default-features = false, features = ["std"] }
+eebus        = { version = "0.16", default-features = false, features = ["std"] }
 
 # Use the sans-I/O session engines and the workspace time types. Default TLS features pull in ring.
 s2-kit       = { version = "0.4", default-features = false, features = ["std", "time", "uuid"] }
