@@ -88,6 +88,7 @@ impl Handler {
 
     /// Which locations this service fetches.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "The locations this service fetches the sky for, with when each run was \
                        last retrieved. A location the operator has not configured cannot be \
                        asked for: the sun position a production figure is computed from has \
@@ -115,6 +116,7 @@ impl Handler {
 
     /// Irradiance and temperature per quarter hour.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "The sky over one configured location: global horizontal irradiance in \
                        W/m², air temperature in °C, and cloud cover where the model publishes \
                        one. This is NOT a production forecast — turning it into one needs a \
@@ -152,6 +154,7 @@ impl Handler {
 
     /// What a named geometry would model from that sky.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "What an array of a given geometry would MODEL from one location's sky, \
                        in watts per quarter hour. Modelled, not forecast: it knows the sun \
                        and the panel and nothing about the tree that shades the east string \
@@ -289,10 +292,32 @@ fn json(value: &serde_json::Value) -> Result<CallToolResult, McpError> {
 }
 
 /// The `/mcp` router for this daemon.
+///
+/// # Errors
+/// A tool without an autonomy level; see [`ems_service::mcp::declared`].
 pub fn router(
     state: Arc<State>,
     auth: McpAuth,
     shutdown: tokio_util::sync::CancellationToken,
-) -> axum::Router {
-    ems_service::mcp::router(auth, shutdown, move || Handler::new(Arc::clone(&state)))
+) -> Result<axum::Router, ems_service::mcp::Undeclared> {
+    ems_service::mcp::router(
+        auth,
+        shutdown,
+        &Handler::tool_router().list_all(),
+        move || Handler::new(Arc::clone(&state)),
+    )
+}
+
+#[cfg(test)]
+mod autonomy {
+    use super::Handler;
+
+    #[test]
+    fn every_tool_declares_its_autonomy_level() {
+        // AUT-1: the surface refuses to mount otherwise; this says which tool.
+        assert_eq!(
+            ems_service::mcp::declared(&Handler::tool_router().list_all()),
+            Ok(())
+        );
+    }
 }

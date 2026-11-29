@@ -69,6 +69,7 @@ impl Handler {
 
     /// The queue.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "The advisory queue: what each specialist last concluded about the \
                        fleet, with the window it read, when it ran, and the journal run \
                        that produced it. These are PROPOSALS about a POPULATION over a \
@@ -103,6 +104,7 @@ impl Handler {
 
     /// What is being asked at all.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "Every specialist this plane runs and the question it is run to \
                        answer, whether or not it has said anything yet. Read this before \
                        list_advice when the queue is empty: it is the difference between \
@@ -195,12 +197,20 @@ impl ServerHandler for Handler {
 }
 
 /// Mount the surface at `/mcp`.
+///
+/// # Errors
+/// A tool without an autonomy level; see [`ems_service::mcp::declared`].
 pub fn router(
     state: Arc<State>,
     auth: McpAuth,
     shutdown: tokio_util::sync::CancellationToken,
-) -> axum::Router {
-    ems_service::mcp::router(auth, shutdown, move || Handler::new(Arc::clone(&state)))
+) -> Result<axum::Router, ems_service::mcp::Undeclared> {
+    ems_service::mcp::router(
+        auth,
+        shutdown,
+        &Handler::tool_router().list_all(),
+        move || Handler::new(Arc::clone(&state)),
+    )
 }
 
 /// One JSON document as a tool result.
@@ -211,4 +221,18 @@ fn json(value: &serde_json::Value) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(
         serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()),
     )])
+}
+
+#[cfg(test)]
+mod autonomy {
+    use super::Handler;
+
+    #[test]
+    fn every_tool_declares_its_autonomy_level() {
+        // AUT-1: the surface refuses to mount otherwise; this says which tool.
+        assert_eq!(
+            ems_service::mcp::declared(&Handler::tool_router().list_all()),
+            Ok(())
+        );
+    }
 }

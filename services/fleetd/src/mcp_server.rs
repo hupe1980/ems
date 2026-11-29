@@ -78,6 +78,7 @@ impl Handler {
 
     /// Every enrolled box and what it is on.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "Every enrolled box: the configuration version the fleet wants it on, \
                        the version it last SAID it is running, when it enrolled or reported configuration, \
                        and whether the two agree. `converged` is the question a rollout is \
@@ -127,6 +128,7 @@ impl Handler {
 
     /// One box.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "One box's enrolment state: what the fleet wants it on, what it last \
                        said it is running, and when. A site that has never enrolled is \
                        absent rather than empty.",
@@ -170,6 +172,7 @@ impl Handler {
 
     /// The boxes that have gone quiet.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "Sites with an overdue configuration report and sites reporting a different \
                        configuration version. Use the operator desk for gateway contact.",
         annotations(read_only_hint = true, open_world_hint = false)
@@ -310,12 +313,20 @@ fn json(value: &serde_json::Value) -> Result<CallToolResult, McpError> {
 }
 
 /// The `/mcp` router for this daemon.
+///
+/// # Errors
+/// A tool without an autonomy level; see [`ems_service::mcp::declared`].
 pub fn router(
     state: Arc<State>,
     auth: McpAuth,
     shutdown: tokio_util::sync::CancellationToken,
-) -> axum::Router {
-    ems_service::mcp::router(auth, shutdown, move || Handler::new(Arc::clone(&state)))
+) -> Result<axum::Router, ems_service::mcp::Undeclared> {
+    ems_service::mcp::router(
+        auth,
+        shutdown,
+        &Handler::tool_router().list_all(),
+        move || Handler::new(Arc::clone(&state)),
+    )
 }
 
 #[cfg(test)]
@@ -359,5 +370,19 @@ mod tests {
             assert_eq!(report["enrolled"], 1);
             assert!(!text.contains("foreign"));
         }
+    }
+}
+
+#[cfg(test)]
+mod autonomy {
+    use super::Handler;
+
+    #[test]
+    fn every_tool_declares_its_autonomy_level() {
+        // AUT-1: the surface refuses to mount otherwise; this says which tool.
+        assert_eq!(
+            ems_service::mcp::declared(&Handler::tool_router().list_all()),
+            Ok(())
+        );
     }
 }

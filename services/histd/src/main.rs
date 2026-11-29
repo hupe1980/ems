@@ -102,7 +102,7 @@ async fn main() -> anyhow::Result<()> {
             }),
             auth,
             ems_service::mcp::cancel_on(&signal),
-        ));
+        )?);
         tracing::info!("the Model Context Protocol surface is mounted at /mcp");
     }
 

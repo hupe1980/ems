@@ -7,7 +7,7 @@ weight = 14
 group = "Integration and operations"
 +++
 
-Fleet operators can read energy data through the Model Context Protocol (MCP), or run a scheduled review with `agentd`. MCP exposes read tools on fleet daemons. The review specialists are deterministic Rust functions and run without a language model.
+Fleet operators can read energy data through the Model Context Protocol (MCP), or run a scheduled review with `agentd`. MCP exposes read tools on fleet daemons. Each tool declares its autonomy level in `_meta["x-mcp"].level`, and its `readOnlyHint` agrees with it. Every tool is `read`, and none switches a device or limits a home's supply. A daemon refuses to start its MCP surface if any tool lacks a level. The review specialists are deterministic Rust functions and run without a language model.
 
 ## Try a review
 

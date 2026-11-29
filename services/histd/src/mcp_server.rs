@@ -118,6 +118,7 @@ impl Handler {
 
     /// The § 14a Nachweis for a site and a window.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "The § 14a evidence document [A1 7.2] for one site and window: every \
                        control event with the ceiling that was commanded, the minimum the \
                        household was owed under [A1 4.5], when it was acted on, and whether \
@@ -139,6 +140,7 @@ impl Handler {
 
     /// The control events themselves.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "Control events for one site and window, newest first: which rule (an \
                        operator's LPC limit, or the household's own failsafe — different \
                        events in the record), the first and strictest ceiling commanded, \
@@ -186,6 +188,7 @@ impl Handler {
 
     /// The quarter-hour registers a settlement is computed from.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "Quarter-hour meter registers for one site and window: grid draw and \
                        feed-in, and what the storage system and the charge point drew and \
                        gave. Every quantity is an exact DECIMAL STRING in kWh — a settlement \
@@ -224,6 +227,7 @@ impl Handler {
 
     /// How much record there is, and how far back.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "How much § 14a record this service holds for one site, and the \
                        earliest event in it. [A1 7.3] asks for two years; an earliest event \
                        younger than that is a box that has not been running that long, not a \
@@ -374,12 +378,20 @@ fn json(value: &serde_json::Value) -> Result<CallToolResult, McpError> {
 }
 
 /// The `/mcp` router for this daemon.
+///
+/// # Errors
+/// A tool without an autonomy level; see [`ems_service::mcp::declared`].
 pub fn router(
     state: Arc<State>,
     auth: McpAuth,
     shutdown: tokio_util::sync::CancellationToken,
-) -> axum::Router {
-    ems_service::mcp::router(auth, shutdown, move || Handler::new(Arc::clone(&state)))
+) -> Result<axum::Router, ems_service::mcp::Undeclared> {
+    ems_service::mcp::router(
+        auth,
+        shutdown,
+        &Handler::tool_router().list_all(),
+        move || Handler::new(Arc::clone(&state)),
+    )
 }
 
 #[cfg(test)]
@@ -519,5 +531,19 @@ mod tests {
     async fn a_token_this_daemon_never_issued_reaches_no_tool() {
         let h = handler(&credentials());
         assert!(nachweis(&h, "tok-invented", "haus-1").await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod autonomy {
+    use super::Handler;
+
+    #[test]
+    fn every_tool_declares_its_autonomy_level() {
+        // AUT-1: the surface refuses to mount otherwise; this says which tool.
+        assert_eq!(
+            ems_service::mcp::declared(&Handler::tool_router().list_all()),
+            Ok(())
+        );
     }
 }

@@ -16,6 +16,10 @@ break anything, and says so here.
 - Every event now carries `partitionkey` (the site), `dataclassification`, and for personal data `dataregulation: GDPR` and `datacategory`. These are taken from the catalogue. `dataschema` is required, and `time` is UTC. Receivers refuse a missing or unrecognised value, a different schema and a missing partition key. `obsd` also refuses a partition key that is not the signing site's.
 - `schemas/events/` publishes a closed schema for all 12 types, including the fleet reports `de.ems.site.day.reported` and `de.ems.site.departure.rehearsed`. `platform.toml` lists them all.
 
+### Added
+
+- Every MCP tool declares its autonomy level in `_meta["x-mcp"].level` (the stack's AUT-1), with a `readOnlyHint` that agrees. All 20 tools across `agentd`, `fleetd`, `forecastd`, `histd`, `obsd` and `tariffd` are `read`, and there is no `act` level. A daemon refuses to mount its MCP surface when a tool declares no level or a contradicting hint. The conformance probe checks the level of every listed tool.
+
 ### Security
 
 - `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620, the AVX-512 scalar multiplication backend).

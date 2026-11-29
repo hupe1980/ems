@@ -115,6 +115,7 @@ impl Handler {
 
     /// The whole fleet in one answer.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "The fleet summary: how many sites and days, the mean saving over the \
                        days a saving can be computed from, self-sufficiency, forecast \
                        calibration, and — as LISTS with a site and a date, never as rates — \
@@ -139,6 +140,7 @@ impl Handler {
 
     /// Every day a statutory limit on a connection point was not respected.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "Every day a household crossed one of the two statutory limits on its \
                        connection point, with the site and the date: a network operator's \
                        § 14a reduction (`breached`), and the § 9 EEG ceiling on what may be \
@@ -173,6 +175,7 @@ impl Handler {
 
     /// One household's own days.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "One site's reported days, most recent first: the saving, the \
                        self-sufficiency, whether the § 14a and § 9 EEG limits were respected \
                        and how long it spent without a plan. A site that has never reported is \
@@ -216,6 +219,7 @@ impl Handler {
 
     /// Whether the forecast bands are the width they claim.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "The fleet's forecast scores: the production and load bands' coverage \
                        and CRPS, how many INDEPENDENT days they rest on, and whether that is \
                        enough to call them calibrated. Forecast error is correlated across a \
@@ -375,10 +379,32 @@ fn json(value: &serde_json::Value) -> Result<CallToolResult, McpError> {
 }
 
 /// The `/mcp` router for this daemon.
+///
+/// # Errors
+/// A tool without an autonomy level; see [`ems_service::mcp::declared`].
 pub fn router(
     state: Arc<State>,
     auth: McpAuth,
     shutdown: tokio_util::sync::CancellationToken,
-) -> axum::Router {
-    ems_service::mcp::router(auth, shutdown, move || Handler::new(Arc::clone(&state)))
+) -> Result<axum::Router, ems_service::mcp::Undeclared> {
+    ems_service::mcp::router(
+        auth,
+        shutdown,
+        &Handler::tool_router().list_all(),
+        move || Handler::new(Arc::clone(&state)),
+    )
+}
+
+#[cfg(test)]
+mod autonomy {
+    use super::Handler;
+
+    #[test]
+    fn every_tool_declares_its_autonomy_level() {
+        // AUT-1: the surface refuses to mount otherwise; this says which tool.
+        assert_eq!(
+            ems_service::mcp::declared(&Handler::tool_router().list_all()),
+            Ok(())
+        );
+    }
 }

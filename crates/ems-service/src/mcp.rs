@@ -34,11 +34,14 @@
 //! authorisation model would be sound and the transport would have thrown the
 //! caller away before it was consulted (D111).
 //!
-//! # Read-only unless a daemon says otherwise
+//! # Every tool declares how far an agent may go
 //!
-//! Every tool declared here sets `read_only_hint`. The one thing an agent must
-//! never be able to do through this surface is move a household's energy: that
-//! decision belongs to the arbiter, behind the guard, on the box.
+//! Each tool carries its autonomy level in `_meta["x-mcp"].level` (the stack's
+//! AUT-1), and [`router`] refuses to mount a surface with a tool that does not,
+//! or whose `readOnlyHint` contradicts it. [`Autonomy`] has no `act`: the one
+//! thing an agent must never be able to do through this surface is move a
+//! household's energy or limit its supply (AUT-3) — that decision belongs to
+//! the arbiter, behind the guard, on the box.
 
 use std::sync::Arc;
 
@@ -240,20 +243,106 @@ pub fn caller(auth: &McpAuth, parts: &http::request::Parts) -> Result<Authority,
     })
 }
 
-/// Mount `handler` at `/mcp`, behind `auth`.
+/// How far an agent may go with a tool, the stack's AUT-1 level.
+///
+/// There is deliberately no `act`. Under AUT-2 class D3 anything that touches a
+/// device, a limit or the grid is at most `read` and `propose`, and ems exposes
+/// nothing above that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Autonomy {
+    /// Reads a history, a forecast, a tariff or a finding. Changes nothing.
+    Read,
+    /// Records a proposal a person or the deterministic core decides on.
+    Propose,
+}
+
+impl Autonomy {
+    /// The wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Propose => "propose",
+        }
+    }
+
+    /// The tool `_meta` that declares this level.
+    #[must_use]
+    pub fn meta(self) -> rmcp::model::MetaObject {
+        let mut level = serde_json::Map::new();
+        level.insert("level".into(), self.as_str().into());
+        let mut meta = serde_json::Map::new();
+        meta.insert("x-mcp".into(), level.into());
+        rmcp::model::MetaObject(meta)
+    }
+
+    /// The level `tool` declares, if it declares one this workspace knows.
+    #[must_use]
+    pub fn of(tool: &rmcp::model::Tool) -> Option<Self> {
+        match tool.meta.as_ref()?.0.get("x-mcp")?.get("level")?.as_str()? {
+            "read" => Some(Self::Read),
+            "propose" => Some(Self::Propose),
+            _ => None,
+        }
+    }
+}
+
+/// `_meta` for a tool that only reads: `#[tool(meta = ems_service::mcp::read(), …)]`.
+#[must_use]
+pub fn read() -> rmcp::model::MetaObject {
+    Autonomy::Read.meta()
+}
+
+/// A tool this workspace will not expose.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Undeclared {
+    /// No `_meta["x-mcp"].level`, or one other than `read` and `propose`.
+    #[error("MCP tool {0} declares no autonomy level (read or propose)")]
+    Level(String),
+    /// A `read` tool that does not say it is read-only, or the reverse.
+    #[error("MCP tool {0}: readOnlyHint does not match its autonomy level")]
+    Hint(String),
+}
+
+/// Check that every tool declares a level and annotations that agree with it.
+///
+/// # Errors
+/// The first tool that does not, as [`Undeclared`].
+pub fn declared(tools: &[rmcp::model::Tool]) -> Result<(), Undeclared> {
+    for tool in tools {
+        let name = tool.name.to_string();
+        let level = Autonomy::of(tool).ok_or_else(|| Undeclared::Level(name.clone()))?;
+        let read_only = tool.annotations.as_ref().and_then(|a| a.read_only_hint);
+        if read_only != Some(level == Autonomy::Read) {
+            return Err(Undeclared::Hint(name));
+        }
+    }
+    Ok(())
+}
+
+/// Mount `handler` at `/mcp`, behind `auth`, exposing `tools`.
+///
+/// `tools` is the handler's tool list, checked by [`declared`] before anything
+/// is mounted: under AUT-1 a tool without a level is not exposed, and a surface
+/// that would expose one does not start.
 ///
 /// `shutdown` is the daemon's own signal: an MCP session is a long-lived stream,
 /// and one that outlived the shutdown would hold the grace period open until the
 /// orchestrator lost patience.
+///
+/// # Errors
+/// [`Undeclared`] for the first tool without a level or with a contradicting hint.
 pub fn router<H, F>(
     auth: McpAuth,
     shutdown: tokio_util::sync::CancellationToken,
+    tools: &[rmcp::model::Tool],
     handler: F,
-) -> Router
+) -> Result<Router, Undeclared>
 where
     H: rmcp::ServerHandler + Send + Sync + 'static,
     F: Fn() -> H + Send + Sync + 'static,
 {
+    declared(tools)?;
     let config = StreamableHttpServerConfig::default()
         .disable_allowed_hosts()
         .with_sse_keep_alive(Some(std::time::Duration::from_secs(30)))
@@ -265,9 +354,9 @@ where
         config,
     );
 
-    Router::new()
+    Ok(Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(Arc::new(auth), gate))
+        .layer(middleware::from_fn_with_state(Arc::new(auth), gate)))
 }
 
 /// A cancellation token that fires when the daemon is asked to stop.
@@ -341,6 +430,50 @@ mod tests {
         }
         builder.body(()).unwrap().into_parts().0
     }
+
+    fn tool(meta: Option<rmcp::model::MetaObject>, read_only: Option<bool>) -> rmcp::model::Tool {
+        let mut tool =
+            rmcp::model::Tool::new("history", "a history", Arc::new(serde_json::Map::new()));
+        tool.meta = meta;
+        tool.annotations = read_only.map(|r| rmcp::model::ToolAnnotations::new().read_only(r));
+        tool
+    }
+
+    #[test]
+    fn a_tool_without_a_level_is_not_exposed() {
+        // AUT-1: no declared level, no tool — and the whole surface refuses.
+        assert_eq!(declared(&[tool(Some(read()), Some(true))]), Ok(()));
+        assert_eq!(
+            declared(&[tool(None, Some(true))]),
+            Err(Undeclared::Level("history".into()))
+        );
+        let mut act = serde_json::Map::new();
+        act.insert("x-mcp".into(), serde_json::json!({ "level": "act" }));
+        assert_eq!(
+            declared(&[tool(Some(rmcp::model::MetaObject(act)), Some(false))]),
+            Err(Undeclared::Level("history".into())),
+            "ems never exposes act"
+        );
+        assert_eq!(
+            declared(&[tool(Some(read()), None)]),
+            Err(Undeclared::Hint("history".into()))
+        );
+        assert_eq!(
+            declared(&[tool(Some(Autonomy::Propose.meta()), Some(true))]),
+            Err(Undeclared::Hint("history".into()))
+        );
+        let refused = router(
+            McpAuth::open(),
+            tokio_util::sync::CancellationToken::new(),
+            &[tool(None, Some(true))],
+            || Nothing,
+        );
+        assert!(refused.is_err());
+    }
+
+    /// A handler that is never built.
+    struct Nothing;
+    impl rmcp::ServerHandler for Nothing {}
 
     #[test]
     fn an_open_surface_takes_anybody_and_a_gated_one_does_not() {

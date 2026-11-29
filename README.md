@@ -70,7 +70,7 @@ Build the site with `just site-build` (Rust via rustup, Node, Python 3.11+ and Z
 
 ## ✅ Quality
 
-1 508 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
+1 516 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
 check that keeps clocks and sockets out of the domain crates, the whole suite,
 the workspace guards, `cargo-deny` and the docs. Workspace guards include:
 

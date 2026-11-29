@@ -109,6 +109,7 @@ impl Handler {
 
     /// The reconciled day-ahead curve.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "The reconciled day-ahead price curve over a window, one entry per \
                        quarter hour. Prices are net wholesale ct/kWh as exact decimal \
                        strings. A slot the service cannot price is ABSENT rather than zero — \
@@ -146,6 +147,7 @@ impl Handler {
 
     /// How much of a window the service can price.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "How much of a window this service can price, as a fraction in [0,1], \
                        and the last quarter hour reachable from the start without a gap. Ask \
                        this before planning against a horizon: a partial answer is normal \
@@ -171,6 +173,7 @@ impl Handler {
 
     /// The quarter hours where the wholesale price is below zero.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "Quarter hours in the window whose wholesale price is negative. What \
                        this changes for a household is the FEED-IN side: § 51 EEG sets the \
                        anzulegender Wert to zero in such a quarter hour, but only once it \
@@ -206,6 +209,7 @@ impl Handler {
 
     /// Which sources the cache is currently answering from.
     #[tool(
+        meta = ems_service::mcp::read(),
         description = "Which of the five published sources the cached prices actually came \
                        from, and how many quarter hours each contributed. The sources are \
                        reconciled under a written trust order, so a slot has one price and \
@@ -321,10 +325,32 @@ fn json(value: &serde_json::Value) -> Result<CallToolResult, McpError> {
 }
 
 /// The `/mcp` router for this daemon.
+///
+/// # Errors
+/// A tool without an autonomy level; see [`ems_service::mcp::declared`].
 pub fn router(
     state: Arc<State>,
     auth: McpAuth,
     shutdown: tokio_util::sync::CancellationToken,
-) -> axum::Router {
-    ems_service::mcp::router(auth, shutdown, move || Handler::new(Arc::clone(&state)))
+) -> Result<axum::Router, ems_service::mcp::Undeclared> {
+    ems_service::mcp::router(
+        auth,
+        shutdown,
+        &Handler::tool_router().list_all(),
+        move || Handler::new(Arc::clone(&state)),
+    )
+}
+
+#[cfg(test)]
+mod autonomy {
+    use super::Handler;
+
+    #[test]
+    fn every_tool_declares_its_autonomy_level() {
+        // AUT-1: the surface refuses to mount otherwise; this says which tool.
+        assert_eq!(
+            ems_service::mcp::declared(&Handler::tool_router().list_all()),
+            Ok(())
+        );
+    }
 }

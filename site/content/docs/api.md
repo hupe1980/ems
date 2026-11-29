@@ -27,7 +27,7 @@ The EMS household profile targets level L4. Each release measures four ports on 
 | REST with OpenAPI | `hemsd` | The contract lists the gateway event types. Household status requires a bearer token and returns the site identity. |
 | CloudEvents 1.0 | `hemsd` | A subscribed receiver gets a structured test event from that site, with an event ID and a versioned payload schema. |
 | Standard Webhooks | `hemsd` | The receiver verifies the exact delivered bytes with the one-time subscription key. Revocation stops subsequent test deliveries. |
-| MCP over HTTP | `tariffd` | An authenticated MCP 2026-07-28 client discovers the server, lists the tools and calls `get_coverage` for four quarter-hours. An empty cache is a valid answer. |
+| MCP over HTTP | `tariffd` | An authenticated MCP 2026-07-28 client discovers the server, lists the tools, checks that each one declares the `read` level, and calls `get_coverage` for four quarter-hours. An empty cache is a valid answer. |
 
 Each published JSON Schema describes a complete envelope. Its `#/properties/data` fragment describes the payload and is the URI carried in `dataschema`. Schemas include their transitive definitions for offline use. [Test ping schema](../../contracts/events/v1/de.ems.test.ping.json) · [All gateway event contracts](https://github.com/hupe1980/ems/tree/main/schemas/events)
 

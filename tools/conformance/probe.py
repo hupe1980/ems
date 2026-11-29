@@ -201,6 +201,12 @@ def mcp(base, token):
             "MCP version or tools capability missing")
     tools = rpc(2, "tools/list")["tools"]
     require(any(t["name"] == "get_coverage" for t in tools), "Missing get_coverage tool")
+    # AUT-1: every exposed tool declares its autonomy level, and a read is marked read-only.
+    for tool in tools:
+        level = ((tool.get("_meta") or {}).get("x-mcp") or {}).get("level")
+        require(level in ("read", "propose"), f"MCP tool {tool['name']} declares no autonomy level")
+        require((tool.get("annotations") or {}).get("readOnlyHint") is (level == "read"),
+                f"MCP tool {tool['name']}: readOnlyHint contradicts level {level}")
     result = rpc(3, "tools/call", {"name": "get_coverage", "arguments": {"slots": 4}})
     require(not result.get("isError") and result["content"][0]["type"] == "text", "Coverage call failed")
     coverage = json.loads(result["content"][0]["text"])

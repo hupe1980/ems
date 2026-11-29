@@ -44,7 +44,8 @@ async fn serve(auth: McpAuth) -> (std::net::SocketAddr, ems_service::shutdown::S
             Arc::new(tariffd::mcp_server::State { cache }),
             auth,
             ems_service::mcp::cancel_on(&signal),
-        ),
+        )
+        .expect("every tool declares its autonomy level"),
     );
     let server = ems_service::Server::new(
         ems_service::identity!(),
@@ -145,6 +146,30 @@ async fn the_surface_is_mounted_and_says_what_it_is() {
          price curve has to be told it is a wholesale one: {body}"
     );
 
+    trigger.trigger();
+}
+
+#[tokio::test]
+async fn every_listed_tool_declares_it_only_reads() {
+    // AUT-1 on the wire: a client sees each tool's level in `_meta["x-mcp"]`
+    // and an annotation that agrees with it.
+    let (address, trigger) = serve(McpAuth::open()).await;
+    let id = session(address).await;
+    let (status, _, body) = call(
+        address,
+        None,
+        Some(&id),
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "tools/list: {body}");
+    let answer: serde_json::Value = serde_json::from_str(&payload(&body)).expect("JSON-RPC");
+    let tools = answer["result"]["tools"].as_array().expect("tools");
+    assert!(!tools.is_empty());
+    for tool in tools {
+        assert_eq!(tool["_meta"]["x-mcp"]["level"], "read", "{tool}");
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+    }
     trigger.trigger();
 }
 
