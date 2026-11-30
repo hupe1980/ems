@@ -236,13 +236,16 @@ if (mode === "release-preview") {
     const length = home.plan.slice(start).findIndex(p => p.price_ct == null || p.price_ct > cheapLimit + 1e-9);
     if (home.at_minute !== minute || start <= 0 || length <= 0) throw Error(`Unexpected winter reference window (minute ${home.at_minute}, start ${start}, length ${length})`);
     const prices = [device("heat_pump"), device("hot_water")].map(d => d.why.params);
+    // A device line shows its power above 50 W, as `row` in app.js does.
+    const drawn = d => Math.abs(d.kw ?? 0) > 0.05 ? [Number(d.kw).toFixed(1)] : [];
     const pack = device("battery");
     const expectedFigures = [
       Math.abs(home.grid_kw).toFixed(1), Math.round(home.price_ct), "14", home.reduction.minimum_kw.toFixed(1),
       "24", localTime(home.plan[start].start), Math.round(length / 4),
       ...[0, 24, 48, 72].map(slot => localTime(home.plan[slot].start)), Math.round(device("car").soc * 100),
-      prices[0].at, prices[0].then_ct, pack.kw.toFixed(1), Number(pack.why.params.kw).toFixed(1),
-      pack.why.params.price_ct, prices[1].at, prices[1].then_ct,
+      ...drawn(device("heat_pump")), prices[0].at, prices[0].then_ct,
+      pack.kw.toFixed(1), Number(pack.why.params.kw).toFixed(1),
+      pack.why.params.price_ct, ...drawn(device("hot_water")), prices[1].at, prices[1].then_ct,
     ].join(" ");
     const figures = text => text.match(/-?\d+(?:[.:]\d+)?/g);
     await open("now", {at: minute});
@@ -278,9 +281,10 @@ if (mode === "release-preview") {
       if (await js("document.documentElement.scrollWidth > innerWidth")) throw Error("Plan overflows at 320px in " + lang);
       console.log("320px winter keyboard journey (" + lang + "): " + sequence.join(" → "));
       const expectedPlan = lang === "de"
-        ? "Der Speicher versorgt das Haus 17:30–21:00. Die Wärmepumpe läuft 19:30–23:45. Das Warmwasser heizt 22:15–00:00."
-        : "The battery carries the house 17:30–21:00. The heat pump runs 19:30–23:45. Hot water heats 22:15–00:00.";
-      if (!await js(`document.querySelector(".say.plan")?.textContent.startsWith(${JSON.stringify(expectedPlan)})`)) throw Error("Unexpected winter plan in " + lang);
+        ? "Die Wärmepumpe läuft 17:30–23:45. Der Speicher versorgt das Haus 17:30–21:00. Das Warmwasser heizt 21:45–00:00."
+        : "The heat pump runs 17:30–23:45. The battery carries the house 17:30–21:00. Hot water heats 21:45–00:00.";
+      const saidPlan = await js('document.querySelector(".say.plan")?.textContent ?? ""');
+      if (!saidPlan.startsWith(expectedPlan)) throw Error("Unexpected winter plan in " + lang + ": " + saidPlan);
       const limit = await js('reductionChip({ceiling_kw:4.2, minimum_kw:null, failsafe:false})');
       if (!limit.includes(lang === "de" ? "Begrenzung auf 4,2" : "limited to 4.2")) throw Error("Missing guarantee shown as a guaranteed value");
       const compared = await js(`[worth({worth: {battery_ct: 20, export_ct: 8}}), worth({worth: {battery_ct: 5, export_ct: 8}}), worth({})]`);
