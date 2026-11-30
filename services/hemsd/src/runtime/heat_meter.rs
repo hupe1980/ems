@@ -1,20 +1,32 @@
 //! Local, read-only heat-meter observations on a dedicated wired M-Bus converter.
 use std::{io, time::Duration};
 
-use ems_drv::mbus::{HeatMeter, MAX_FRAME, ReadError};
+use ems_drv::mbus::{Baud, Event, HeatMeter, Outcome, ReadError, frame_of};
 use ems_service::Shutdown;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::watch,
-    time::{Instant, sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 use tokio_serial::{ClearBuffer, SerialPort, SerialStream};
 
 use crate::config::{HeatMeterSettings, SerialBus, SerialParity};
 
-/// Upper bound including the reset, ACK and a 261-byte reply at 2400 baud.
-const READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// Upper bound on one readout: the reset and four telegrams of 261 bytes at 2400 Bd,
+/// each request sent up to three times. A converter that never falls silent ends here.
+const READ_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Added to every response window for a USB converter's latency.
+const SLACK: Duration = Duration::from_millis(50);
+
+/// How long the line must stay quiet before a reply is over: a USB converter delivers
+/// in chunks (an FTDI latency timer is 16 ms), and a second meter answering the same
+/// address must have time to show itself.
+const IDLE: Duration = Duration::from_millis(40);
+
+/// The most bytes kept for one reply; more is noise.
+const MAX_REPLY: usize = 512;
 
 /// Result of the most recent readout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -84,6 +96,8 @@ impl Observer {
             last_read_at: None,
         };
         let (tx, rx) = watch::channel((initial, Instant::now()));
+        // `binding` admits only 2400 and 9600, both of which mbus-kit knows.
+        let baud = Baud::try_from(point.baud).unwrap_or(Baud::B2400);
         let bus = SerialBus {
             path: point.path.clone(),
             baud: point.baud,
@@ -98,9 +112,7 @@ impl Observer {
                         port = Some(super::serial::open(&bus).map_err(|_| State::Unavailable)?);
                     }
                     let tty = port.as_mut().ok_or(State::Unavailable)?;
-                    tty.clear(ClearBuffer::Input)
-                        .map_err(|_| State::Unavailable)?;
-                    read(tty, meter).await
+                    read(tty, meter, baud).await
                 })
                 .await
                 .unwrap_or(Err(State::Unavailable));
@@ -140,50 +152,99 @@ impl Observer {
     }
 }
 
-async fn first_byte(tty: &mut SerialStream, request: &[u8; 5]) -> Result<u8, State> {
-    async fn exchange(tty: &mut SerialStream, request: &[u8; 5]) -> io::Result<u8> {
-        tty.write_all(request).await?;
-        let first = tty.read_u8().await?;
-        if first != request[0] {
-            return Ok(first);
+/// One readout, driven by mbus-kit's state machine.
+async fn read(tty: &mut SerialStream, meter: HeatMeter, baud: Baud) -> Result<String, State> {
+    let mut readout = meter.readout();
+    let mut telegrams = Vec::new();
+    while let Some(request) = readout.next_request() {
+        tty.clear(ClearBuffer::Input)
+            .map_err(|_| State::Unavailable)?;
+        tty.write_all(request.bytes())
+            .await
+            .map_err(|_| State::Unavailable)?;
+        if !request.expects_reply() {
+            readout.timeout(&[]);
+            continue;
         }
-        // Some level converters echo the exact request before the response.
-        let mut tail = [0; 4];
-        tty.read_exact(&mut tail).await?;
-        if tail != request[1..] {
-            return Err(io::ErrorKind::InvalidData.into());
+        let window = transfer(request.bytes().len(), baud)
+            + Duration::from_millis(u64::from(request.timeout_ms(baud)))
+            + SLACK;
+        let reply = receive(tty, request.bytes(), window, baud)
+            .await
+            .map_err(|_| State::Unavailable)?;
+        let frame = frame_of(&reply);
+        let event = match frame {
+            Some(frame) => readout.reply(frame),
+            None => readout.timeout(&reply),
+        };
+        if let Event::Telegram(_) = event {
+            telegrams.push(frame.unwrap_or_default().to_vec());
         }
-        tty.read_u8().await
     }
-    exchange(tty, request).await.map_err(|_| State::Unavailable)
-}
-
-async fn read(tty: &mut SerialStream, meter: HeatMeter) -> Result<String, State> {
-    let [reset, readout] = meter.requests();
-    if first_byte(tty, &reset).await? != 0xe5 || first_byte(tty, &readout).await? != 0x68 {
-        return Err(State::InvalidReply);
-    }
-    let mut frame = [0; MAX_FRAME];
-    frame[0] = 0x68;
-    frame[1] = tty.read_u8().await.map_err(|_| State::Unavailable)?;
-    let total = usize::from(frame[1]) + 6;
-    tty.read_exact(&mut frame[2..total])
-        .await
-        .map_err(|_| State::Unavailable)?;
-    // A second reply in the same burst (e.g. colliding addresses) disqualifies the read.
-    // 20 ms covers more than four 8E1 characters at the lowest supported baud.
-    match timeout(Duration::from_millis(20), tty.read_u8()).await {
-        Ok(Ok(_)) => return Err(State::InvalidReply),
-        Ok(Err(_)) => return Err(State::Unavailable),
-        Err(_) => {}
-    }
-    meter
-        .delivered_wh(&frame[..total])
+    let result = match readout.outcome() {
+        Some(Outcome::Complete) => meter.delivered_wh(telegrams.iter().map(Vec::as_slice)),
+        outcome => Err(meter.explain(outcome)),
+    };
+    result
         .map(|wh| wh.to_string())
         .map_err(|error| match error {
+            ReadError::Silent => State::Unavailable,
             ReadError::Identity => State::WrongMeter,
             ReadError::Frame | ReadError::Register => State::InvalidReply,
         })
+}
+
+/// Everything that arrives for one request until the line falls quiet, without the
+/// converter's echo of the request.
+///
+/// The first byte must come within `window`; after that the reply is over once the line
+/// has been quiet for [`IDLE`] plus three characters. Reading on past the first frame is
+/// the point: bytes behind it are a second meter on the same address.
+async fn receive(
+    tty: &mut SerialStream,
+    sent: &[u8],
+    window: Duration,
+    baud: Baud,
+) -> io::Result<Vec<u8>> {
+    let idle = IDLE + transfer(3, baud);
+    let mut first = Instant::now() + window;
+    let hard = first + transfer(MAX_REPLY, baud) + idle;
+    let mut rx = Vec::new();
+    let mut echo = true;
+    let mut chunk = [0; 256];
+    loop {
+        let until = if rx.is_empty() {
+            first
+        } else {
+            Instant::now() + idle
+        }
+        .min(hard);
+        let n = match timeout_at(until, tty.read(&mut chunk)).await {
+            Err(_) | Ok(Ok(0)) => return Ok(rx),
+            Ok(Ok(n)) => n,
+            Ok(Err(error)) => return Err(error),
+        };
+        rx.extend_from_slice(&chunk[..n]);
+        // Some level converters echo the request before the response.
+        if echo {
+            if rx.starts_with(sent) {
+                rx.drain(..sent.len());
+                echo = false;
+                first = first.max(Instant::now() + idle);
+            } else if !sent.starts_with(&rx) {
+                echo = false;
+            }
+        }
+        if rx.len() >= MAX_REPLY || Instant::now() >= hard {
+            return Ok(rx);
+        }
+    }
+}
+
+/// How long `bytes` take on the line at `baud`: 11 bits each for 8E1.
+fn transfer(bytes: usize, baud: Baud) -> Duration {
+    let bits = u64::try_from(bytes).unwrap_or(u64::MAX).saturating_mul(11);
+    Duration::from_millis(bits.saturating_mul(1000) / u64::from(baud.bits_per_second()))
 }
 
 #[cfg(test)]

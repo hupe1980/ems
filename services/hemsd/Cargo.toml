@@ -90,6 +90,8 @@ house = ["dep:ems-device", "tokio/process", "dep:futures-util", "dep:tokio-tungs
 tokio-modbus = { workspace = true, features = ["rtu-server"] }
 # Exercise the inbound manager route with the S2 reference client.
 s2-kit   = { workspace = true, features = ["tokio"] }
+# The reference-day ledger test writes to a scratch directory.
+tempfile = "3"
 
 [[example]]
 name = "serial_meter"

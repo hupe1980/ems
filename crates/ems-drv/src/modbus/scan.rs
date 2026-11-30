@@ -49,7 +49,7 @@ pub struct ModelMap {
 /// Deliberately short. A poll that read every model a device publishes would
 /// spend a control period on nameplate data that changes once a decade, and the
 /// guard is waiting.
-const POLLED: [u16; 10] = [103, 102, 101, 203, 201, 202, 204, 802, 701, 704];
+const POLLED: [u16; 11] = [103, 102, 101, 203, 201, 202, 204, 802, 124, 701, 704];
 
 impl ModelMap {
     /// Note a model at an address.
@@ -71,7 +71,11 @@ impl ModelMap {
     /// What the device is, from what it publishes.
     #[must_use]
     pub fn kind(&self) -> super::Kind {
-        if self.has(802) {
+        // Model 124 is the older storage block, and hybrid inverters publish it
+        // beside 103 for the battery behind them. Such a device is an inverter
+        // that also reports a state of charge; only a device with 124 and no
+        // inverter model is a battery.
+        if self.has(802) || (self.has(124) && !(101..=103).any(|id| self.has(id))) {
             super::Kind::Battery
         } else if (201..=204).any(|id| self.has(id)) {
             super::Kind::Meter

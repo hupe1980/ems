@@ -6,7 +6,12 @@
 //! describes what the registry can accept for a site.
 //!
 //! Enable `modbus` or `eebus` for household drivers, `ocpp` for charging-station
-//! evidence or `matter` for appliance power mapping.
+//! evidence or `matter` for appliance power mapping. `testing` adds
+//! [`testing::FakeSunSpec`], the Modbus device double this crate's own tests use.
+//!
+//! The `ems-core` types the API takes and returns ([`AssetId`], [`Power`],
+//! [`Measurement`], [`Command`], …) are re-exported here, and so are the `time`
+//! types every call takes.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::pedantic)]
@@ -44,6 +49,8 @@ pub mod eebus_heat_pump;
 pub mod mbus;
 #[cfg(feature = "modbus")]
 pub mod modbus;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use capability::DriverCapabilities;
 pub use event::{
@@ -52,9 +59,11 @@ pub use event::{
 };
 pub use link::LinkState;
 
-use ems_core::prelude::AssetId;
-use ems_core::setpoint::Command;
-use time::OffsetDateTime;
+// What the public API takes and returns, so that a consumer builds a driver
+// with this crate alone rather than pinning a matching `ems-core` and `time`.
+pub use ems_core::prelude::{AssetId, Current, Energy, Measurement, Power, Soc, ThermalMode};
+pub use ems_core::setpoint::Command;
+pub use time::{Duration, OffsetDateTime};
 
 /// Why a driver could not do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

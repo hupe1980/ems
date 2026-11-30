@@ -1,12 +1,29 @@
-//! Read-only, single-telegram wired M-Bus heat meters (EN 13757).
+//! Read-only wired M-Bus heat meters (EN 13757).
+//!
+//! The link layer is mbus-kit's [`Readout`]: link reset, `REQ_UD2` with the frame
+//! count bit toggled for every further telegram, repeats of an unanswered request, and
+//! the meter's identity checked on every telegram. This module adds what a heat meter
+//! owes a household on top: the medium, a clean status, and exactly one current
+//! delivered-heat register in exact Wh across every telegram the meter sent.
 use mbus_kit::{
     Application, Function, Header, Kind, Manufacturer, Medium, Unit,
-    wired::{self, Frame},
+    master::{SecondaryAddress, Target},
+    wired::{self, Frame, Scan},
 };
 use rust_decimal::Decimal;
 
+/// The link-layer types a transport needs to drive [`HeatMeter::readout`].
+pub use mbus_kit::master::{Baud, Event, Heard, Outcome, Readout, Request};
+
 /// Largest EN 13757 wired frame, including its envelope.
 pub const MAX_FRAME: usize = 261;
+
+/// The most telegrams one readout follows.
+///
+/// Heat meters that page at all put their current register in the first two or three;
+/// a meter still sending after four is answering something else, and every telegram
+/// is more than a second on the line at 2400 Bd.
+pub const MAX_TELEGRAMS: u8 = 4;
 
 /// A primary address bound to the manufacturer and eight digits on the meter.
 #[derive(Clone, Copy, Debug)]
@@ -16,10 +33,14 @@ pub struct HeatMeter {
     id: u32,
 }
 
-/// Why this reply cannot supply a current delivered-heat register.
+/// Why a readout cannot supply a current delivered-heat register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReadError {
-    /// The wire frame is malformed or incomplete.
+    /// Nothing arrived, every time the request was sent.
+    #[error("the heat meter does not answer")]
+    Silent,
+    /// Something arrived, but never a valid reply: a broken frame, line noise, or two
+    /// meters answering at once.
     #[error("invalid M-Bus frame")]
     Frame,
     /// A different address, identity or medium answered.
@@ -44,28 +65,75 @@ impl HeatMeter {
         })
     }
 
-    /// Reset the link counter, then request class-2 data with FCB set.
-    /// The caller must receive a single-byte acknowledgement between requests.
+    /// The readout of this meter: its primary address, and only telegrams that carry the
+    /// manufacturer and number printed on it.
+    ///
+    /// Drive it with any transport: send [`Readout::next_request`], hand each reply to
+    /// [`Readout::reply`] (exactly one frame, see [`frame_of`]) or report silence with
+    /// [`Readout::timeout`], keep the frame of every `Telegram` event, and finish with
+    /// [`HeatMeter::delivered_wh`] or [`HeatMeter::explain`]. Hand a failed reply to
+    /// [`Readout::timeout`], which classifies what it heard.
     #[must_use]
-    pub fn requests(self) -> [[u8; 5]; 2] {
-        [
-            wired::snd_nke(self.address),
-            wired::req_ud2(self.address, true),
-        ]
-        .map(|frame| {
-            let mut bytes = [0; 5];
-            frame
-                .encode(&mut bytes)
-                .expect("a short frame is five bytes");
-            bytes
-        })
+    pub fn readout(self) -> Readout {
+        let meter = SecondaryAddress {
+            manufacturer: Some(self.manufacturer),
+            ..SecondaryAddress::id(self.id).unwrap_or(SecondaryAddress::ANY)
+        };
+        Readout::new(Target::Primary(self.address))
+            .max_telegrams(MAX_TELEGRAMS)
+            .expect_meter(meter)
     }
 
-    /// Decode one complete reply, returning exact cumulative thermal Wh.
+    /// The exact cumulative thermal Wh in the telegrams of a **complete** readout.
     ///
     /// # Errors
-    /// Rejects foreign replies, device errors, partial readouts and unusable registers.
-    pub fn delivered_wh(self, bytes: &[u8]) -> Result<Decimal, ReadError> {
+    /// Rejects foreign telegrams, device errors, a readout that did not end, and a
+    /// register that is missing, duplicated or not exact Wh.
+    pub fn delivered_wh<'a>(
+        self,
+        telegrams: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<Decimal, ReadError> {
+        let mut total = None;
+        let mut more = true;
+        for bytes in telegrams {
+            more = self.telegram(bytes, &mut total)?;
+        }
+        if more {
+            return Err(ReadError::Register);
+        }
+        total.ok_or(ReadError::Register)
+    }
+
+    /// Why a readout that did not complete gave no reading.
+    ///
+    /// mbus-kit says what the line did on the last request's tries; an installer
+    /// needs to know whether to check the wiring, look for a second meter, or fix
+    /// the address.
+    #[must_use]
+    pub fn explain(self, outcome: Option<Outcome>) -> ReadError {
+        match outcome {
+            Some(
+                Outcome::WrongMeter(_)
+                | Outcome::NoReply {
+                    heard: Heard::OtherAddress(_),
+                },
+            ) => ReadError::Identity,
+            Some(
+                Outcome::Invalid(_)
+                | Outcome::NoReply {
+                    heard: Heard::Garbled | Heard::Unexpected,
+                },
+            ) => ReadError::Frame,
+            Some(Outcome::LimitReached | Outcome::Complete) => ReadError::Register,
+            Some(Outcome::NoReply {
+                heard: Heard::Nothing,
+            })
+            | None => ReadError::Silent,
+        }
+    }
+
+    /// Qualify one telegram, adding its register to `total`. Returns whether more follow.
+    fn telegram(self, bytes: &[u8], total: &mut Option<Decimal>) -> Result<bool, ReadError> {
         let Some((Frame::Long { c, a, ci, data }, used)) =
             Frame::parse(bytes).map_err(|_| ReadError::Frame)?
         else {
@@ -89,7 +157,6 @@ impl HeatMeter {
             return Err(ReadError::Register);
         }
         let mut records = app.records().ok_or(ReadError::Register)?;
-        let mut total = None;
         for record in records.by_ref() {
             let r = record.map_err(|_| ReadError::Frame)?;
             if r.dib.function != Function::Instantaneous
@@ -110,14 +177,24 @@ impl HeatMeter {
             } else {
                 (q.mantissa, u32::from(q.exponent.unsigned_abs()))
             };
-            total = Some(
+            *total = Some(
                 Decimal::try_from_i128_with_scale(value, scale).map_err(|_| ReadError::Register)?,
             );
         }
-        if records.more_follows() {
-            return Err(ReadError::Register);
-        }
-        total.ok_or(ReadError::Register)
+        Ok(records.more_follows())
+    }
+}
+
+/// The one frame in a reply that is over, after any line noise in front of it.
+///
+/// `None` when there is no valid frame, or when bytes follow it: two meters that answer
+/// the same address at once overlap on the line, and the first of them is no more the
+/// reply than the second.
+#[must_use]
+pub fn frame_of(reply: &[u8]) -> Option<&[u8]> {
+    match wired::scan_ended(reply) {
+        Scan::Frame { skip, len, .. } if skip + len == reply.len() => Some(&reply[skip..]),
+        _ => None,
     }
 }
 
@@ -160,7 +237,10 @@ mod tests {
         // SR-167, SR-168. Independent libmbus MULTICAL 601 reference XML.
         let bytes = captured();
         assert_eq!(
-            meter().delivered_wh(&bytes).unwrap().to_string(),
+            meter()
+                .delivered_wh([bytes.as_slice()])
+                .unwrap()
+                .to_string(),
             "37351000"
         );
         for (address, manufacturer, id) in [
@@ -171,7 +251,7 @@ mod tests {
             assert_eq!(
                 HeatMeter::new(address, manufacturer, id)
                     .unwrap()
-                    .delivered_wh(&bytes),
+                    .delivered_wh([bytes.as_slice()]),
                 Err(ReadError::Identity)
             );
         }
@@ -186,19 +266,23 @@ mod tests {
         };
         for control in [0x08, 0x18, 0x28, 0x38] {
             assert_eq!(
-                meter().delivered_wh(&changed(4, control)),
+                meter().delivered_wh([changed(4, control).as_slice()]),
                 Ok(Decimal::from(37_351_000))
             );
         }
         for (index, value) in [(4, 0x48), (4, 0x88), (4, 0x53), (6, 0x78), (14, 7), (16, 4)] {
-            assert!(meter().delivered_wh(&changed(index, value)).is_err());
+            assert!(
+                meter()
+                    .delivered_wh([changed(index, value).as_slice()])
+                    .is_err()
+            );
         }
         assert_eq!(
-            meter().delivered_wh(&[bytes.as_slice(), &bytes].concat()),
+            meter().delivered_wh([[bytes.as_slice(), &bytes].concat().as_slice()]),
             Err(ReadError::Frame)
         );
         for len in 0..bytes.len() {
-            assert!(meter().delivered_wh(&bytes[..len]).is_err());
+            assert!(meter().delivered_wh([&bytes[..len]]).is_err());
         }
     }
 
@@ -207,7 +291,10 @@ mod tests {
         // SR-168. Zero and fractional Wh, duplicate, archive, continuation and invalid tail.
         for (records, want) in [(&[1, 3, 0][..], "0"), (&[1, 0, 7], "0.007")] {
             assert_eq!(
-                meter().delivered_wh(&frame(records)).unwrap().to_string(),
+                meter()
+                    .delivered_wh([frame(records).as_slice()])
+                    .unwrap()
+                    .to_string(),
                 want
             );
         }
@@ -219,7 +306,135 @@ mod tests {
             &[1, 3, 255],
             &[1, 0x83, 0x3c, 1],
         ] {
-            assert!(meter().delivered_wh(&frame(records)).is_err());
+            assert!(meter().delivered_wh([frame(records).as_slice()]).is_err());
         }
+    }
+
+    /// Drive the readout against a meter that answers each request with `answer`, the
+    /// way a transport would, and finish it the way hemsd does.
+    fn read(
+        meter: HeatMeter,
+        mut answer: impl FnMut(&[u8]) -> Vec<u8>,
+    ) -> Result<Decimal, ReadError> {
+        use mbus_kit::master::Event;
+
+        let mut readout = meter.readout();
+        let mut telegrams = Vec::new();
+        while let Some(request) = readout.next_request() {
+            let reply = answer(request.bytes());
+            let event = match frame_of(&reply) {
+                Some(frame) => readout.reply(frame),
+                None => readout.timeout(&reply),
+            };
+            if let Event::Telegram(_) = event {
+                telegrams.push(frame_of(&reply).unwrap().to_vec());
+            }
+        }
+        match readout.outcome() {
+            Some(Outcome::Complete) => meter.delivered_wh(telegrams.iter().map(Vec::as_slice)),
+            outcome => Err(meter.explain(outcome)),
+        }
+    }
+
+    /// A meter that acknowledges the reset and answers every read with `reply(n)`.
+    fn meter_answering(mut reply: impl FnMut(usize) -> Vec<u8>) -> impl FnMut(&[u8]) -> Vec<u8> {
+        let mut reads = 0;
+        move |request| {
+            if request[1] == 0x40 {
+                vec![0xe5]
+            } else {
+                reads += 1;
+                reply(reads)
+            }
+        }
+    }
+
+    #[test]
+    fn a_readout_of_the_captured_meter_gives_its_register() {
+        assert_eq!(
+            read(meter(), meter_answering(|_| captured())),
+            Ok(Decimal::from(37_351_000))
+        );
+    }
+
+    #[test]
+    fn a_register_on_the_second_telegram_is_read() {
+        // The first telegram names the meter and says more follows; the second has it.
+        let paged = |n| {
+            if n == 1 {
+                frame(&[0x1f])
+            } else {
+                frame(&[1, 3, 42])
+            }
+        };
+        assert_eq!(read(meter(), meter_answering(paged)), Ok(Decimal::from(42)));
+
+        // The same register on both pages is two registers, not one.
+        let twice = |n| {
+            if n == 1 {
+                frame(&[1, 3, 42, 0x1f])
+            } else {
+                frame(&[1, 3, 42])
+            }
+        };
+        assert_eq!(
+            read(meter(), meter_answering(twice)),
+            Err(ReadError::Register)
+        );
+
+        // A meter that never stops paging is cut off rather than followed for ever.
+        let endless = |_| frame(&[0x1f]);
+        assert_eq!(
+            read(meter(), meter_answering(endless)),
+            Err(ReadError::Register)
+        );
+    }
+
+    #[test]
+    fn a_failed_readout_says_what_the_line_did() {
+        let silent = |_: &[u8]| Vec::new();
+        assert_eq!(read(meter(), silent), Err(ReadError::Silent));
+
+        // Another meter at another address: a valid frame, just not ours.
+        let elsewhere = meter_answering(|_| {
+            let mut reply = captured();
+            reply[5] = 18;
+            let n = reply.len();
+            reply[n - 2] = reply[4..n - 2].iter().fold(0u8, |a, b| a.wrapping_add(*b));
+            reply
+        });
+        assert_eq!(read(meter(), elsewhere), Err(ReadError::Identity));
+
+        // Our address, another number: the readout refuses it on the identity.
+        let other = HeatMeter::new(17, "KAM", "06855818").unwrap();
+        assert_eq!(
+            read(other, meter_answering(|_| captured())),
+            Err(ReadError::Identity)
+        );
+
+        // Two meters answering at once, and a frame whose checksum is broken.
+        let collided = meter_answering(|_| [captured(), captured()].concat());
+        assert_eq!(read(meter(), collided), Err(ReadError::Frame));
+        let corrupt = meter_answering(|_| {
+            let mut reply = captured();
+            let n = reply.len();
+            reply[n - 2] ^= 1;
+            reply
+        });
+        assert_eq!(read(meter(), corrupt), Err(ReadError::Frame));
+    }
+
+    #[test]
+    fn a_request_that_got_noise_is_sent_again() {
+        // One garbled reply is a retry, not a failed poll.
+        let mut first = true;
+        let flaky = meter_answering(move |_| {
+            if std::mem::take(&mut first) {
+                vec![0x68, 0x00]
+            } else {
+                captured()
+            }
+        });
+        assert_eq!(read(meter(), flaky), Ok(Decimal::from(37_351_000)));
     }
 }

@@ -483,8 +483,16 @@ impl Driver for Registers {
         // published half-filled: a measurement carrying the two points that did
         // arrive and not the third reads downstream as a device that has stopped
         // reporting the third, which is a different fault from a slow one.
+        // See `stepped_back`: a step back must not leave a request that never
+        // expires or a poll that is an hour away.
+        if self
+            .due
+            .is_some_and(|due| super::stepped_back(due, now, self.cadence.poll))
+        {
+            self.due = Some(now);
+        }
         if let Some((_, _, sent)) = self.pending
-            && now - sent >= self.cadence.timeout
+            && (now - sent >= self.cadence.timeout || sent > now)
         {
             self.pending = None;
             self.partial = None;
@@ -645,6 +653,29 @@ mod tests {
         let m = measurements(&mut d).pop().expect("the round completed");
         assert_eq!(m.temperature_c, Some(21.3), "tenths of a kelvin, scaled");
         assert_eq!(m.power, Some(Power::from_kw(1.8)));
+    }
+
+    #[test]
+    fn a_clock_that_steps_back_neither_stalls_a_request_nor_the_next_poll() {
+        // A request goes out at 12:00:00 and the clock is then corrected an hour
+        // back. Before, `now − sent` was negative for an hour: the request never
+        // expired and the link stayed Up while the device said nothing.
+        let mut d = driver();
+        d.on_link(LinkState::Up, at(0));
+        assert!(d.poll_transmit().is_some(), "the first read went out");
+        d.on_timeout(at(-3600));
+        assert!(
+            std::iter::from_fn(|| d.poll_event())
+                .any(|e| matches!(e, DriverEvent::Link(LinkState::Stale))),
+            "the unanswered request expired at the step"
+        );
+        // …and the next poll is one interval from the corrected clock, not an
+        // hour and one interval.
+        let deadline = d.poll_deadline().expect("a deadline");
+        assert!(
+            deadline <= at(-3600) + Cadence::default().poll,
+            "{deadline}"
+        );
     }
 
     #[test]

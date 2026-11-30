@@ -12,6 +12,8 @@
   <img alt="Status" src="https://img.shields.io/badge/status-pre--alpha-orange">
 </p>
 
+> **Experimental.** These are pre-1.0 releases. APIs can change. Test with your counterparties before production use.
+
 Try the [five-minute peak challenge](https://hupe1980.github.io/ems/peak-challenge/) in your browser. Choose when to start a battery, then check your projection against the original meter close.
 
 Compare one-phase and three-phase charging in the [household solar simulator](https://hupe1980.github.io/ems/solar-charging/). To compare outlet delivery with whole-house import during a charger interruption, run `cargo run -p hemsd --features house -- ev-departure`.
@@ -70,13 +72,13 @@ Build the site with `just site-build` (Rust via rustup, Node, Python 3.11+ and Z
 
 ## ✅ Quality
 
-1 516 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
+1 576 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
 check that keeps clocks and sockets out of the domain crates, the whole suite,
 the workspace guards, `cargo-deny` and the docs. Workspace guards include:
 
 - `check-citations` — 463 citations across five document families; all 463 of them against an index of primary sources resolve, or the build fails.
-- `check-wire` — the 167 quantities and instants, each of which becomes money or evidence, say how they travel.
-- `check-deps-used` — 325 declared dependencies, every one reached from source.
+- `check-wire` — the 169 quantities and instants, each of which becomes money or evidence, say how they travel.
+- `check-deps-used` — 327 declared dependencies, every one reached from source.
 - `check-actions` — every GitHub Action pinned by commit.
 
 Regulatory citations identify a decision, annex and clause, for example `[BK6-22-300 A1 4.5.2]`. See the [threat model](THREAT_MODEL.md) for trust boundaries and deployment assumptions.

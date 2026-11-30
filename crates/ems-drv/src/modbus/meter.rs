@@ -174,6 +174,15 @@ impl Driver for Meter {
     }
 
     fn on_timeout(&mut self, now: OffsetDateTime) {
+        // See `stepped_back`: after a step back the deadline is rebased, so a
+        // request in flight is declared stale and a poll is due at once.
+        let interval = self.cadence.poll.max(self.cadence.timeout);
+        if self
+            .due
+            .is_some_and(|at| super::stepped_back(at, now, interval))
+        {
+            self.due = Some(now);
+        }
         if self.due.is_some_and(|at| at <= now) {
             if self.pending.is_some() {
                 self.on_link(LinkState::Stale, now);

@@ -153,6 +153,25 @@ pub struct Tick<'a> {
     pub phases: &'a BTreeMap<AssetId, PhaseState>,
 }
 
+/// `want`, narrowed so that the connection point stays on the plan's side of
+/// `planned`, given the meter reads `grid` with the store at `now`.
+///
+/// Only ever narrows: the result has `want`'s sign or is zero, and is never
+/// larger in magnitude. That is the property that keeps this an economic rule
+/// inside the guard's bounds rather than a second source of setpoints.
+fn hold(want: Power, planned: Power, grid: Power, now: Power) -> Power {
+    // The store power that would put the connection point exactly where the
+    // plan expected it, with everything else as it is now.
+    let at_plan = planned - (grid - now);
+    if want > Power::ZERO {
+        want.min(at_plan.max(Power::ZERO))
+    } else if want < Power::ZERO {
+        want.max(at_plan.min(Power::ZERO))
+    } else {
+        want
+    }
+}
+
 /// The weight a boost carries. Large enough to win any ordinary allocation,
 /// small enough to stay a finite number the allocator can divide by.
 const BOOST_WEIGHT: f64 = 1_000.0;
@@ -599,7 +618,7 @@ impl Arbiter {
                         Desire::Plan,
                     ),
                     Some(target) => (
-                        Self::tracking_power(tick, asset, target),
+                        Self::planned_power(tick, asset, target, slot_plan, max_age),
                         target_weight(
                             target.value_or(slot_plan.and_then(|s| s.marginal_eur_per_kwh)),
                         ),
@@ -773,6 +792,68 @@ impl Arbiter {
             };
         }
         target.envelope.clamp(outstanding.over(remaining))
+    }
+
+    /// What a plan target asks of a store or load now: its energy, tracked
+    /// over the slot, and for a battery held to the plan's grid figure.
+    fn planned_power(
+        tick: &Tick<'_>,
+        asset: &Asset,
+        target: &AssetTarget,
+        slot_plan: Option<&SlotPlan>,
+        max_age: Duration,
+    ) -> Power {
+        let tracked = Self::tracking_power(tick, asset, target);
+        Self::held_to_planned_grid(tick, asset, slot_plan, tracked, max_age)
+    }
+
+    /// A store's tracked energy, held to the grid exchange the plan expected.
+    ///
+    /// Tracking the plan's energy is right when the slot turns out as planned,
+    /// and expensive when it does not. A charge planned into a forecast surplus
+    /// is finished from the grid when a cloud takes the surplus away, at
+    /// whatever the import price is in that quarter hour, and in a time-of-use
+    /// tariff that is the peak the plan was storing energy *for*. A discharge
+    /// planned to cover the house is exported at the feed-in tariff when the
+    /// house draws less than forecast.
+    ///
+    /// So a battery may move only as far as keeps the connection point on the
+    /// plan's side of what it expected: a charge never imports more than the
+    /// plan did, and a discharge never exports more. Within that the energy is
+    /// still tracked, and a charge the plan meant to take from the grid (a
+    /// cheap night) still takes it, because the plan's own grid figure says so.
+    /// The next plan, minutes later, decides what the missing energy is worth.
+    ///
+    /// Batteries only: a car's session has a deadline the planner priced, and
+    /// a thermal store is held by comfort, not by a meter. Without a plan figure
+    /// or a fresh grid reading the energy is tracked alone. The guard bounds the
+    /// result afterwards, so nothing here can widen a limit.
+    fn held_to_planned_grid(
+        tick: &Tick<'_>,
+        asset: &Asset,
+        slot_plan: Option<&SlotPlan>,
+        want: Power,
+        max_age: Duration,
+    ) -> Power {
+        if !matches!(asset, Asset::Battery(_)) {
+            return want;
+        }
+        let Some(planned) = slot_plan.and_then(|s| s.grid) else {
+            return want;
+        };
+        let Some(grid) = tick
+            .state
+            .grid
+            .as_ref()
+            .and_then(|m| m.fresh_power(tick.now, max_age))
+        else {
+            return want;
+        };
+        let now_p = tick
+            .state
+            .power_of(asset.id(), tick.now, max_age)
+            .unwrap_or(Power::ZERO);
+        hold(want, planned, grid, now_p)
     }
 
     /// What each asset should do when there is no plan to follow.
@@ -1329,6 +1410,7 @@ mod tests {
             .insert(AssetId::new("battery").unwrap(), Energy::from_kwh(0.2));
         let plan = Plan {
             slots: vec![SlotPlan {
+                grid: None,
                 flexibility_eur_per_kwh: None,
                 slot,
                 targets: vec![AssetTarget {
@@ -1360,6 +1442,7 @@ mod tests {
             .insert(AssetId::new("battery").unwrap(), Energy::from_kwh(1.5));
         let plan = Plan {
             slots: vec![SlotPlan {
+                grid: None,
                 flexibility_eur_per_kwh: None,
                 slot,
                 targets: vec![AssetTarget {
@@ -1377,6 +1460,116 @@ mod tests {
         // Over-delivered, and the envelope's floor of zero keeps catching up
         // from turning into a discharge.
         assert_eq!(commanded(&d, "battery"), Power::ZERO);
+    }
+
+    #[test]
+    fn holding_to_the_plan_only_ever_narrows_what_tracking_asks() {
+        let values = [-9.0, -3.0, -0.5, 0.0, 0.5, 3.0, 9.0];
+        for want in values {
+            for planned in values {
+                for grid in values {
+                    for now in values {
+                        let kw = Power::from_kw;
+                        let held = hold(kw(want), kw(planned), kw(grid), kw(now)).kw();
+                        assert!(
+                            held.abs() <= want.abs() + 1e-9,
+                            "{want} {planned} {grid} {now} → {held}"
+                        );
+                        assert!(held * want >= 0.0, "{want} {planned} {grid} {now} → {held}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A one-slot plan for the battery with the grid exchange it expects.
+    fn battery_plan(kw: f64, grid_kw: Option<f64>) -> Plan {
+        let slot = Slot::containing(NOW);
+        let max = Power::from_kw(5.0);
+        Plan {
+            slots: vec![SlotPlan {
+                grid: grid_kw.map(Power::from_kw),
+                flexibility_eur_per_kwh: None,
+                slot,
+                targets: vec![AssetTarget {
+                    mode: ThermalMode::Heat,
+                    marginal_eur_per_kwh: None,
+                    asset: AssetId::new("battery").unwrap(),
+                    power: Power::from_kw(kw),
+                    envelope: if kw >= 0.0 {
+                        Envelope::new(Power::ZERO, max)
+                    } else {
+                        Envelope::new(-max, Power::ZERO)
+                    },
+                }],
+                marginal_eur_per_kwh: None,
+            }],
+            ..Plan::empty(Horizon::new(slot.start(), 1), NOW)
+        }
+    }
+
+    #[test]
+    fn a_charge_planned_into_a_surplus_is_not_finished_from_the_grid() {
+        // The plan stores 3 kW of a forecast 3,5 kW surplus and expects 0,5 kW
+        // to leave. A cloud: the house now imports 1 kW with the battery
+        // charging at 3. Without the battery it would import −2 kW … that is,
+        // export 2. Holding the connection at −0,5 leaves 1,5 kW to charge.
+        let f = Fixture::new().grid(1.0).measure("battery", 3.0);
+        let d = f.tick(
+            &Arbiter::new(ArbiterConfig::default()),
+            Some(&battery_plan(3.0, Some(-0.5))),
+        );
+        assert!(
+            (commanded(&d, "battery").kw() - 1.5).abs() < 1e-6,
+            "{}",
+            commanded(&d, "battery")
+        );
+    }
+
+    #[test]
+    fn a_charge_the_plan_meant_to_take_from_the_grid_still_takes_it() {
+        // A cheap night: the plan imports 3,4 kW, 3 of them into the battery.
+        let f = Fixture::new().grid(3.4).measure("battery", 3.0);
+        let d = f.tick(
+            &Arbiter::new(ArbiterConfig::default()),
+            Some(&battery_plan(3.0, Some(3.4))),
+        );
+        assert!(
+            commanded(&d, "battery").kw() >= 3.0 - 1e-6,
+            "{}",
+            commanded(&d, "battery")
+        );
+    }
+
+    #[test]
+    fn a_discharge_planned_to_cover_the_house_is_not_sold_when_the_house_needs_less() {
+        // The plan discharges 2 kW for a forecast 2 kW load and expects nothing
+        // at the meter. The house draws 1 kW: 1 kW is leaving. Held to the
+        // plan, the battery covers the house and no more.
+        let f = Fixture::new().grid(-1.0).measure("battery", -2.0);
+        let d = f.tick(
+            &Arbiter::new(ArbiterConfig::default()),
+            Some(&battery_plan(-2.0, Some(0.0))),
+        );
+        assert!(
+            (commanded(&d, "battery").kw() + 1.0).abs() < 1e-6,
+            "{}",
+            commanded(&d, "battery")
+        );
+    }
+
+    #[test]
+    fn without_a_planned_grid_figure_the_energy_is_tracked_alone() {
+        let f = Fixture::new().grid(1.0).measure("battery", 3.0);
+        let held = f.tick(
+            &Arbiter::new(ArbiterConfig::default()),
+            Some(&battery_plan(3.0, Some(-0.5))),
+        );
+        let alone = f.tick(
+            &Arbiter::new(ArbiterConfig::default()),
+            Some(&battery_plan(3.0, None)),
+        );
+        assert!(commanded(&alone, "battery") > commanded(&held, "battery"));
     }
 
     #[test]
@@ -1432,6 +1625,7 @@ mod tests {
             slots: horizon
                 .slots()
                 .map(|slot| SlotPlan {
+                    grid: None,
                     flexibility_eur_per_kwh: None,
                     slot,
                     targets: vec![AssetTarget::fixed(
@@ -1460,6 +1654,7 @@ mod tests {
             slots: horizon
                 .slots()
                 .map(|slot| SlotPlan {
+                    grid: None,
                     flexibility_eur_per_kwh: None,
                     slot,
                     targets: vec![AssetTarget::fixed(
@@ -1497,6 +1692,7 @@ mod tests {
             slots: horizon
                 .slots()
                 .map(|slot| SlotPlan {
+                    grid: None,
                     flexibility_eur_per_kwh: None,
                     slot,
                     targets: vec![AssetTarget::fixed(
@@ -1688,6 +1884,7 @@ mod tests {
             slots: horizon
                 .slots()
                 .map(|slot| SlotPlan {
+                    grid: None,
                     flexibility_eur_per_kwh: None,
                     slot,
                     targets: vec![AssetTarget::fixed(
@@ -1853,6 +2050,7 @@ mod tests {
         .grid(0.0);
         let plan = Plan {
             slots: vec![SlotPlan {
+                grid: None,
                 flexibility_eur_per_kwh: None,
                 slot,
                 targets: vec![AssetTarget {
@@ -1953,6 +2151,7 @@ mod tests {
             let horizon = Horizon::new(NOW, 1);
             let plan = Plan {
                 slots: vec![SlotPlan {
+                    grid: None,
                     flexibility_eur_per_kwh: None,
                     slot: horizon.first,
                     targets: vec![

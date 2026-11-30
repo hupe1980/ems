@@ -56,15 +56,32 @@ use crate::drivers::{Attached, DriverId, Registry};
 /// The shared driver set.
 pub type Shared = Arc<Mutex<Registry>>;
 
-/// How long to wait before the first retry.
-const BACKOFF_MIN: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// And the longest.
+/// How long to wait between connection attempts.
 ///
-/// A minute rather than an hour: the thing on the other end is on the same
-/// household network, and a box that waited an hour to notice an inverter had
-/// come back would spend that hour planning around a device it could not hear.
-const BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+/// The wait doubles after every attempt that came to nothing and goes back to
+/// the shortest only after a session in which the device **said something**. A
+/// connect that succeeds is not enough: a Modbus gateway whose client slots are
+/// all taken accepts the socket and closes it at once, and resetting on the
+/// connect would retry it every second for ever.
+#[derive(Debug, Clone, Copy)]
+struct Backoff {
+    /// How long to wait before the first retry.
+    min: std::time::Duration,
+    /// And the longest.
+    max: std::time::Duration,
+}
+
+/// A minute rather than an hour at the top: the thing on the other end is on
+/// the same household network, and a box that waited an hour to notice an
+/// inverter had come back would spend that hour planning around a device it
+/// could not hear.
+const BACKOFF: Backoff = Backoff {
+    min: std::time::Duration::from_secs(1),
+    max: std::time::Duration::from_secs(60),
+};
+
+/// The longest a connected driver goes unwoken. See `session`.
+const MAX_SLEEP: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How much is read from a socket at a time.
 ///
@@ -79,8 +96,18 @@ const READ_BUFFER: usize = 8 * 1024;
 /// path, and that is the design rather than an omission: see the module note on
 /// why a household gateway box is not a request that can fail.
 pub async fn tcp(registry: Shared, on: Attached, address: String, shutdown: Shutdown) {
+    reconnecting(registry, on, address, shutdown, BACKOFF).await;
+}
+
+async fn reconnecting(
+    registry: Shared,
+    on: Attached,
+    address: String,
+    shutdown: Shutdown,
+    schedule: Backoff,
+) {
     let Attached { driver, asset } = on;
-    let mut backoff = BACKOFF_MIN;
+    let mut backoff = schedule.min;
     loop {
         if shutdown.is_triggered() {
             return;
@@ -98,7 +125,6 @@ pub async fn tcp(registry: Shared, on: Attached, address: String, shutdown: Shut
                 // lands directly on the control loop's latency.
                 let _ = stream.set_nodelay(true);
                 tracing::info!(%asset, %address, "connected");
-                backoff = BACKOFF_MIN;
                 stream
             }
             Err(error) => {
@@ -107,12 +133,14 @@ pub async fn tcp(registry: Shared, on: Attached, address: String, shutdown: Shut
                     () = shutdown.clone().wait() => return,
                     () = tokio::time::sleep(backoff) => {}
                 }
-                backoff = (backoff * 2).min(BACKOFF_MAX);
+                backoff = (backoff * 2).min(schedule.max);
                 continue;
             }
         };
 
-        session(&registry, driver, &asset, stream, &shutdown).await;
+        if session(&registry, driver, &asset, stream, &shutdown).await {
+            backoff = schedule.min;
+        }
         registry
             .lock()
             .await
@@ -125,7 +153,7 @@ pub async fn tcp(registry: Shared, on: Attached, address: String, shutdown: Shut
             () = shutdown.clone().wait() => return,
             () = tokio::time::sleep(backoff) => {}
         }
-        backoff = (backoff * 2).min(BACKOFF_MAX);
+        backoff = (backoff * 2).min(schedule.max);
     }
 }
 
@@ -169,15 +197,19 @@ pub async fn clock_only(registry: Shared, driver: DriverId, shutdown: Shutdown) 
 }
 
 /// One connection, from the handshake to whatever ends it.
+///
+/// Returns whether the device sent anything, which is what tells a working
+/// device that dropped from one that only accepts and closes.
 async fn session(
     registry: &Shared,
     driver: DriverId,
     asset: &AssetId,
     mut stream: TcpStream,
     shutdown: &Shutdown,
-) {
+) -> bool {
     registry.lock().await.on_link(driver, LinkState::Up, now());
     let mut buffer = vec![0_u8; READ_BUFFER];
+    let mut heard = false;
 
     loop {
         // Everything the driver wants to say goes out first, so a driver that
@@ -190,27 +222,23 @@ async fn session(
             let Some(bytes) = outgoing else { break };
             if let Err(error) = stream.write_all(&bytes).await {
                 tracing::warn!(%asset, %error, "the write failed");
-                return;
+                return heard;
             }
         }
 
         let deadline = registry.lock().await.deadline_of(driver);
-        let wait = deadline.map(|at| {
-            // Saturating: a deadline already in the past means "wake now", and
-            // an unsigned conversion of a negative duration is a seventy-year
-            // sleep with no symptom but a device that is never polled again.
-            std::time::Duration::try_from(at - now()).unwrap_or(std::time::Duration::ZERO)
-        });
+        let wait = Some(wake_in(deadline, now()));
 
         tokio::select! {
             biased;
-            () = shutdown.clone().wait() => return,
+            () = shutdown.clone().wait() => return heard,
             read = stream.read(&mut buffer) => match read {
                 Ok(0) => {
                     tracing::info!(%asset, "the peer closed the connection");
-                    return;
+                    return heard;
                 }
                 Ok(n) => {
+                    heard = true;
                     let mut guard = registry.lock().await;
                     if let Err(error) = guard.on_bytes(driver, &buffer[..n], now()) {
                         // A malformed frame is a device, not an outage: the
@@ -222,7 +250,7 @@ async fn session(
                 }
                 Err(error) => {
                     tracing::warn!(%asset, %error, "the read failed");
-                    return;
+                    return heard;
                 }
             },
             () = sleep_for(wait) => {
@@ -244,6 +272,24 @@ async fn sleep_for(wait: Option<std::time::Duration>) {
     }
 }
 
+/// How long a connected driver may sleep before it is woken.
+///
+/// A deadline already passed means now: an unsigned conversion of a negative
+/// duration is a seventy-year wait, so it saturates at zero. And never longer
+/// than [`MAX_SLEEP`], whatever the deadline says, because it is wall-clock
+/// time: a clock corrected an hour back would otherwise turn the next wake into
+/// an hour's sleep. Woken, the driver sees the step and rebases its deadlines.
+fn wake_in(
+    deadline: Option<time::OffsetDateTime>,
+    now: time::OffsetDateTime,
+) -> std::time::Duration {
+    deadline.map_or(MAX_SLEEP, |at| {
+        std::time::Duration::try_from(at - now)
+            .unwrap_or(std::time::Duration::ZERO)
+            .min(MAX_SLEEP)
+    })
+}
+
 /// The wall clock, in one place.
 ///
 /// The whole reason the drivers and the control planes take time as a parameter
@@ -251,4 +297,175 @@ async fn sleep_for(wait: Option<std::time::Duration>) {
 /// the build if one of them reaches for it.
 fn now() -> time::OffsetDateTime {
     time::OffsetDateTime::now_utc()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: time::OffsetDateTime = time::macros::datetime!(2026-05-15 12:00:00 UTC);
+
+    #[test]
+    fn a_deadline_that_has_passed_wakes_the_driver_at_once() {
+        assert_eq!(
+            wake_in(Some(T - time::Duration::seconds(5)), T),
+            std::time::Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn a_deadline_a_clock_step_put_an_hour_away_is_never_slept_for() {
+        assert_eq!(wake_in(Some(T + time::Duration::hours(1)), T), MAX_SLEEP);
+    }
+
+    #[test]
+    fn a_driver_with_no_deadline_is_still_woken() {
+        assert_eq!(wake_in(None, T), MAX_SLEEP);
+    }
+
+    /// A grid driver that remembers every link edge it is told about.
+    #[derive(Debug)]
+    struct Edges {
+        asset: AssetId,
+        seen: Arc<std::sync::Mutex<Vec<LinkState>>>,
+    }
+
+    impl ems_drv::Driver for Edges {
+        fn asset(&self) -> &AssetId {
+            &self.asset
+        }
+        fn capabilities(&self) -> ems_drv::DriverCapabilities {
+            ems_drv::DriverCapabilities::grid()
+        }
+        fn on_link(&mut self, state: LinkState, _: time::OffsetDateTime) {
+            self.seen.lock().expect("not poisoned").push(state);
+        }
+        fn on_bytes(
+            &mut self,
+            _: &[u8],
+            _: time::OffsetDateTime,
+        ) -> Result<(), ems_drv::DriverError> {
+            Ok(())
+        }
+        fn on_timeout(&mut self, _: time::OffsetDateTime) {}
+        fn command(
+            &mut self,
+            _: &ems_core::setpoint::Command,
+            _: time::OffsetDateTime,
+        ) -> Result<(), ems_drv::DriverError> {
+            Ok(())
+        }
+        fn poll_event(&mut self) -> Option<ems_drv::DriverEvent> {
+            None
+        }
+        fn poll_transmit(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+        fn poll_deadline(&self) -> Option<time::OffsetDateTime> {
+            None
+        }
+    }
+
+    /// Run the reconnect loop against a device that accepts `n` connections,
+    /// sending `greeting` on each before it closes it, and return the gaps
+    /// between the connections and the link edges the driver saw.
+    async fn against_a_dropping_device(
+        n: usize,
+        greeting: &'static [u8],
+        schedule: Backoff,
+    ) -> (Vec<std::time::Duration>, Vec<LinkState>) {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let address = listener.local_addr().expect("bound").to_string();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let site = crate::site::Household::build(&crate::HouseholdConfig::default())
+            .expect("the reference household")
+            .site;
+        let mut registry = Registry::new();
+        let asset = AssetId::new("grid").expect("an id");
+        let driver = registry
+            .register(
+                Box::new(Edges {
+                    asset: asset.clone(),
+                    seen: seen.clone(),
+                }),
+                &site,
+            )
+            .expect("a grid driver needs no asset");
+        let (shutdown, trigger) = Shutdown::channel();
+        let task = tokio::spawn(reconnecting(
+            Arc::new(Mutex::new(registry)),
+            Attached { driver, asset },
+            address,
+            shutdown,
+            schedule,
+        ));
+
+        let mut accepted = Vec::new();
+        for _ in 0..n {
+            let (mut socket, _) = listener.accept().await.expect("a connection");
+            accepted.push(tokio::time::Instant::now());
+            let _ = socket.write_all(greeting).await;
+            // Let the bytes arrive before the close does.
+            let _ = socket.shutdown().await;
+            drop(socket);
+        }
+        trigger.trigger();
+        task.await.expect("the loop stops on shutdown");
+
+        let gaps = accepted.windows(2).map(|w| w[1] - w[0]).collect();
+        let edges = seen.lock().expect("not poisoned").clone();
+        (gaps, edges)
+    }
+
+    /// `052-driver-edge/SR-182`: a device that accepts and closes is waited for
+    /// longer each time, up to the cap, and the driver hears every drop before
+    /// the next connection comes up.
+    #[tokio::test]
+    async fn a_device_that_drops_every_connection_is_retried_ever_more_slowly() {
+        let ms = std::time::Duration::from_millis;
+        let schedule = Backoff {
+            min: ms(20),
+            max: ms(80),
+        };
+        let (gaps, edges) = against_a_dropping_device(6, b"", schedule).await;
+
+        // Each gap is at least the wait; a sleep never ends early.
+        for (gap, wait) in gaps.iter().zip([20, 40, 80, 80, 80]) {
+            assert!(
+                *gap >= ms(wait),
+                "waited {gap:?}, expected at least {wait} ms: {gaps:?}"
+            );
+        }
+        // The cap holds: a wait that kept doubling would be 320 ms by now.
+        assert!(gaps[4] < ms(300), "the backoff ran past its cap: {gaps:?}");
+
+        // Up, Down, Up, Down, …: the driver is told every drop before the
+        // next connection, so no half-frame survives a reconnect.
+        for pair in edges.chunks(2) {
+            assert_eq!(pair[0], LinkState::Up, "{edges:?}");
+            if let Some(down) = pair.get(1) {
+                assert_eq!(*down, LinkState::Down, "{edges:?}");
+            }
+        }
+        assert!(edges.len() >= 2 * 5, "{edges:?}");
+    }
+
+    /// A device that answered before it dropped was working, so it is retried
+    /// at the shortest wait rather than penalised for the drops before it.
+    #[tokio::test]
+    async fn a_device_that_spoke_before_it_dropped_is_retried_at_once() {
+        let ms = std::time::Duration::from_millis;
+        let schedule = Backoff {
+            min: ms(20),
+            max: ms(5_000),
+        };
+        let (gaps, _) = against_a_dropping_device(6, b"\x01", schedule).await;
+
+        // Without the reset the fifth wait would be 320 ms.
+        assert!(gaps.iter().all(|gap| *gap < ms(250)), "{gaps:?}");
+    }
 }

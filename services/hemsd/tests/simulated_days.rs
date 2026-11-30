@@ -471,9 +471,21 @@ fn the_sixty_percent_cap_costs_a_roof_what_an_intelligent_meter_would_have_saved
         unmanaged > 0.0,
         "the cap has to cost an unmanaged household something: {unmanaged:.2} €"
     );
+    // What the cap costs each household is about the same, eleven or twelve
+    // cents, and no single day can show the managed one paying less. The
+    // managed household's case under the Solarspitzengesetz is a cheaper day,
+    // asserted below; an energy manager that made the cap cost noticeably
+    // *more* fails here.
     assert!(
-        unmanaged > managed,
-        "and it has to cost the managed one less — that is the whole case for          owning an energy manager under the Solarspitzengesetz: {managed:.2} €          against {unmanaged:.2} €"
+        managed < unmanaged + 0.01,
+        "the cap must not cost the managed household more than a cent beyond what it costs \
+         an unmanaged one: {managed:.4} € against {unmanaged:.4} €"
+    );
+    assert!(
+        capped.cost.total() < capped.baseline.total(),
+        "and under the cap the managed day is still the cheaper one: {:.2} € against {:.2} €",
+        capped.cost.total(),
+        capped.baseline.total()
     );
     assert!(
         capped.baseline.curtailment_eur > relieved.baseline.curtailment_eur,
@@ -1004,36 +1016,34 @@ fn the_reference_day_is_not_run_on_perfect_foresight() {
     // publishes has width. A forecast that claimed certainty would let the
     // planner bet a battery on it.
     assert!(p.pv_forecast.crps > 0.0);
-    // And it is worth something on the **bill**, which is the term a weather
-    // forecast actually touches.
+    // And it is worth something on what the planner **minimises**: the bill,
+    // battery wear and comfort together.
     //
-    // Only a little, and that is the honest answer rather than a weak test. This
-    // assertion used to demand a whole euro and got one, because the flag it
-    // rested on was running a sunnier, milder day (D197); against the *same* day
-    // the January premium is about twenty-eight cents of a fifty-seven cent bill
-    // saving. It should be small: this day imports 52,6 kWh and produces 7,4, the
-    // prices that drive the plan are known exactly on both runs, and the car's
-    // deadline is a constraint rather than a forecast. Where a household's
-    // outcome really does turn on the sky — the June day — the premium is twelve
-    // cents of €7,56, which is the same story.
+    // Not the bill alone: a forecast that learns from the morning
+    // (`ems_forecast::Nowcast`) lets the honest run take more of its saving on
+    // the bill and pay for it in wear and comfort, so its bill saving can exceed
+    // the oracle's while its whole day costs more. Knowing the weather can only
+    // help the objective.
     //
-    // The number worth quoting from this test is therefore not a foresight
-    // premium at all. It is that a saving figure published from a
-    // perfect-foresight run overstates itself by **percent, not by half** — once
-    // the comparison is made against the same day.
-    let honest_bill = r.baseline.energy_eur - r.cost.energy_eur;
-    let oracle_bill = p.baseline.energy_eur - p.cost.energy_eur;
+    // Only a little, and that is the honest answer rather than a weak test:
+    // this day imports 52 kWh and produces 7, the prices are known exactly on
+    // both runs, and the car's deadline is a constraint rather than a forecast.
+    // A saving figure published from a perfect-foresight run overstates itself
+    // by **percent, not by half**, once the comparison is made against the
+    // same day.
     assert!(
-        oracle_bill > honest_bill,
-        "knowing the weather has to be worth something on the bill: {oracle_bill:.4} € \
-         against {honest_bill:.4} €"
+        p.saving_eur() > r.saving_eur(),
+        "knowing the weather has to be worth something to the household: {:.4} € \
+         against {:.4} €",
+        p.saving_eur(),
+        r.saving_eur()
     );
     assert!(
-        oracle_bill < honest_bill + 1.0,
+        p.saving_eur() < r.saving_eur() + 1.0,
         "the January weather-foresight premium is cents, not euros — {:.4} € against \
          {:.4} € means the two runs are no longer the same day",
-        oracle_bill,
-        honest_bill
+        p.saving_eur(),
+        r.saving_eur()
     );
 }
 

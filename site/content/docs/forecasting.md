@@ -20,6 +20,8 @@ The planner needs next morning’s sunlight and household demand before either a
 
 An inverter loses proportionally more power at low load and clips above its AC rating. Both effects matter on a small roof around dawn and on clear summer days. The gateway learns a multiplicative production correction by local hour, so regular morning shading changes the forecast for that part of the day.
 
+That correction describes the average day. On an overcast morning it still expects a clear afternoon. For the next few hours, the gateway also uses what the roof produced in the last hour against the model, its clear-sky index. Every re-plan weights that index fully for the next quarter hour, and its weight fades to the learned correction over about two hours. After a night or an hour without a reading, the learned correction is used alone. Readings with less than 100 W modelled, at dawn, are ignored. The index is capped at 1.5 times the model.
+
 A slower monitor compares recent roof performance with a longer baseline. This can reveal a persistent loss that an adaptive forecast has already learned. Its irradiance denominator is modelled. Treat a change as a reason to inspect the installation. An independent irradiance sensor and meter are needed for an instrumented performance assessment.
 
 ## The first evening

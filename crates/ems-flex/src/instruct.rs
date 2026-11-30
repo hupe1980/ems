@@ -37,6 +37,10 @@ pub enum InstructError {
     /// No envelope in the instruction covers the commodity the asset consumes.
     #[error("no power envelope for this asset's commodity")]
     NoMatchingEnvelope,
+    /// The envelope does not cover this instant: it has run out, after which S2
+    /// leaves the resource unbounded again, or its times cannot be represented.
+    #[error("the power envelope is not in force at this instant")]
+    EnvelopeNotInForce,
 }
 
 fn factor(value: f64) -> Result<f64, InstructError> {
@@ -174,34 +178,18 @@ pub fn heat_pump_state(
         .ok_or(InstructError::UnknownOperationMode)
 }
 
-/// The nearest-term ceiling a PEBC instruction imposes, for the given commodity.
-///
-/// S2 sends a whole envelope over time; the arbiter runs now, so the element in
-/// force now is the one that matters. The rest belongs to the optimiser, which
-/// takes it as a forecast rather than a command.
-///
-/// # Errors
-/// [`InstructError::NoMatchingEnvelope`] or [`InstructError::EmptyEnvelope`].
-pub fn envelope_now(
-    instruction: &pebc::Instruction,
-    quantity: s2_kit::types::common::CommodityQuantity,
-) -> Result<(Power, Power), InstructError> {
-    let envelope = instruction
-        .power_envelopes
-        .iter()
-        .find(|e| e.commodity_quantity == quantity)
-        .ok_or(InstructError::NoMatchingEnvelope)?;
-    let element = envelope
-        .power_envelope_elements
-        .first()
-        .ok_or(InstructError::EmptyEnvelope)?;
-    Ok((
-        Power::new(element.lower_limit),
-        Power::new(element.upper_limit),
-    ))
+/// One element of a PEBC envelope and the instants it is in force.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvelopeStep {
+    /// When it starts.
+    pub from: OffsetDateTime,
+    /// When it ends and the next one, if any, starts.
+    pub until: OffsetDateTime,
+    /// The interval it allows, load convention.
+    pub envelope: Envelope,
 }
 
-/// The interval a PEBC instruction leaves `asset` to work in, load convention.
+/// Every step a PEBC instruction sets for `asset`, from its `execution_time`.
 ///
 /// S2's envelope is **two-sided** and so is hems's [`Envelope`]: a
 /// `PowerEnvelopeElement` carries a lower and an upper limit in watts with
@@ -209,33 +197,78 @@ pub fn envelope_now(
 /// inverter's permitted production is the floor and a wallbox's permitted draw
 /// is the ceiling, and neither needs the asset kind named on the way in.
 ///
-/// This rather than [`envelope_command`] is what a **control plane** wants. A
-/// command has to pick one end — that is what a command is — and picking one
-/// throws away the other, which is the half a real-time loop needs in order to
-/// narrow a desire instead of replacing it. Both start here, so a session and an
-/// arbiter cannot come to different conclusions about what one envelope said.
+/// An envelope is a **timeline**, and each element holds for its own duration.
+/// Reading only the first would hold a manager's whole afternoon at its first
+/// quarter hour. After the last step S2 leaves the resource unbounded again.
 ///
 /// The phase mode decides which commodity quantity is read, because a charge
 /// point on one conductor is bounded in `ElectricPower.L1` and the same charge
 /// point on three is bounded symmetrically.
 ///
 /// # Errors
-/// [`InstructError`] when the instruction carries nothing for this asset's
-/// commodity quantity, or carries an empty envelope.
-pub fn envelope_interval(
+/// [`InstructError::NoMatchingEnvelope`] when the instruction carries nothing for
+/// this asset's commodity quantity, [`InstructError::EmptyEnvelope`] for an
+/// envelope without elements, and [`InstructError::EnvelopeNotInForce`] for one
+/// whose times cannot be represented.
+pub fn envelope_steps(
     instruction: &pebc::Instruction,
     asset: &Asset,
     mode: PhaseMode,
-) -> Result<Envelope, InstructError> {
+) -> Result<Vec<EnvelopeStep>, InstructError> {
     let quantity = match asset.meta().phases.clamp_mode(mode) {
         PhaseMode::Single => s2_kit::types::common::CommodityQuantity::ElectricPowerL1,
         PhaseMode::Three => s2_kit::types::common::CommodityQuantity::ElectricPower3PhaseSymmetric,
     };
-    let (lower, upper) = envelope_now(instruction, quantity)?;
-    Ok(Envelope::new(lower, upper))
+    let envelope = instruction
+        .power_envelopes
+        .iter()
+        .find(|e| e.commodity_quantity == quantity)
+        .ok_or(InstructError::NoMatchingEnvelope)?;
+    if envelope.power_envelope_elements.is_empty() {
+        return Err(InstructError::EmptyEnvelope);
+    }
+    envelope
+        .steps(instruction.execution_time)
+        .map(|step| {
+            let step = step.map_err(|_| InstructError::EnvelopeNotInForce)?;
+            let at = |t| OffsetDateTime::try_from(t).map_err(|_| InstructError::EnvelopeNotInForce);
+            Ok(EnvelopeStep {
+                from: at(step.start)?,
+                until: at(step.end)?,
+                envelope: Envelope::new(
+                    Power::new(step.element.lower_limit),
+                    Power::new(step.element.upper_limit),
+                ),
+            })
+        })
+        .collect()
 }
 
-/// The command that carries out a PEBC instruction on `asset`.
+/// The interval a PEBC instruction leaves `asset` to work in at `now`.
+///
+/// This rather than [`envelope_command`] is what a **control plane** wants. A
+/// command has to pick one end — that is what a command is — and picking one
+/// throws away the other, which is the half a real-time loop needs in order to
+/// narrow a desire instead of replacing it. Both start here, so a session and an
+/// arbiter cannot come to different conclusions about what one envelope said.
+///
+/// # Errors
+/// As [`envelope_steps`], and [`InstructError::EnvelopeNotInForce`] when no step
+/// covers `now`.
+pub fn envelope_interval(
+    instruction: &pebc::Instruction,
+    asset: &Asset,
+    mode: PhaseMode,
+    now: OffsetDateTime,
+) -> Result<Envelope, InstructError> {
+    envelope_steps(instruction, asset, mode)?
+        .into_iter()
+        .find(|step| step.from <= now && now < step.until)
+        .map(|step| step.envelope)
+        .ok_or(InstructError::EnvelopeNotInForce)
+}
+
+/// The command that carries out a PEBC instruction on `asset` at `now`.
 ///
 /// A producer is bounded from below (curtailment), a consumer from above. Which
 /// end of the envelope is the operative one is a property of the asset, not of
@@ -247,8 +280,9 @@ pub fn envelope_command(
     instruction: &pebc::Instruction,
     asset: &Asset,
     mode: PhaseMode,
+    now: OffsetDateTime,
 ) -> Result<Command, InstructError> {
-    let envelope = envelope_interval(instruction, asset, mode)?;
+    let envelope = envelope_interval(instruction, asset, mode, now)?;
     Ok(match asset {
         Asset::Pv(_) => {
             Command::ProductionCeiling(Power::new(-envelope.floor.get()).max(Power::ZERO))
@@ -530,7 +564,7 @@ mod tests {
 
         let wallbox = Asset::Evse(evse());
         assert_eq!(
-            envelope_command(&instruction, &wallbox, PhaseMode::Three).unwrap(),
+            envelope_command(&instruction, &wallbox, PhaseMode::Three, T0).unwrap(),
             Command::ConsumptionCeiling(Power::from_kw(4.2))
         );
 
@@ -538,9 +572,49 @@ mod tests {
         // consumption ceiling would ignore it.
         let inverter = Asset::Pv(pv());
         assert_eq!(
-            envelope_command(&instruction, &inverter, PhaseMode::Three).unwrap(),
+            envelope_command(&instruction, &inverter, PhaseMode::Three, T0).unwrap(),
             Command::ProductionCeiling(Power::from_kw(4.0))
         );
+    }
+
+    #[test]
+    fn each_step_of_an_envelope_holds_for_its_own_quarter_hour_and_then_none_does() {
+        let mut instruction = pebc_instruction(
+            s2_kit::types::common::CommodityQuantity::ElectricPower3PhaseSymmetric,
+            0.0,
+            4200.0,
+        );
+        instruction.power_envelopes[0]
+            .power_envelope_elements
+            .push(pebc::PowerEnvelopeElement {
+                duration: Duration::from_millis(900_000),
+                lower_limit: 0.0,
+                upper_limit: 1400.0,
+            });
+        let wallbox = Asset::Evse(evse());
+        let at = |minutes| {
+            envelope_command(
+                &instruction,
+                &wallbox,
+                PhaseMode::Three,
+                T0 + time::Duration::minutes(minutes),
+            )
+        };
+
+        assert_eq!(at(0), Ok(Command::ConsumptionCeiling(Power::from_kw(4.2))));
+        assert_eq!(
+            at(20),
+            Ok(Command::ConsumptionCeiling(Power::from_kw(1.4))),
+            "the second quarter hour's limit, not the first one's held for ever"
+        );
+        assert_eq!(
+            at(30),
+            Err(InstructError::EnvelopeNotInForce),
+            "after its last step an envelope bounds nothing"
+        );
+        let steps = envelope_steps(&instruction, &wallbox, PhaseMode::Three).unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].until, steps[1].from);
     }
 
     #[test]
@@ -551,7 +625,7 @@ mod tests {
             4200.0,
         );
         assert_eq!(
-            envelope_command(&instruction, &Asset::Evse(evse()), PhaseMode::Three),
+            envelope_command(&instruction, &Asset::Evse(evse()), PhaseMode::Three, T0),
             Err(InstructError::NoMatchingEnvelope)
         );
     }
@@ -575,11 +649,11 @@ mod tests {
         );
         let asset = Asset::Evse(switchable);
         assert_eq!(
-            envelope_command(&one_phase, &asset, PhaseMode::Single).unwrap(),
+            envelope_command(&one_phase, &asset, PhaseMode::Single, T0).unwrap(),
             Command::ConsumptionCeiling(Power::from_kw(3.0))
         );
         assert_eq!(
-            envelope_command(&one_phase, &asset, PhaseMode::Three),
+            envelope_command(&one_phase, &asset, PhaseMode::Three, T0),
             Err(InstructError::NoMatchingEnvelope)
         );
     }
@@ -594,7 +668,7 @@ mod tests {
             3000.0,
         );
         assert_eq!(
-            envelope_command(&instruction, &Asset::Evse(single), PhaseMode::Single).unwrap(),
+            envelope_command(&instruction, &Asset::Evse(single), PhaseMode::Single, T0).unwrap(),
             Command::ConsumptionCeiling(Power::from_kw(3.0))
         );
     }

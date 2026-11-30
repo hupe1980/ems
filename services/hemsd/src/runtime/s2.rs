@@ -69,7 +69,6 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse as _, Response};
 use ems_core::prelude::{Asset, AssetId, Envelope, Site};
 use ems_realtime::CemRequest;
-use s2_kit::message::Message;
 use time::OffsetDateTime;
 use tokio::sync::RwLock;
 
@@ -137,13 +136,36 @@ struct Outstanding {
     /// The instruction's own identifier, which is what an `InstructionStatusUpdate`
     /// is about.
     id: s2_kit::types::Id,
+    /// What was asked, and until when it may be believed: the lease.
     request: CemRequest,
+    /// A `PEBC` envelope's steps, each in force for its own interval and never
+    /// past the lease. Empty for a power.
+    steps: Vec<ems_flex::EnvelopeStep>,
     aborted_by: Option<String>,
     /// Whether the manager has already been told this one was overridden.
     ///
     /// Once, not once a second: a § 14a reduction lasts minutes and a status
     /// update every tick would be a Resource Manager shouting.
     told: bool,
+}
+
+impl Outstanding {
+    /// What this instruction asks of the household at `now`, if anything.
+    ///
+    /// An envelope is a timeline: the step in force now, bounded by the lease.
+    /// After its last step it bounds nothing, and the entry goes.
+    fn current(&self, now: OffsetDateTime) -> Option<CemRequest> {
+        let request = if self.steps.is_empty() {
+            self.request
+        } else {
+            let step = self
+                .steps
+                .iter()
+                .find(|step| step.from <= now && now < step.until)?;
+            CemRequest::envelope(step.envelope, step.until.min(self.request.until))
+        };
+        request.is_live(now).then_some(request)
+    }
 }
 
 /// The state behind [`Cem`].
@@ -199,11 +221,11 @@ impl Cem {
     ) -> BTreeMap<AssetId, (s2_kit::types::Id, CemRequest)> {
         let mut held = self.held.write().await;
         held.outstanding
-            .retain(|_, entry| entry.request.is_live(now));
+            .retain(|_, entry| entry.current(now).is_some());
         held.outstanding
             .iter()
             .filter(|(_, entry)| entry.aborted_by.is_none())
-            .map(|(asset, entry)| (asset.clone(), (entry.id, entry.request)))
+            .filter_map(|(asset, entry)| Some((asset.clone(), (entry.id, entry.current(now)?))))
             .collect()
     }
 
@@ -211,7 +233,7 @@ impl Cem {
     pub async fn status(&self, now: OffsetDateTime) -> CemStatus {
         let mut held = self.held.write().await;
         held.outstanding
-            .retain(|_, entry| entry.request.is_live(now));
+            .retain(|_, entry| entry.current(now).is_some());
         CemStatus {
             connected: held.active.iter().map(ToString::to_string).collect(),
             instructing: held
@@ -230,13 +252,20 @@ impl Cem {
         }
     }
 
-    async fn instruct(&self, asset: AssetId, request: CemRequest, id: s2_kit::types::Id) {
+    async fn instruct(
+        &self,
+        asset: AssetId,
+        request: CemRequest,
+        steps: Vec<ems_flex::EnvelopeStep>,
+        id: s2_kit::types::Id,
+    ) {
         let mut held = self.held.write().await;
         held.outstanding.insert(
             asset,
             Outstanding {
                 id,
                 request,
+                steps,
                 aborted_by: None,
                 told: false,
             },
@@ -394,7 +423,7 @@ async fn serve(surface: Surface, asset: AssetId, mut socket: WebSocket) {
         return;
     };
     tracing::info!(%asset, control_type = ?session.control_type(), "a Customer Energy Manager connected");
-    session.open();
+    session.open(now);
 
     let mut reports = tokio::time::interval(std::time::Duration::from_secs(
         surface.settings.report_every_secs.max(1),
@@ -405,13 +434,11 @@ async fn serve(surface: Surface, asset: AssetId, mut socket: WebSocket) {
         // Everything queued, before anything is awaited: a handshake that sat in
         // an outbox until the peer happened to say something would be a session
         // neither side opens.
-        while let Some(message) = session.poll_transmit() {
-            let Ok(text) = serde_json::to_string(&message) else {
-                tracing::error!(%asset, "an S2 message this box built could not be encoded");
-                continue;
-            };
+        while let Some(out) = session.poll_transmit() {
             if socket
-                .send(WsMessage::Text(axum::extract::ws::Utf8Bytes::from(text)))
+                .send(WsMessage::Text(axum::extract::ws::Utf8Bytes::from(
+                    out.text,
+                )))
                 .await
                 .is_err()
             {
@@ -419,30 +446,34 @@ async fn serve(surface: Surface, asset: AssetId, mut socket: WebSocket) {
             }
         }
 
+        // An acknowledgement that is overdue, or a scheduled instruction that is
+        // due. Wall-clock, so never more than a report interval: a clock stepped
+        // forward must not turn the next wake into a long sleep.
+        let wake = session.poll_timeout().map_or(MAX_WAKE, |at| {
+            std::time::Duration::try_from(at - OffsetDateTime::now_utc())
+                .unwrap_or(std::time::Duration::ZERO)
+                .min(MAX_WAKE)
+        });
+
         tokio::select! {
             incoming = socket.recv() => {
                 let now = OffsetDateTime::now_utc();
                 match incoming {
-                    Some(Ok(WsMessage::Text(text))) => match serde_json::from_str::<Message>(&text) {
-                        Ok(message) => session.on_message(&message, now),
-                        Err(error) => {
-                            // Not a session fault. A frame this box cannot parse
-                            // is a manager speaking a dialect of the schema, and
-                            // tearing the connection down would take a household
-                            // out of its manager's reach for one bad message.
-                            tracing::warn!(%asset, %error, "a frame from the manager was not an S2 message");
-                        }
-                    },
+                    // A frame that is not an S2 message is answered and reported
+                    // by the session, not dropped: a manager speaking a dialect of
+                    // the schema learns which property it got wrong.
+                    Some(Ok(WsMessage::Text(text))) => session.on_text(text.as_str(), now),
                     // A close frame, a ping/pong the library already answered, or
                     // a binary frame S2's JSON binding does not use.
-                    Some(Ok(WsMessage::Close(_))) | None => break,
+                    Some(Ok(WsMessage::Close(_))) | None => session.transport_closed(now),
                     Some(Ok(_)) => {}
                     Some(Err(error)) => {
                         tracing::info!(%asset, %error, "the manager's connection ended");
-                        break;
+                        session.transport_closed(now);
                     }
                 }
             }
+            () = tokio::time::sleep(wake) => session.on_timeout(OffsetDateTime::now_utc()),
             _ = reports.tick() => {
                 let now = OffsetDateTime::now_utc();
                 let report = report_of(&surface, &asset, now).await;
@@ -476,6 +507,9 @@ async fn serve(surface: Surface, asset: AssetId, mut socket: WebSocket) {
     surface.cem.closed(&asset).await;
     tracing::info!(%asset, "the Customer Energy Manager's session ended");
 }
+
+/// The longest the S2 loop sleeps without looking at its session's deadlines.
+const MAX_WAKE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The session this household would offer for one asset.
 ///
@@ -559,20 +593,25 @@ async fn apply(
                     tracing::info!(%asset, %power, "the manager asked for a power");
                     surface
                         .cem
-                        .instruct(asset.clone(), CemRequest::power(power, until), instruction)
+                        .instruct(
+                            asset.clone(),
+                            CemRequest::power(power, until),
+                            Vec::new(),
+                            instruction,
+                        )
                         .await;
                 }
                 Instructed::Envelope(envelope_instruction) => {
-                    let instruction_id = instruction;
-                    match envelope_of(&surface.site, asset, &envelope_instruction) {
-                        Some(envelope) => {
-                            tracing::info!(%asset, ?envelope, "the manager sent an envelope");
+                    match envelope_of(&surface.site, asset, &envelope_instruction, now) {
+                        Some((first, steps)) => {
+                            tracing::info!(%asset, envelope = ?first, steps = steps.len(), "the manager sent an envelope");
                             surface
                                 .cem
                                 .instruct(
                                     asset.clone(),
-                                    CemRequest::envelope(envelope, until),
-                                    instruction_id,
+                                    CemRequest::envelope(first, until),
+                                    steps,
+                                    instruction,
                                 )
                                 .await;
                         }
@@ -603,8 +642,13 @@ async fn apply(
                 tracing::info!(%asset, "the manager handed the resource back");
                 surface.cem.closed(asset).await;
             }
+            SessionEvent::Noted(note) => tracing::info!(%asset, %note, "S2"),
             SessionEvent::Closed(reason) => {
-                tracing::warn!(%asset, %reason, "the S2 session ended on a protocol fault");
+                if matches!(reason, s2_kit::session::CloseReason::TransportClosed) {
+                    tracing::info!(%asset, "the manager's connection closed");
+                } else {
+                    tracing::warn!(%asset, %reason, "the S2 session ended");
+                }
                 closed = true;
             }
         }
@@ -612,13 +656,77 @@ async fn apply(
     closed
 }
 
-/// The interval a `PEBC` instruction leaves this asset, in the load convention.
+/// The interval a `PEBC` instruction leaves this asset at `now`, in the load
+/// convention, and every step of it.
 fn envelope_of(
     site: &Site,
     asset: &AssetId,
     instruction: &s2_kit::types::pebc::Instruction,
-) -> Option<Envelope> {
+    now: OffsetDateTime,
+) -> Option<(Envelope, Vec<ems_flex::EnvelopeStep>)> {
     let asset = site.asset(asset)?;
     let mode = asset.meta().phases.default_mode();
-    ems_flex::envelope_interval(instruction, asset, mode).ok()
+    let steps = ems_flex::envelope_steps(instruction, asset, mode).ok()?;
+    let first = steps
+        .iter()
+        .find(|step| step.from <= now && now < step.until)?
+        .envelope;
+    Some((first, steps))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ems_core::prelude::{Envelope, Power};
+    use time::macros::datetime;
+
+    const T0: OffsetDateTime = datetime!(2026-06-01 12:00 UTC);
+
+    fn ceiling(kw: f64) -> Envelope {
+        Envelope::new(Power::ZERO, Power::from_kw(kw))
+    }
+
+    /// Two quarter hours of envelope, held under a lease of `lease` minutes.
+    fn held(lease: i64) -> Outstanding {
+        let step = |from: i64, kw| ems_flex::EnvelopeStep {
+            from: T0 + time::Duration::minutes(from),
+            until: T0 + time::Duration::minutes(from + 15),
+            envelope: ceiling(kw),
+        };
+        Outstanding {
+            id: s2_kit::types::Id::generate(),
+            request: CemRequest::envelope(ceiling(4.2), T0 + time::Duration::minutes(lease)),
+            steps: vec![step(0, 4.2), step(15, 1.4)],
+            aborted_by: None,
+            told: false,
+        }
+    }
+
+    #[test]
+    fn an_envelope_is_followed_step_by_step_and_never_past_its_lease() {
+        let entry = held(60);
+        let at = |m| {
+            entry
+                .current(T0 + time::Duration::minutes(m))
+                .map(|r| r.envelope)
+        };
+        assert_eq!(at(5), Some(Some(ceiling(4.2))));
+        assert_eq!(
+            at(20),
+            Some(Some(ceiling(1.4))),
+            "the second step, not the first held on"
+        );
+        assert_eq!(
+            at(31),
+            None,
+            "after its last step an envelope bounds nothing"
+        );
+
+        let short = held(20);
+        assert_eq!(
+            short.current(T0 + time::Duration::minutes(25)),
+            None,
+            "a manager that stops talking stops deciding, whatever its envelope said"
+        );
+    }
 }

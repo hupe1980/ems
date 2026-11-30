@@ -14,7 +14,7 @@ rust-version = "1.99"
 [workspace.dependencies]
 opcua-kit = { version = "0.2", default-features = false }
 openadr = { version = "0.11", default-features = false }
-mbus-kit = { version = "0.2.0", default-features = false }
+mbus-kit = { version = "0.4.0", default-features = false }
 matter-kit = { version = "0.4", default-features = false }
 ocpp-kit = { version = "0.9", default-features = false, features = ["v1_6"] }
 # ── External ────────────────────────────────────────────────────────────────
@@ -42,13 +42,13 @@ metering     = { version = "0.29", features = ["serde"] }
 eebus        = { version = "0.16", default-features = false, features = ["std"] }
 
 # Use the sans-I/O session engines and the workspace time types. Default TLS features pull in ring.
-s2-kit       = { version = "0.7", default-features = false, features = ["std", "time", "uuid"] }
+s2-kit       = { version = "0.8", default-features = false, features = ["std", "time", "uuid"] }
 # Select local interfaces for mDNS announcements.
 if-addrs     = { version = "0.15" }
 
 # Decode the supported SunSpec register models without a networking client.
 sunspec      = { version = "0.9", default-features = false, features = [
-    "model1", "model101", "model102", "model103", "model123",
+    "model1", "model101", "model102", "model103", "model123", "model124",
     "model201", "model202", "model203", "model204",
     "model701", "model702", "model704", "model802",
 ] }

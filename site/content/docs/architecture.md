@@ -31,7 +31,9 @@ The guard uses fresh measurements to establish headroom. It excludes assumed loa
 
 Within the guard’s bounds, household overrides have priority over an external manager’s instruction, followed by the current plan and the local fallback. A device must also be able to realise the request. For example, cutting a three-phase EV charger below its minimum charging current can require a pause.
 
-The arbiter tracks energy delivered over the slot. If an appliance briefly draws less than requested, the remaining target reflects the actual delivery. A stale plan expires. During fallback the gateway can continue local self-consumption control and enforce grid limits. [Device commands](@/docs/devices.md).
+The arbiter tracks energy delivered over the slot. If an appliance briefly draws less than requested, the remaining target reflects the actual delivery.
+
+The plan also states the grid exchange it expects in each slot, and a battery is held to it. Suppose a cloud removes the surplus a charge was planned into. The battery then charges only as far as keeps the import at the plan's figure, instead of buying the rest at that slot's price. In the same way, a discharge planned to cover the house does not export to the grid when the house draws less. A charge the plan intended to take from the grid, on a cheap night, still takes it. This rule only reduces what plan tracking asks for. The guard bounds the result, and the next plan decides what the missing energy is worth. A stale plan expires. During fallback the gateway can continue local self-consumption control and enforce grid limits. [Device commands](@/docs/devices.md).
 
 ### The planner
 
@@ -41,6 +43,6 @@ The default horizon is 192 quarter-hours, or 48 hours. The gateway acts on the c
 
 Power follows the load convention throughout the control loop. Positive grid power means import. An inverter producing 3 kW reports −3 kW, so a 4 kW load served by that roof gives +1 kW at the connection. [Domain model](@/docs/domain-model.md#one-sign-convention).
 
-The gateway owns sockets, time and persistence. Domain crates take measurements, events and time as inputs. A simulation can therefore run the same guard and arbiter against a recorded sequence. Protocol drivers consume bytes and produce typed measurements or outbound frames. The gateway handles reconnects and schedules polling.
+The gateway owns sockets, time and persistence. Domain crates take measurements, events and time as inputs. A simulation can therefore run the same guard and arbiter against a recorded sequence. Protocol drivers consume bytes and produce typed measurements or outbound frames. The gateway handles reconnects and schedules polling. A lost device is retried after 1 s, then after twice as long each time, up to a minute. The wait goes back to 1 s only once the device has answered, so a gateway that accepts a connection and closes it at once is not retried every second.
 
 For network-assisted planning, the box requests prices from `tariffd` and weather from `forecastd`. It models its own roof and retains learned corrections locally. Loss of the network can reduce the quality of a plan while the local control loop continues to enforce its limits. External managers connect through a separately authorized S2 session. [Forecasting](@/docs/forecasting.md) · [Fleet services](@/docs/services.md) · [S2 flexibility](@/docs/flexibility.md).

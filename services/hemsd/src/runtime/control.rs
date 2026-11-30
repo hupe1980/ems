@@ -1867,6 +1867,7 @@ mod goal_priority_tests {
         let until = now + time::Duration::hours(1);
         let planned = Power::from_kw(6.0);
         let slot = SlotPlan {
+            grid: None,
             slot: Slot::containing(now),
             targets: vec![AssetTarget::fixed(id.clone(), planned)],
             marginal_eur_per_kwh: None,

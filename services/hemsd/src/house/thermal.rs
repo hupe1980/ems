@@ -146,16 +146,14 @@ pub async fn peer(missing_close: bool) -> Result<()> {
         Offer::Dhw(Box::new(describe_dhw(tank, START))),
         Ratings::draws(tank.heater),
     );
-    rm.open();
+    rm.open(START);
     let mut minute = 0;
     let mut deficit = 0.0;
 
     let mut last_instruction = None;
     loop {
         while let Some(m) = rm.poll_transmit() {
-            socket
-                .send(Message::text(serde_json::to_string(&m)?))
-                .await?;
+            socket.send(Message::text(m.text)).await?;
         }
         if minute == MINUTES {
             break;
@@ -172,8 +170,7 @@ pub async fn peer(missing_close: bool) -> Result<()> {
                 MINUTES,
             )
         } else {
-            let m = serde_json::from_str(frame.to_text()?)?;
-            rm.on_message(&m, at);
+            rm.on_text(frame.to_text()?, at);
             let Some((instruction, watts)) = rm.drain().into_iter().find_map(|event| match event {
                 SessionEvent::Instructed {
                     wanted: Instructed::Power(watts),

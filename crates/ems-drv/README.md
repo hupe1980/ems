@@ -2,13 +2,16 @@
 
 Protocol adapters for the EMS edge systems. The caller supplies bytes and timestamps, handles socket I/O and sends outgoing frames. Device drivers report measurements and capabilities. Grid drivers report limits to the guard.
 
+The `ems-core` types the API takes and returns, such as `AssetId`, `Power`, `Measurement`, `Soc` and `Command`, are re-exported at the crate root together with `time`'s `OffsetDateTime` and `Duration`, so a driver needs this crate alone. MSRV 1.89.
+
 | Feature | Purpose |
 |---|---|
-| `mbus` | Read one complete reply from the commissioned wired heat meter and decode exact cumulative thermal Wh with mbus-kit 0.2 |
+| `mbus` | A configured mbus-kit `Readout` for the commissioned wired heat meter, and the exact cumulative thermal Wh across its telegrams. `frame_of` cuts one frame out of a reply and refuses two meters answering at once; `explain` maps what mbus-kit heard on the line to a silent, garbled or foreign meter |
 | `modbus` | SunSpec and vendor register drivers, with read-only RTU framing for serial meters |
 | `eebus` | SHIP/SPINE household and grid-control drivers |
 | `ocpp` | Read OCPP 1.6J station inlet power and transaction-scoped outlet energy |
 | `matter` | Map signed appliance power for the household gateway |
+| `testing` | `testing::FakeSunSpec`: a SunSpec device behind Modbus TCP framing that records every function code. This crate's own tests run on it. |
 
 ```mermaid
 sequenceDiagram
@@ -21,6 +24,25 @@ sequenceDiagram
   D-->>S: poll_transmit() → bytes to send
   R->>D: command(&Command, now)
 ```
+
+A battery's state of charge comes from model 802, or from model 124's `ChaState` where 802 is absent. A device with 124 and no inverter model is discovered as a battery. A hybrid inverter that publishes 103 and 124 stays an inverter and still reports the state of charge.
+
+To prove that an adapter only reads, run it against the fake:
+
+```rust
+use ems_drv::modbus::{Cadence, SunSpec};
+use ems_drv::testing::FakeSunSpec;
+use ems_drv::{AssetId, Driver, LinkState, OffsetDateTime};
+
+let mut device = FakeSunSpec::new().model(1, vec![0; 66]).model(124, vec![0; 24]);
+let mut driver = SunSpec::new(AssetId::new("battery")?, 1, Cadence::default()).listening_only();
+driver.on_link(LinkState::Up, OffsetDateTime::UNIX_EPOCH);
+device.serve(&mut driver, OffsetDateTime::UNIX_EPOCH, 20);
+assert!(device.function_codes().iter().all(|f| *f == 0x03));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A wall clock that steps back (NTP correcting a gateway that booted offline) does not stall a woken Modbus driver: a request in flight counts as unanswered and the next poll is due at once. `poll_deadline` is wall-clock time, so a host must also wake the driver at least once a cadence interval.
 
 Read-only SunSpec units reject commands. Writable units rediscover their register map after reconnect and verify each inverter ceiling by readback. An explicitly managed virtual battery accepts bounded model 704 watt targets. Its register confirmation and measured AC power are separate observations.
 

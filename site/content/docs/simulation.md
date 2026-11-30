@@ -184,28 +184,86 @@ Add `--cold-start` to rehearse the first day after installation. The report show
   produced                                  7.4 kWh
   household consumption                    11.0 kWh
   charged into the car                     21.7 kWh
-  heat pump                                22.1 kWh
-  battery throughput                       14.6 kWh
-  imported                                 52.2 kWh
+  heat pump                                21.7 kWh
+  battery throughput                       15.0 kWh
+  imported                                 51.5 kWh
   self-sufficiency                             12 %
 
-  electricity bill                          20.50 €
-  battery life spent                         0.58 €
-  comfort given up                           0.13 €
-  cost of the day                           21.61 €
+  electricity bill                          20.12 €
+  battery life spent                         0.60 €
+  comfort given up                           0.26 €
+  cost of the day                           21.56 €
   without optimisation                      22.68 €
-  saved                                      1.07 €
-  …of it on the bill                         0.80 €
+  saved                                      1.12 €
+  …of it on the bill                         1.19 €
 
   § 14a limit in force                       90 min
   …against a minimum of                     10.5 kW
-  …covered by the store                     1.4 kWh
+  …covered by the store                     1.5 kWh
   § 14a limit respected                         yes
   § 9 EEG ceiling respected                     yes
 
   production forecast, CRPS  173 W (83 % of 30 lit)
   load forecast, CRPS           18 W (84 % covered)
 ```
+
+## Replay a benchmark scenario
+
+[SMART-HEMS-Benchmark](https://github.com/SMART-HEMS-Benchmark/smart-hems-benchmark) publishes houses as a scenario JSON plus 15-minute load, PV and price CSVs. Point `hemsd benchmark` at them to run the gateway's planner over someone else's year:
+
+```sh
+hemsd benchmark --scenario dataset/california-standard-residential.json \
+  --load …/load/california/csv/10kwh_2024.csv \
+  --pv …/pv/california/csv/10kw_2024.csv \
+  --prices …/price/california/uk_format/california_hems_uk_format_2024.csv \
+  --perfect-foresight
+```
+
+Every row uses the same house, the same battery and the same quarter hours:
+
+| Row | What decides the battery |
+|---|---|
+| Grid only | Nothing: no PV, no battery. The benchmark's E1 baseline. |
+| PV, no battery | Nothing: the roof only. |
+| Self-consumption | It charges from surplus and covers the house, as every home battery does out of the box. |
+| ems | The gateway's planner, re-planning every hour from what a box would know: the published tariff, and the quarter hours already metered. |
+| ems, perfect foresight (bound) | The same planner shown the realised load and PV, which is what the benchmark's AI-TOU strategy sees. No box can reach it. |
+
+The benchmark's 2024 California house, 10 kWp with 20 kWh of storage:
+
+| Row | Cost | Import | Export | SSR | Saving |
+|---|---:|---:|---:|---:|---:|
+| Grid only | 1,455.97 | 3,654 kWh | 0 kWh | 0 % | −2,044.92 |
+| PV, no battery | 22.11 | 1,910 kWh | 15,012 kWh | 48 % | −611.06 |
+| Self-consumption | −588.95 | 0 kWh | 12,884 kWh | 100 % | 0.00 |
+| ems | −1,497.96 | 1,258 kWh | 13,722 kWh | 66 % | 909.01 |
+| ems, bound | −1,558.44 | 1,129 kWh | 13,562 kWh | 69 % | 969.49 |
+
+The causal planner earns 94 % of what perfect foresight earns. Part of that is trading autarky for money: the tariff pays 26 for an evening export and charges 12 for a night import, so ems buys at night and sells at the peak.
+
+Two mechanisms keep ems close to the bound. Each re-plan corrects the PV forecast with the [clear-sky index of the last hour](@/docs/forecasting.md#solar-production-and-roof-performance), and the arbiter [holds a battery to the plan's grid figure](@/docs/architecture.md#the-arbiter), so a forecast that was wrong is not paid for at the peak. Costs are signed and in the price file's own unit, so a negative cost is a year that earned money.
+
+- **Saving** is measured against self-consumption, the row with the same battery.
+- **SSR** is 1 − import/load and **SCR** is 1 − export/PV. Energy the battery moves through the grid therefore counts against both.
+
+A year takes about six minutes per ems row. `--replan 15m` follows the plan more closely and takes four times as long, while `--days` and `--from` cut the span.
+
+### What the replay works out, and what it refuses
+
+The benchmark's files hold kW in columns named `…_watth_value`, and their timestamps have no zone. The report's second line says how each was read:
+
+- **Unit:** the PV peak against the inverter's AC limit (the DC capacity over `dc_ac_size_ratio`). A peak at most 1.1 × the limit is kW. A peak between a fifth of and 1.1 × 250 times the limit is Wh per quarter hour. Anything else is refused with both readings named. `--series-unit kw|wh` states it instead.
+- **UTC offset:** the mean PV day against the clear-sky day at the file's coordinates, rounded to the nearest half hour. The California files fit at −08:14 and read as −08:00, Pacific standard time. A `--utc-offset` more than 90 minutes from the fit is refused unless `--trust-offset` is also given.
+
+A gap, a duplicate, a negative or non-finite value, a quoted field, a file above 64 MiB or a span above 400 days is refused with its row. The replay never fills one in.
+
+`--dispatch ems.csv` writes the ems row's battery, PV, import, export and SoC for every quarter hour, in the input's own timestamps, so any evaluator can recompute the figures.
+
+### What it does not cover
+
+- The guard. A benchmark house has no § 14a limit, fuse or device envelope. Its topology flags (`grid2ess`, `pv2grid`, `ess2grid`) bound the plan and the executed quarter hour, and the report counts each quarter hour where execution cut the plan.
+- `final_soc`. ems values the energy left at the end of its horizon instead, and the report gives the closing SoC.
+- The battery's two efficiencies. The simulator applies their geometric mean in both directions, so the round trip is exact.
 
 ## The reference household
 

@@ -7,6 +7,7 @@
 //! |---|---|---|
 //! | [`solar`] | what the roof would produce under a clear sky | geometry, tilt, azimuth, the inverter's limit |
 //! | [`residual`] | what it *will* produce | the same roof's own history against that model |
+//! | [`nowcast`] | the next few hours of it | what the roof made in the last hour |
 //! | [`load`] | the household's uncontrolled draw | its own quarter hours, by day type |
 //! | [`session`] | when the car comes home and how empty | its own charging sessions, by weekday |
 //! | [`building`] | which house this is | indoor and outdoor temperature against the heat put in |
@@ -48,6 +49,7 @@ pub mod hotwater;
 pub mod load;
 pub mod metrics;
 pub mod naive;
+pub mod nowcast;
 pub mod prior;
 pub mod quantile;
 pub mod residual;
@@ -60,6 +62,7 @@ pub use health::{Health, PlantHealth};
 pub use load::LoadProfile;
 pub use metrics::{CALIBRATION_DAYS, Calibration, is_informative};
 pub use naive::{persistence, seasonal_naive};
+pub use nowcast::Nowcast;
 pub use prior::{HouseholdProfile, Prior, PriorBasis};
 pub use quantile::{Band, Forecast, PowerBand};
 pub use residual::{ResidualModel, SETTLED_SAMPLES};

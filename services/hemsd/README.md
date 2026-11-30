@@ -53,6 +53,10 @@ Run `hemsd price-sheet FILE --at 2027-01-05T17:00:00+01:00` for the gross import
 
 Build with `cargo build -p hemsd --features matter`. Select a commissioned appliance in the local Matter Server and run `hemsd matter-read --config house.toml` for a single JSON observation. Setup displays signed watts and the last successful read. Run `just matter-recovery` to exercise peer loss and gateway restart against a simulated Matter Server over its WebSocket API. [Configuration and reading states](https://hupe1980.github.io/ems/docs/household/#matter-appliance-power)
 
+## Replay a benchmark
+
+Run `hemsd benchmark --scenario S.json --load L.csv --pv P.csv --prices R.csv` on a [SMART-HEMS-Benchmark](https://github.com/SMART-HEMS-Benchmark/smart-hems-benchmark) house. It compares ems with grid only, PV without a battery and self-consumption on the same battery. Add `--perfect-foresight` for the like-for-like bound. [Benchmark replay](https://hupe1980.github.io/ems/docs/simulation/#replay-a-benchmark-scenario)
+
 ## Exercise a controller
 
 Build the simulation commands with `cargo build -p hemsd --features house`, then run them from `target/debug/`.

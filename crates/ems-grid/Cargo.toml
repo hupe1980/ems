@@ -10,7 +10,8 @@ edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
 homepage.workspace     = true
-rust-version.workspace = true
+# Measured, not inherited: used outside this workspace. CI job `drivers` checks it.
+rust-version = "1.89"
 
 [dependencies]
 ems-core    = { workspace = true }

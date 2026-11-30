@@ -157,6 +157,17 @@ pub struct SlotPlan {
     /// Aggregatorvertrag offer or an OpenADR bid should be priced from.
     #[cfg_attr(feature = "serde", serde(default))]
     pub flexibility_eur_per_kwh: Option<f64>,
+    /// The net exchange at the connection point the plan expects in this slot,
+    /// load convention: positive imports.
+    ///
+    /// What the arbiter holds a store to while it tracks the store's energy. A
+    /// charge the plan made from a forecast surplus is not to be finished from
+    /// the grid at the evening price when a cloud takes the surplus away, and a
+    /// discharge planned to cover the house is not to be sold at the feed-in
+    /// tariff when the house turns out to need less. `None` where the plan does
+    /// not say, and then the arbiter tracks the energy alone.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub grid: Option<Power>,
 }
 
 impl SlotPlan {
@@ -411,6 +422,7 @@ mod tests {
             slots: horizon
                 .slots()
                 .map(|slot| SlotPlan {
+                    grid: None,
                     flexibility_eur_per_kwh: None,
                     slot,
                     targets: vec![AssetTarget::fixed(asset.clone(), Power::from_kw(4.0))],

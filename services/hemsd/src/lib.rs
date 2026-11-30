@@ -18,6 +18,7 @@
 )]
 
 pub mod backtest;
+pub mod benchmark;
 pub mod config;
 pub mod demo;
 pub mod doctor;

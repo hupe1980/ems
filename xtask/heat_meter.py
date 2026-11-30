@@ -28,6 +28,8 @@ CAPTURE = bytes.fromhex((ROOT / "crates/ems-drv/tests/fixtures/mbus/kamstrup-601
 def peer(master, stopped, mode, errors):
     reset = bytes.fromhex("10 40 11 51 16")
     read = bytes.fromhex("10 7b 11 8c 16")
+    # The next telegram is asked for with the frame count bit toggled.
+    read_next = bytes.fromhex("10 5b 11 6c 16")
     pending = bytearray()
     try:
         while not stopped.is_set():
@@ -47,7 +49,7 @@ def peer(master, stopped, mode, errors):
             while len(pending) >= 5:
                 request = bytes(pending[:5])
                 del pending[:5]
-                assert request in (reset, read), request.hex()
+                assert request in (reset, read, read_next), request.hex()
                 status = mode[0]
                 if status == "silent":
                     continue
@@ -57,7 +59,7 @@ def peer(master, stopped, mode, errors):
                 if status == "wrong_address":
                     frame[5] = 18
                 if status == "continued":
-                    # A valid current Wh register followed by the next-telegram marker.
+                    # A meter that pages for ever: a register, then "more follows".
                     frame[19:-2] = bytes([1, 3, 42, 0x1f])
                     frame[1] = frame[2] = len(frame) - 6
                 if status == "large":

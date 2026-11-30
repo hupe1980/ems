@@ -211,6 +211,56 @@ enum Command {
         #[arg(long)]
         markdown: bool,
     },
+    /// Replay a SMART-HEMS-Benchmark scenario through the planner.
+    ///
+    /// Reads the scenario JSON and its load, PV and price CSVs as the benchmark
+    /// ships them, works out their unit and time zone from the PV series, and
+    /// compares grid only, PV without a battery, self-consumption and ems on the
+    /// same house. The ems row plans only from what a box would know.
+    Benchmark {
+        /// The scenario JSON (`dataset/*.json`).
+        #[arg(long, value_name = "SCENARIO.json")]
+        scenario: PathBuf,
+        /// The load CSV (`report_time`, `load_watth_value`).
+        #[arg(long, value_name = "LOAD.csv")]
+        load: PathBuf,
+        /// The PV CSV (`report_time`, `pv_watth_value`, `latitude`, `longitude`).
+        #[arg(long, value_name = "PV.csv")]
+        pv: PathBuf,
+        /// The price CSV (`report_time` and an import and an export price column).
+        #[arg(long, value_name = "PRICES.csv")]
+        prices: PathBuf,
+        /// Add ems planning on the realised load and PV: the like-for-like
+        /// counterpart of the benchmark's AI-TOU, and an upper bound.
+        #[arg(long)]
+        perfect_foresight: bool,
+        /// How often ems re-plans.
+        #[arg(long, value_enum, default_value_t = Replan::OneHour)]
+        replan: Replan,
+        /// The unit of the PV and load columns. `auto` infers it from the PV
+        /// peak against the inverter's AC limit.
+        #[arg(long, value_enum, default_value_t = SeriesUnit::Auto)]
+        series_unit: SeriesUnit,
+        /// The UTC offset of the timestamps, `±HH:MM`. Inferred from the sun
+        /// when omitted.
+        #[arg(long, value_name = "±HH:MM", allow_hyphen_values = true)]
+        utc_offset: Option<String>,
+        /// Replay with `--utc-offset` even where the sun disagrees with it.
+        #[arg(long, requires = "utc_offset")]
+        trust_offset: bool,
+        /// Replay from this date (`YYYY-MM-DD`).
+        #[arg(long)]
+        from: Option<String>,
+        /// Replay this many days.
+        #[arg(long)]
+        days: Option<usize>,
+        /// Report as JSON rather than a table.
+        #[arg(long)]
+        json: bool,
+        /// Write ems's quarter-hour dispatch here, in the input's own timestamps.
+        #[arg(long, value_name = "DISPATCH.csv")]
+        dispatch: Option<PathBuf>,
+    },
     /// Run one simulated day through the whole control stack and report on it.
     Simulate {
         /// Which day to run.
@@ -325,6 +375,49 @@ enum Command {
         #[arg(long)]
         sharing: bool,
     },
+}
+
+/// How often the benchmark replay re-plans.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Replan {
+    /// Every quarter hour.
+    #[value(name = "15m")]
+    QuarterHour,
+    /// Every half hour.
+    #[value(name = "30m")]
+    HalfHour,
+    /// Every hour.
+    #[value(name = "1h")]
+    OneHour,
+    /// Every three hours.
+    #[value(name = "3h")]
+    ThreeHours,
+    /// Every six hours.
+    #[value(name = "6h")]
+    SixHours,
+}
+
+impl Replan {
+    const fn slots(self) -> usize {
+        match self {
+            Self::QuarterHour => 1,
+            Self::HalfHour => 2,
+            Self::OneHour => 4,
+            Self::ThreeHours => 12,
+            Self::SixHours => 24,
+        }
+    }
+}
+
+/// The unit of a benchmark's PV and load columns.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SeriesUnit {
+    /// Inferred from the PV peak.
+    Auto,
+    /// Average power over the quarter hour.
+    Kw,
+    /// Energy over the quarter hour.
+    Wh,
 }
 
 /// How the planner treats forecast error.
@@ -856,6 +949,51 @@ async fn execute(command: Command) -> anyhow::Result<()> {
             meter.refresh().await?;
             println!("{}", serde_json::to_string(&meter.view())?);
         }
+        Command::Benchmark {
+            scenario,
+            load,
+            pv,
+            prices,
+            perfect_foresight,
+            replan,
+            series_unit,
+            utc_offset,
+            trust_offset,
+            from,
+            days,
+            json,
+            dispatch,
+        } => {
+            benchmark(
+                &[scenario, load, pv, prices],
+                hemsd::benchmark::ReadOptions {
+                    unit: match series_unit {
+                        SeriesUnit::Auto => None,
+                        SeriesUnit::Kw => Some(hemsd::benchmark::Unit::Kw),
+                        SeriesUnit::Wh => Some(hemsd::benchmark::Unit::WhPerQuarterHour),
+                    },
+                    utc_offset: utc_offset.as_deref().map(parse_utc_offset).transpose()?,
+                    trust_offset,
+                    from: from
+                        .as_deref()
+                        .map(|d| {
+                            time::Date::parse(
+                                d,
+                                time::macros::format_description!("[year]-[month]-[day]"),
+                            )
+                            .with_context(|| format!("--from {d:?} is not a YYYY-MM-DD date"))
+                        })
+                        .transpose()?,
+                    days,
+                },
+                hemsd::benchmark::ReplayOptions {
+                    replan_slots: replan.slots(),
+                    perfect_foresight,
+                },
+                json,
+                dispatch.as_deref(),
+            )?;
+        }
         Command::Openapi { markdown } => {
             print!(
                 "{}",
@@ -1157,7 +1295,16 @@ async fn execute(command: Command) -> anyhow::Result<()> {
                 // a second solve of the same model; the sweep is about the
                 // *plan*, so it runs without them and takes a third of the time.
                 scenario.per_asset_weights = false;
+                // Each simulated day is solved without a wall-clock budget, so
+                // a summer day planned against three futures takes minutes. Say
+                // so, or a twelve-day sweep looks like a hang for hours.
+                let started = std::time::Instant::now();
+                eprintln!("  {label}: {days} days…");
                 rows.push((label, hemsd::spread_over_days(&scenario, days)?));
+                eprintln!(
+                    "  {label}: done in {:.0} s",
+                    started.elapsed().as_secs_f64()
+                );
             }
             if json {
                 let as_json: Vec<_> = rows
@@ -1603,4 +1750,54 @@ fn print_risk(scenario: &Scenario, rows: &[(&str, hemsd::Spread)]) {
          higher worst — and if it has a lower mean and nothing else, it is not\n  \
          worth having, which is a result rather than a failure.\n"
     );
+}
+
+/// `hemsd benchmark`: read, replay, report.
+fn benchmark(
+    files: &[PathBuf; 4],
+    read: hemsd::benchmark::ReadOptions,
+    replay: hemsd::benchmark::ReplayOptions,
+    json: bool,
+    dispatch: Option<&std::path::Path>,
+) -> anyhow::Result<()> {
+    use hemsd::benchmark::{Controller, House, read_bounded, read_series, run};
+    let [scenario, load, pv, prices] = files;
+    let house = House::from_json(&read_bounded(scenario)?)?;
+    let series = read_series(
+        &house,
+        &read_bounded(load)?,
+        &read_bounded(pv)?,
+        &read_bounded(prices)?,
+        read,
+    )?;
+    let long = series.len() > 7 * 96;
+    let (report, runs) = run(&house, &series, replay, &mut |controller, done| {
+        if long {
+            eprintln!("  {}: {:.0} %", controller.label(), done * 100.0);
+        }
+    })?;
+    if let Some(path) = dispatch {
+        let steps = runs
+            .iter()
+            .find(|(c, _)| *c == Controller::Ems)
+            .map(|(_, s)| s.as_slice())
+            .unwrap_or_default();
+        std::fs::write(path, hemsd::benchmark::dispatch_csv(&series, steps))
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", report.table());
+    }
+    Ok(())
+}
+
+/// `±HH:MM`, as a UTC offset.
+fn parse_utc_offset(raw: &str) -> anyhow::Result<time::UtcOffset> {
+    time::UtcOffset::parse(
+        raw,
+        time::macros::format_description!("[offset_hour sign:mandatory]:[offset_minute]"),
+    )
+    .with_context(|| format!("--utc-offset {raw:?} is not ±HH:MM"))
 }

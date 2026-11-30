@@ -1749,6 +1749,10 @@ fn run_with(
     let full = Horizon::new(start, 96 * 2);
     let pv_forecast =
         crate::forecasting::pv_forecast(&learned, &weather, &array, site.location, full);
+    // Today's sky, as the gateway learns it: each closed quarter hour of the
+    // roof against the same model, moving the next hours of every re-plan. The
+    // midnight forecast above stays what the day is scored against.
+    let mut nowcast = ems_forecast::Nowcast::new();
     // A cold box plans from its own meter, exactly as `runtime::planner` does —
     // one function, so the simulated first evening is the one a household
     // actually gets (D187). The reading is the household's own underlying load
@@ -1926,7 +1930,28 @@ fn run_with(
                 .slots()
                 .map(|s| weather.forecast_window_at(site.location, s, FACADE_AZIMUTH_DEG))
                 .collect();
-            let mut problem = Problem::new(horizon, &horizon_prices, &pv_forecast, &load_forecast)
+            let pv_now = ems_forecast::Forecast {
+                slots: pv_forecast
+                    .slots
+                    .iter()
+                    .map(|(s, band)| {
+                        let modelled = weather.modelled_production(&array, site.location, *s).get();
+                        let moved =
+                            nowcast.correct(&learned.roof, Slot::containing(now), *s, modelled);
+                        // The corrector's band where the nowcast has nothing to say,
+                        // so a day without an index plans on the learned band alone.
+                        (
+                            *s,
+                            if nowcast.index(Slot::containing(now)).is_some() {
+                                moved
+                            } else {
+                                *band
+                            },
+                        )
+                    })
+                    .collect(),
+            };
+            let mut problem = Problem::new(horizon, &horizon_prices, &pv_now, &load_forecast)
                 .with_battery(BatteryModel {
                     capacity: battery.capacity,
                     soc_now: battery.soc(),
@@ -2319,6 +2344,13 @@ fn run_with(
         state.grid = Some(Measurement::power(now, grid_now));
 
         if slot != delivered_slot {
+            let hours = slot_covered.as_seconds_f64() / 3600.0;
+            if hours > 0.0 {
+                let modelled = weather
+                    .modelled_production(&array, site.location, delivered_slot)
+                    .get();
+                nowcast.observe(delivered_slot, modelled, pv_slot_wh / hours);
+            }
             // Score the quarter hour that just ended: what the forecasts said
             // against what the house did. This is the number that says whether
             // the saving below means anything.

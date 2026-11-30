@@ -3092,6 +3092,7 @@ fn read_back(
             targets: slot_targets(problem, names, &f, k, shadow.as_ref(), &appliances),
             marginal_eur_per_kwh: Some(site_marginal),
             flexibility_eur_per_kwh: shadow.and_then(|s| s.flexibility),
+            grid: Some(f.grid_import - f.grid_export),
         });
         flows.push(f);
     }

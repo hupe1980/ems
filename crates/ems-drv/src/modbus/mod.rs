@@ -26,6 +26,18 @@ use time::{Duration, OffsetDateTime};
 
 use frame::{Request, RequestBody, Response, ResponseBody};
 
+/// Whether a deadline lies further ahead of `now` than any the driver sets.
+///
+/// The drivers read the wall clock their host hands them, and a gateway that
+/// booted without network time has it corrected by a step. A step back leaves
+/// every instant a driver stored in the future, so `now >= due` would stay
+/// false until the clock caught up again. A deadline more than `interval` ahead
+/// cannot have been set by the driver, which only ever sets one interval ahead,
+/// so it is the mark of a step.
+pub(crate) fn stepped_back(at: OffsetDateTime, now: OffsetDateTime, interval: Duration) -> bool {
+    at > now + interval
+}
+
 /// What kind of thing is on the other end.
 ///
 /// Decided by which models the device publishes rather than by configuration: a
@@ -391,8 +403,20 @@ impl Driver for SunSpec {
         // An unanswered request is the only thing a timeout means here. The
         // guard is told the link is stale rather than being left with a
         // measurement that looks fresh because nothing contradicted it.
+        // A wall clock that stepped back leaves the poll due an hour from now
+        // and the request in flight sent in the future. Neither would ever
+        // expire, and a request with no expiry keeps the link looking Up while
+        // the device is silent. Both are rebased to `now` instead: the request
+        // counts as unanswered, since how long it has really been out is
+        // unknowable, and the next poll is due at once.
+        if self
+            .due
+            .is_some_and(|due| stepped_back(due, now, self.cadence.poll))
+        {
+            self.due = Some(now);
+        }
         if let Some(p) = self.pending.clone()
-            && now - p.at >= self.cadence.timeout
+            && (now - p.at >= self.cadence.timeout || p.at > now)
         {
             self.abandon_command(p.purpose, "the device did not answer", now);
             self.pending = None;

@@ -13,6 +13,7 @@ use ems_core::prelude::{AssetId, Current, Power};
 use ems_core::setpoint::Command;
 use ems_drv::modbus::frame::{self, RequestBody, ResponseBody};
 use ems_drv::modbus::{Cadence, Kind, SunSpec};
+use ems_drv::testing::FakeSunSpec;
 use ems_drv::{Driver, DriverError, DriverEvent, LinkState};
 use time::macros::datetime;
 use time::{Duration, OffsetDateTime};
@@ -23,72 +24,58 @@ const T0: OffsetDateTime = datetime!(2026-05-15 12:00:00 UTC);
 ///
 /// Publishes model 1 (common), 103 (inverter) and 123 (immediate controls), in
 /// the chain layout a real device uses: `SunS`, then `(id, len, body…)` blocks,
-/// then the `0xffff` sentinel.
+/// then the `0xffff` sentinel. The chain and its framing are
+/// `ems_drv::testing::FakeSunSpec`, the double consumers are given. What is
+/// added here are the ways a real inverter misbehaves on a write.
 struct Inverter {
-    map: std::collections::BTreeMap<u16, u16>,
+    device: FakeSunSpec,
     curtailed_to: Option<u16>,
     /// A floor the device clips `WMaxLimPct` to, the way a real inverter with a
     /// minimum curtailment step does.
     clips_below: Option<u16>,
     /// Whether the device stores `WMaxLimPct` and leaves `WMaxLim_Ena` at zero.
     ignores_enable: bool,
-    /// Every read it was asked for, as `(address, count)`.
-    reads: Vec<(u16, u16)>,
 }
 
 impl Inverter {
     fn new() -> Self {
-        let mut map = std::collections::BTreeMap::new();
-        map.insert(40_000, 0x5375);
-        map.insert(40_001, 0x6e53);
-
-        // Model 1, common.
-        map.insert(40_002, 1);
-        map.insert(40_003, 66);
-        for i in 0..66u16 {
-            map.insert(40_004 + i, 0);
-        }
-
-        // Model 103 at 40 070.
-        map.insert(40_070, 103);
-        map.insert(40_071, 50);
-        for i in 0..50u16 {
-            map.insert(40_072 + i, 0);
-        }
         // Model 103's real layout, which is the point of writing it out: A,
         // AphA, AphB, AphC, A_SF, PPVphAB, PPVphBC, PPVphCA, PhVphA, PhVphB,
         // PhVphC, V_SF, **W**, **W_SF**, **Hz**, **Hz_SF**, …
-        map.insert(40_072 + 12, 231); // W
-        map.insert(40_072 + 13, 1); // W_SF: ×10¹ = 2 310 W
-        map.insert(40_072 + 14, 4998); // Hz
-        map.insert(40_072 + 15, (-2i16) as u16); // Hz_SF: ×10⁻² = 49,98 Hz
-
-        // The next header sits at `header + 2 + len`, which is the whole of how
-        // a chain is walked: 40 070 + 2 + 50.
-        map.insert(40_122, 123);
-        map.insert(40_123, 24);
-        for i in 0..24u16 {
-            map.insert(40_124 + i, 0);
-        }
-
-        // …and the sentinel after that one: 40 122 + 2 + 24.
-        map.insert(40_148, 0xffff);
-        map.insert(40_149, 0);
-
+        let mut inverter = vec![0; 50];
+        inverter[12] = 231; // W
+        inverter[13] = 1; // W_SF: ×10¹ = 2 310 W
+        inverter[14] = 4998; // Hz
+        inverter[15] = (-2i16) as u16; // Hz_SF: ×10⁻² = 49,98 Hz
+        // Model 1 at 40 002, 103 at 40 070 and 123 at 40 122: each header sits
+        // at `header + 2 + len` of the one before, which is the whole of how a
+        // chain is walked.
+        let device = FakeSunSpec::new()
+            .model(1, vec![0; 66])
+            .model(103, inverter)
+            .model(123, vec![0; 24]);
+        assert_eq!(device.body_of(123), Some(40_124));
         Self {
-            map,
+            device,
             curtailed_to: None,
             clips_below: None,
             ignores_enable: false,
-            reads: Vec::new(),
         }
+    }
+
+    fn insert(&mut self, address: u16, value: u16) {
+        self.device.set_register(address, value);
+    }
+
+    fn reads(&self) -> &[(u16, u16)] {
+        self.device.reads()
     }
 
     /// A device that stores `WMaxLimPct` with this `WMaxLimPct_SF`. The offset
     /// is the model definition's, as the `sunspec` crate publishes it.
     fn scaling_the_limit_by(mut self, scale: u16) -> Self {
         let at = sunspec::models::model123::Model123::W_MAX_LIM_PCT_SF.offset;
-        self.map.insert(40_124 + at, scale);
+        self.insert(40_124 + at, scale);
         self
     }
 
@@ -98,17 +85,12 @@ impl Inverter {
     fn with_der(mut self) -> Self {
         use sunspec::Group as _;
         use sunspec::models::model701::Model701;
-        let (header, body) = (40_148, 40_150);
-        self.map.insert(header, 701);
-        self.map.insert(header + 1, Model701::LEN);
-        for i in 0..Model701::LEN {
-            self.map.insert(body + i, 0);
-        }
-        self.map.insert(body + Model701::W.offset, 300);
-        self.map.insert(body + Model701::W_SF.offset, 1);
-        self.map.insert(body + Model701::THROT_PCT.offset, 50);
-        self.map.insert(body + Model701::LEN, 0xffff);
-        self.map.insert(body + Model701::LEN + 1, 0);
+        let mut body = vec![0; usize::from(Model701::LEN)];
+        body[usize::from(Model701::W.offset)] = 300;
+        body[usize::from(Model701::W_SF.offset)] = 1;
+        body[usize::from(Model701::THROT_PCT.offset)] = 50;
+        self.device = std::mem::take(&mut self.device).model(701, body);
+        assert_eq!(self.device.body_of(701), Some(40_150));
         self
     }
 
@@ -124,77 +106,27 @@ impl Inverter {
         self
     }
 
-    /// Answer one request, the way a device would.
+    /// Answer one request, the way this inverter would.
     fn answer(&mut self, bytes: &[u8]) -> Vec<u8> {
-        let transaction = u16::from_be_bytes([bytes[0], bytes[1]]);
-        let unit = bytes[6];
-        let function = bytes[7];
-        let address = u16::from_be_bytes([bytes[8], bytes[9]]);
-
-        let pdu = match function {
-            0x03 => {
-                let count = u16::from_be_bytes([bytes[10], bytes[11]]);
-                self.reads.push((address, count));
-                // More than 125 registers cannot be described in one answer; a
-                // real device refuses the request.
-                if count > 125 {
-                    return self.framed(transaction, unit, &[0x83, 0x03]);
-                }
-                // An unmapped address is `0x02`, illegal data address — which is
-                // how a real device ends a model walk.
-                if self.map.contains_key(&address) {
-                    let mut pdu = vec![0x03, u8::try_from(count * 2).unwrap()];
-                    for i in 0..count {
-                        let v = self.map.get(&(address + i)).copied().unwrap_or(0);
-                        pdu.extend_from_slice(&v.to_be_bytes());
-                    }
-                    pdu
-                } else {
-                    vec![0x83, 0x02]
-                }
+        let reply = self.device.respond(bytes);
+        if bytes.get(7) == Some(&0x10) && reply.get(7) == Some(&0x10) {
+            let address = u16::from_be_bytes([bytes[8], bytes[9]]);
+            let count = u16::from_be_bytes([bytes[10], bytes[11]]);
+            if let Some(floor) = self.clips_below {
+                let v = self.device.register(address).unwrap_or(0);
+                self.insert(address, v.max(floor));
             }
-            0x10 => {
-                let count = u16::from_be_bytes([bytes[10], bytes[11]]);
-                // Stored into the map, because a device that answers a write
-                // and does not change its registers is a device no read-back
-                // could ever catch out.
-                for i in 0..count {
-                    let at = usize::from(i) * 2;
-                    let mut v = u16::from_be_bytes([bytes[13 + at], bytes[14 + at]]);
-                    if i == 0 {
-                        v = self.clips_below.map_or(v, |floor| v.max(floor));
-                    }
-                    if i == 4 && self.ignores_enable {
-                        v = 0;
-                    }
-                    self.map.insert(address + i, v);
-                }
-                // Read where model 123 keeps `WMaxLimPct` — body + 3, after the
-                // three `Conn` registers — and not wherever the write landed: a
-                // device takes a limit from that register and no other.
-                self.curtailed_to = (address == 40_124 + 3)
-                    .then(|| self.map.get(&address).copied())
-                    .flatten();
-                let mut pdu = vec![0x10];
-                pdu.extend_from_slice(&address.to_be_bytes());
-                pdu.extend_from_slice(&count.to_be_bytes());
-                pdu
+            if self.ignores_enable && count > 4 {
+                self.insert(address + 4, 0);
             }
-            _ => vec![function | 0x80, 0x01],
-        };
-
-        self.framed(transaction, unit, &pdu)
-    }
-
-    #[expect(clippy::unused_self, reason = "reads as the device framing its answer")]
-    fn framed(&self, transaction: u16, unit: u8, pdu: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&transaction.to_be_bytes());
-        out.extend_from_slice(&0u16.to_be_bytes());
-        out.extend_from_slice(&(u16::try_from(pdu.len() + 1).unwrap()).to_be_bytes());
-        out.push(unit);
-        out.extend_from_slice(pdu);
-        out
+            // Read where model 123 keeps `WMaxLimPct` — body + 3, after the
+            // three `Conn` registers — and not wherever the write landed: a
+            // device takes a limit from that register and no other.
+            self.curtailed_to = (address == 40_124 + 3)
+                .then(|| self.device.register(address))
+                .flatten();
+        }
+        reply
     }
 }
 
@@ -452,14 +384,14 @@ fn a_model_longer_than_one_read_is_fetched_in_pieces_and_decoded_whole() {
     exchange(&mut d, &mut device, T0, 60);
 
     assert!(
-        device.reads.iter().all(|&(_, count)| count <= 125),
+        device.reads().iter().all(|&(_, count)| count <= 125),
         "no read may ask for more than the protocol can answer: {:?}",
-        device.reads
+        device.reads()
     );
     assert!(
-        device.reads.contains(&(40_150, 125)) && device.reads.contains(&(40_275, 28)),
+        device.reads().contains(&(40_150, 125)) && device.reads().contains(&(40_275, 28)),
         "125 registers, then the 28 that are left: {:?}",
-        device.reads
+        device.reads()
     );
     let measured = std::iter::from_fn(|| d.poll_event())
         .filter_map(|e| match e {
@@ -612,7 +544,7 @@ fn a_garbage_scale_factor_does_not_take_the_box_down() {
     let mut d = driver();
     let mut device = Inverter::new();
     // W_SF far outside SunSpec's own −10..10.
-    device.map.insert(40_072 + 13, 4998);
+    device.insert(40_072 + 13, 4998);
     d.on_timeout(T0);
     exchange(&mut d, &mut device, T0, 60);
 
@@ -708,8 +640,8 @@ fn a_new_walk_invalidates_the_previous_control_registers() {
     assert!(d.can_limit_production());
 
     // Replace the unit with one advertising only a prefix of model 123.
-    device.map.insert(40_123, 2);
-    device.map.insert(40_126, 0xffff);
+    device.insert(40_123, 2);
+    device.insert(40_126, 0xffff);
     let ceiling = Command::ProductionCeiling(Power::from_kw(4.0));
     for state in [LinkState::Down, LinkState::Up] {
         d.on_link(state, T0);
@@ -760,19 +692,15 @@ fn each_integer_meter_model_reports_both_energy_registers() {
         let mut device = Inverter::new();
         let header = 40_070;
         let body = header + 2;
-        device.map.insert(header, model);
-        device.map.insert(header + 1, Model203::LEN);
+        device.insert(header, model);
+        device.insert(header + 1, Model203::LEN);
         for offset in 0..Model203::LEN {
-            device.map.insert(body + offset, 0);
+            device.insert(body + offset, 0);
         }
-        device
-            .map
-            .insert(body + Model203::TOT_WH_IMP.offset + 1, 2137);
-        device
-            .map
-            .insert(body + Model203::TOT_WH_EXP.offset + 1, 134);
-        device.map.insert(body + Model203::LEN, 0xffff);
-        device.map.insert(body + Model203::LEN + 1, 0);
+        device.insert(body + Model203::TOT_WH_IMP.offset + 1, 2137);
+        device.insert(body + Model203::TOT_WH_EXP.offset + 1, 134);
+        device.insert(body + Model203::LEN, 0xffff);
+        device.insert(body + Model203::LEN + 1, 0);
         let mut d = driver().listening_only();
         d.on_link(LinkState::Up, T0);
         exchange(&mut d, &mut device, T0, 60);
@@ -795,19 +723,18 @@ fn commissioned_meter_reports_identity_and_rechecks_the_profile_after_reconnect(
     use sunspec::models::model203::Model203;
 
     let mut peer = Inverter::new();
-    peer.map.insert(40_004, u16::from_be_bytes(*b"XY"));
-    peer.map.insert(40_070, 203);
-    peer.map.insert(40_071, Model203::LEN);
+    peer.insert(40_004, u16::from_be_bytes(*b"XY"));
+    peer.insert(40_070, 203);
+    peer.insert(40_071, Model203::LEN);
     let body = 40_072;
     for offset in 0..Model203::LEN {
-        peer.map.insert(body + offset, 0);
+        peer.insert(body + offset, 0);
     }
-    peer.map
-        .insert(body + Model203::W.offset, (-30_i16).cast_unsigned());
-    peer.map.insert(body + Model203::TOT_WH_IMP.offset + 1, 521);
-    peer.map.insert(body + Model203::TOT_WH_EXP.offset + 1, 281);
-    peer.map.insert(body + Model203::LEN, 0xffff);
-    peer.map.insert(body + Model203::LEN + 1, 0);
+    peer.insert(body + Model203::W.offset, (-30_i16).cast_unsigned());
+    peer.insert(body + Model203::TOT_WH_IMP.offset + 1, 521);
+    peer.insert(body + Model203::TOT_WH_EXP.offset + 1, 281);
+    peer.insert(body + Model203::LEN, 0xffff);
+    peer.insert(body + Model203::LEN + 1, 0);
 
     let mut meter = Meter::new(AssetId::new("grid-meter").unwrap(), 3, Cadence::default());
     meter.on_link(LinkState::Connecting, T0);
@@ -853,7 +780,7 @@ fn commissioned_meter_reports_identity_and_rechecks_the_profile_after_reconnect(
 
     let end = T0 + Duration::seconds(1);
     meter.on_timeout(end);
-    peer.map.insert(body + Model203::W_SF.offset, 0x8000);
+    peer.insert(body + Model203::W_SF.offset, 0x8000);
     let request = meter.poll_transmit().unwrap();
     assert!(meter.on_bytes(&peer.answer(&request), end).is_err());
     assert!(matches!(

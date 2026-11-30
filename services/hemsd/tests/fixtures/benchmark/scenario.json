@@ -1,0 +1,242 @@
+{
+  "mRID": "hems-eval-scenario-ca-standard-001",
+  "name": "California_Standard_Residential_Scenario",
+  "description": {
+    "zh-CN": "加州标准住宅场景 - 10kW光伏 + 20kWh储能 + 30kWh日用电",
+    "en-US": "California standard residential scenario - 10kW PV + 20kWh ESS + 30kWh daily consumption"
+  },
+  "scenarioType": "residential",
+  "version": "1.0.0",
+  "baseTemplate": "hems-baseline-scenario-template-v6.json",
+  "createdDate": "2024-01-20T10:00:00+08:00",
+  
+  "topology": {
+    "default": true,
+    "grid": {
+      "grid2load": 1,
+      "grid2ess": 1
+    },
+    "pv": {
+      "pv2ess": 1,
+      "pv2load": 1,
+      "pv2grid": 1
+    },
+    "ess": {
+      "ess2load": 1,
+      "ess2grid": 1
+    },
+    "ev": {}
+  },
+
+  "pv": {
+    "location": {
+      "country": "United States",
+      "state": "California",
+      "city": "Los Angeles"
+    },
+    "base_capacity": 10,
+    "base_para": {
+      "default": true,
+      "dc_system_size": 4,
+      "module_type": "Standard",
+      "array_type": "Fixed (open rack)",
+      "system_loss": 14.08,
+      "tilt": 20,
+      "azimuth": 180
+    },
+    "advanced_para": {
+      "default": true,
+      "dc_ac_size_ratio": 1.2,
+      "inverter_efficiency": 96,
+      "ground_coverage_ratio": 0.4,
+      "albedo": null,
+      "bifacial": "No",
+      "monthly_irradiance_loss": {
+        "Jan": 0, "Feb": 0, "Mar": 0, "Apr": 0, "May": 0, "June": 0,
+        "July": 0, "Aug": 0, "Sept": 0, "Oct": 0, "Nov": 0, "Dec": 0
+      }
+    }
+  },
+
+  "ess": {
+    "capacity": 20,
+    "max_charge_power": 10,
+    "max_discharge_power": 15,
+    "charge_efficiency": 0.95,
+    "discharge_efficiency": 0.95,
+    "min_soc": 0.1,
+    "max_soc": 0.9,
+    "initial_soc": 0.2,
+    "final_soc": 0.2
+  },
+
+  "load": {
+    "daily_consumption_level": 30,
+    "daily_distribution": {
+      "default": false,
+      "distribution": {
+        "00:00": 0.625, "01:00": 0.647, "02:00": 0.709, "03:00": 0.808,
+        "04:00": 0.937, "05:00": 1.087, "06:00": 1.25, "07:00": 1.412,
+        "08:00": 1.562, "09:00": 1.692, "10:00": 1.791, "11:00": 1.853,
+        "12:00": 1.875, "13:00": 1.853, "14:00": 1.791, "15:00": 1.692,
+        "16:00": 1.562, "17:00": 1.412, "18:00": 1.25, "19:00": 1.087,
+        "20:00": 0.937, "21:00": 0.808, "22:00": 0.709, "23:00": 0.647
+      }
+    },
+    "monthly_distribution": {
+      "default": false,
+      "distribution": {
+        "Jan": 912.5, "Feb": 638.8, "Mar": 438, "Apr": 365, "May": 438, "June": 945,
+        "July": 1116, "Aug": 1186.2, "Sept": 990, "Oct": 1460, "Nov": 1387, "Dec": 1186.2
+      }
+    }
+  },
+
+  "baseline": {
+    "location": {
+      "country": "United States",
+      "state": "California",
+      "city": "Los Angeles"
+    },
+    "pvCapacity": 10,
+    "essCapacity": 20,
+    "maxChargePower": 10,
+    "maxDischargePower": 15,
+    "chargeEfficiency": 95,
+    "dischargeEfficiency": 95,
+    "minSoc": 10,
+    "maxSoc": 90,
+    "initialSoc": 20,
+    "finalSoc": 20,
+    "dcSystemSize": 4,
+    "moduleType": "standard",
+    "arrayType": "fixed_open_rack",
+    "systemLosses": 14.08,
+    "tilt": 20,
+    "azimuth": 180,
+    "dcAcRatio": 1.2,
+    "inverterEfficiency": 96,
+    "groundCoverageRatio": 0.4,
+    "albedo": "from_weather_file",
+    "bifacial": "no",
+    "monthlyIrradianceLoss": {
+      "jan": 0, "feb": 0, "mar": 0, "apr": 0, "may": 0, "jun": 0,
+      "jul": 0, "aug": 0, "sep": 0, "oct": 0, "nov": 0, "dec": 0
+    },
+    "dailyConsumption": 30,
+    "hourlyConsumption": [0.625,0.647,0.709,0.808,0.937,1.087,1.25,1.412,1.562,1.692,1.791,1.853,1.875,1.853,1.791,1.692,1.562,1.412,1.25,1.087,0.937,0.808,0.709,0.647],
+    "monthlyConsumption": {
+      "jan": 912.5, "feb": 638.8, "mar": 438, "apr": 365, "may": 438, "jun": 945,
+      "jul": 1116, "aug": 1186.2, "sep": 990, "oct": 1460, "nov": 1387, "dec": 1186.2
+    },
+    "gridPower": 5,
+    "consumptionTariffName": "SCE-TOU-D-PRIME",
+    "consumptionTariffLink": "https://www.sce.com/residential/rates",
+    "consumptionTariffImage": null,
+    "feedTariffName": "SCE-NEM-3.0",
+    "feedTariffLink": "https://www.sce.com/residential/generating-your-own-power",
+    "feedTariffImage": null
+  },
+
+  "sensitivity": {
+    "sense_flag": true,
+    "pv": {
+      "enable_flag": true,
+      "lower_bound": 8,
+      "upper_bound": 12,
+      "step": 2
+    },
+    "load": {
+      "enable_flag": true,
+      "lower_bound": 24,
+      "upper_bound": 36,
+      "step": 6
+    },
+    "export_power": {
+      "enable_flag": true,
+      "lower_bound": 4,
+      "upper_bound": 6,
+      "step": 1
+    },
+    "ess": {
+      "enable_flag": true,
+      "lower_bound": 16,
+      "upper_bound": 24,
+      "step": 4
+    }
+  },
+
+  "strategy": {
+    "enable": ["grid-only", "grid-pv", "self-consumption", "ai-tou"],
+    "disable": ["pv-ess-robust"]
+  },
+
+  "price": {
+    "import": {
+      "winter": {
+        "months": ["Nov", "Dec", "Jan", "Feb", "Mar", "Apr"],
+        "weekday": {
+          "00:00": 0.089, "01:00": 0.08, "02:00": 0.078, "03:00": 0.07, "04:00": 0.077, "05:00": 0.096,
+          "06:00": 0.121, "07:00": 0.144, "08:00": 0.166, "09:00": 0.153, "10:00": 0.144, "11:00": 0.134,
+          "12:00": 0.128, "13:00": 0.121, "14:00": 0.112, "15:00": 0.105, "16:00": 0.115, "17:00": 0.134,
+          "18:00": 0.153, "19:00": 0.176, "20:00": 0.185, "21:00": 0.166, "22:00": 0.144, "23:00": 0.112
+        },
+        "weekend": {
+          "00:00": 0.079, "01:00": 0.075, "02:00": 0.073, "03:00": 0.07, "04:00": 0.072, "05:00": 0.075,
+          "06:00": 0.085, "07:00": 0.095, "08:00": 0.105, "09:00": 0.11, "10:00": 0.115, "11:00": 0.118,
+          "12:00": 0.12, "13:00": 0.118, "14:00": 0.115, "15:00": 0.112, "16:00": 0.11, "17:00": 0.115,
+          "18:00": 0.125, "19:00": 0.135, "20:00": 0.14, "21:00": 0.13, "22:00": 0.12, "23:00": 0.095
+        }
+      },
+      "summer": {
+        "months": ["May", "June", "July", "Aug", "Sept", "Oct"],
+        "weekday": {
+          "00:00": 0.102, "01:00": 0.092, "02:00": 0.09, "03:00": 0.081, "04:00": 0.089, "05:00": 0.11,
+          "06:00": 0.139, "07:00": 0.166, "08:00": 0.191, "09:00": 0.176, "10:00": 0.166, "11:00": 0.154,
+          "12:00": 0.147, "13:00": 0.139, "14:00": 0.129, "15:00": 0.121, "16:00": 0.132, "17:00": 0.154,
+          "18:00": 0.176, "19:00": 0.202, "20:00": 0.213, "21:00": 0.191, "22:00": 0.166, "23:00": 0.129
+        },
+        "weekend": {
+          "00:00": 0.087, "01:00": 0.083, "02:00": 0.08, "03:00": 0.077, "04:00": 0.079, "05:00": 0.083,
+          "06:00": 0.094, "07:00": 0.105, "08:00": 0.116, "09:00": 0.121, "10:00": 0.127, "11:00": 0.13,
+          "12:00": 0.132, "13:00": 0.13, "14:00": 0.127, "15:00": 0.123, "16:00": 0.121, "17:00": 0.127,
+          "18:00": 0.138, "19:00": 0.149, "20:00": 0.154, "21:00": 0.143, "22:00": 0.132, "23:00": 0.105
+        }
+      },
+      "synthetic_flag": true
+    },
+    "export": {
+      "winter": {
+        "months": ["Nov", "Dec", "Jan", "Feb", "Mar", "Apr"],
+        "weekday": {
+          "00:00": 0.05, "01:00": 0.05, "02:00": 0.05, "03:00": 0.05, "04:00": 0.05, "05:00": 0.05,
+          "06:00": 0.05, "07:00": 0.05, "08:00": 0.05, "09:00": 0.05, "10:00": 0.05, "11:00": 0.05,
+          "12:00": 0.05, "13:00": 0.05, "14:00": 0.05, "15:00": 0.05, "16:00": 0.05, "17:00": 0.05,
+          "18:00": 0.05, "19:00": 0.05, "20:00": 0.05, "21:00": 0.05, "22:00": 0.05, "23:00": 0.05
+        },
+        "weekend": {
+          "00:00": 0.05, "01:00": 0.05, "02:00": 0.05, "03:00": 0.05, "04:00": 0.05, "05:00": 0.05,
+          "06:00": 0.05, "07:00": 0.05, "08:00": 0.05, "09:00": 0.05, "10:00": 0.05, "11:00": 0.05,
+          "12:00": 0.05, "13:00": 0.05, "14:00": 0.05, "15:00": 0.05, "16:00": 0.05, "17:00": 0.05,
+          "18:00": 0.05, "19:00": 0.05, "20:00": 0.05, "21:00": 0.05, "22:00": 0.05, "23:00": 0.05
+        }
+      },
+      "summer": {
+        "months": ["May", "June", "July", "Aug", "Sept", "Oct"],
+        "weekday": {
+          "00:00": 0.05, "01:00": 0.05, "02:00": 0.05, "03:00": 0.05, "04:00": 0.05, "05:00": 0.05,
+          "06:00": 0.05, "07:00": 0.05, "08:00": 0.05, "09:00": 0.05, "10:00": 0.05, "11:00": 0.05,
+          "12:00": 0.05, "13:00": 0.05, "14:00": 0.05, "15:00": 0.05, "16:00": 0.05, "17:00": 0.05,
+          "18:00": 0.05, "19:00": 0.05, "20:00": 0.05, "21:00": 0.05, "22:00": 0.05, "23:00": 0.05
+        },
+        "weekend": {
+          "00:00": 0.05, "01:00": 0.05, "02:00": 0.05, "03:00": 0.05, "04:00": 0.05, "05:00": 0.05,
+          "06:00": 0.05, "07:00": 0.05, "08:00": 0.05, "09:00": 0.05, "10:00": 0.05, "11:00": 0.05,
+          "12:00": 0.05, "13:00": 0.05, "14:00": 0.05, "15:00": 0.05, "16:00": 0.05, "17:00": 0.05,
+          "18:00": 0.05, "19:00": 0.05, "20:00": 0.05, "21:00": 0.05, "22:00": 0.05, "23:00": 0.05
+        }
+      },
+      "synthetic_flag": true
+    }
+  }
+}

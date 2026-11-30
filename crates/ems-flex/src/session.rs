@@ -12,6 +12,17 @@
 //! software that has never heard of it, and a device that says so and then
 //! ignores the answer has made the argument and declined the consequence.
 //!
+//! # The protocol is s2-kit's; the household is this crate's
+//!
+//! The handshake, the version agreement, every `ReceptionStatus` both ways, the
+//! acknowledgement timeouts, duplicate identifiers, schema validation, and the
+//! refusal of a control type or an actuator this resource never offered are
+//! [`s2_kit::session::RmSession`]'s, which implements S2 Connect's state table and
+//! the S2 JSON rules (`S2-RMD-001`, `S2-FRBC-003`, `S2-STATE-001` …) once for every
+//! Resource Manager. What stays here is what only a household knows: which
+//! description it offers, what an instruction means in its own units, when a
+//! scheduled instruction is due, and what it is actually doing.
+//!
 //! # Sans-I/O, like everything else that decides
 //!
 //! No socket, no clock, no task. Messages in, messages out, and `now` is a
@@ -42,7 +53,7 @@
 //! driving something.
 //!
 //! An **instruction is answered twice** — a `ReceptionStatus` for the message
-//! and an [`InstructionStatusUpdate`] for the decision — because they are
+//! and an [`InstructionStatusUpdate`](s2_kit::types::common::InstructionStatusUpdate) for the decision — because they are
 //! different questions. "I read it" is about the wire; "I will do it" is about
 //! the household, and a hot-water tank that has just been told to heat while its
 //! own thermostat holds it off has received the message perfectly and is not
@@ -56,20 +67,19 @@
 //! does. An S2 session that wrote setpoints straight to hardware would be a
 //! second control plane with no § 14a precedence in it.
 
-use std::collections::VecDeque;
-
 use ems_core::prelude::{AssetId, Power};
 use ems_device::sg_ready::SgReadyState;
-use s2_kit::message::Message;
+use s2_kit::message::{Message, MessageKind};
+use s2_kit::session::{Outgoing, RmConfig, RmEvent, RmSession};
 use s2_kit::types::Id;
 use s2_kit::types::common::{
-    ControlType, EnergyManagementRole, Handshake, InstructionStatus, InstructionStatusUpdate,
-    PowerMeasurement, PowerValue, ReceptionStatus, ReceptionStatusValues, ResourceManagerDetails,
-    RevokableObjects, RevokeObject,
+    CommodityQuantity, ControlType, InstructionStatus, PowerMeasurement, PowerValue,
+    ReceptionStatusValues, ResourceManagerDetails,
 };
 use s2_kit::types::{frbc, ombc, pebc, ppbc};
-use thiserror::Error;
 use time::OffsetDateTime;
+
+pub use s2_kit::session::{CloseReason, SessionState};
 
 use crate::describe::{
     BatteryDescription, DhwDescription, EvDescription, HeatPumpDescription, ProgrammeDescription,
@@ -77,26 +87,8 @@ use crate::describe::{
 use crate::instruct::{self, InstructError};
 
 /// An instant, in the shape S2 wants it.
-///
-/// One line, and it used to be six. `s2_kit` put `chrono::DateTime` in its
-/// public API, so this crate carried `chrono` purely to name the type on a wire
-/// field. `s2-kit` has its own `Timestamp` and a `From<time::OffsetDateTime>`
-/// behind the `time` feature, so the conversion is the library's and `time` is
-/// once again the only calendar in the product (D201).
 fn utc(at: OffsetDateTime) -> s2_kit::types::Timestamp {
     at.into()
-}
-
-/// The protocol version this Resource Manager negotiates.
-///
-/// `0.0.2-beta`, which is what `s2_kit` sent and what `s2-kit`'s own note calls
-/// "what every deployed implementation still negotiates" — so the wire bytes did
-/// not move when the library did. S2 JSON v1.0.0 is the published tag and is a
-/// deliberate *later* decision: changing it is an interoperability change rather
-/// than a dependency upgrade, and it belongs with the ElaadNL event where there
-/// is something on the other end to disagree with (R32).
-fn ours() -> s2_kit::types::ProtocolVersion {
-    s2_kit::types::ProtocolVersion::V0_0_2_BETA
 }
 
 /// What this Resource Manager is offering on this connection.
@@ -152,69 +144,6 @@ impl Offer {
     }
 }
 
-/// Where a session has got to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionState {
-    /// Nothing has been sent. [`Session::open`] is what starts it.
-    Idle,
-    /// Our `Handshake` is out; the CEM's has not arrived.
-    AwaitingHandshake,
-    /// The CEM has said hello; it has not yet said which version it chose.
-    AwaitingVersion,
-    /// Our `ResourceManagerDetails` is out; the CEM has not chosen a control
-    /// type.
-    AwaitingControlType,
-    /// Running. A CEM may send instructions and expects statuses.
-    Active(ControlType),
-    /// Over, and why.
-    Closed(CloseReason),
-}
-
-impl SessionState {
-    /// Whether the CEM may send instructions and expects statuses.
-    #[must_use]
-    pub const fn is_active(&self) -> bool {
-        matches!(self, Self::Active(_))
-    }
-}
-
-/// Why a session ended.
-///
-/// Every one of these is a **protocol** fault. A dropped socket is not here:
-/// that is the transport's, and `hemsd` reconnects from it — a session torn down
-/// because a packet was lost would take a household out of a manager's reach for
-/// a TCP reset, which is the mistake `ems-drv/eebus` records in D-numbered form
-/// about the § 14a failsafe.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum CloseReason {
-    /// The CEM chose a protocol version this Resource Manager did not offer.
-    ///
-    /// It cannot: the RM's `Handshake` carries the versions it supports and the
-    /// CEM picks from that list. One that picks something else is one this
-    /// session has no agreed encoding with, and continuing would be guessing.
-    #[error("the CEM selected S2 version {selected:?}, which was not offered")]
-    UnsupportedVersion {
-        /// What the CEM said it had chosen.
-        selected: String,
-    },
-    /// The CEM selected a control type this resource does not offer.
-    #[error("the CEM selected {selected:?}, and this resource offers {offered:?}")]
-    UnofferedControlType {
-        /// What was asked for.
-        selected: ControlType,
-        /// What this resource can be driven in.
-        offered: ControlType,
-    },
-    /// A message arrived at a point in the handshake where it cannot belong.
-    #[error("a {kind} arrived while the session was {state}")]
-    OutOfOrder {
-        /// Which message.
-        kind: &'static str,
-        /// What the session was waiting for.
-        state: &'static str,
-    },
-}
-
 /// Something the household has to act on.
 ///
 /// Deliberately **not** a command: see the module note. The arbiter decides what
@@ -224,7 +153,7 @@ pub enum CloseReason {
 pub enum SessionEvent {
     /// The CEM chose a control type and the description has been sent.
     Ready(ControlType),
-    /// An instruction this Resource Manager accepted.
+    /// An instruction this Resource Manager accepted, now due.
     Instructed {
         /// The asset it is about.
         asset: AssetId,
@@ -234,7 +163,7 @@ pub enum SessionEvent {
         /// once the household has actually done it.
         instruction: Id,
     },
-    /// An instruction this Resource Manager refused, and why.
+    /// A message from the CEM this Resource Manager refused, and why.
     ///
     /// Reported rather than swallowed: a CEM that keeps addressing an actuator
     /// this household does not have is a commissioning fault, and it is
@@ -243,8 +172,8 @@ pub enum SessionEvent {
     Refused {
         /// The asset the session is about.
         asset: AssetId,
-        /// Why.
-        reason: InstructError,
+        /// What was refused, as the `ReceptionStatus` diagnostic said it.
+        reason: String,
     },
     /// The CEM handed the resource back.
     ///
@@ -258,6 +187,9 @@ pub enum SessionEvent {
     /// the box's own plan**: a resource that stays selected after its manager let
     /// go is a household obeying somebody who has stopped asking (D213).
     Released,
+    /// The protocol said something worth a log line and nothing more: a refused
+    /// or unanswered message of ours, or a peer's message accepted with warnings.
+    Noted(String),
     /// The session ended.
     Closed(CloseReason),
 }
@@ -302,46 +234,43 @@ pub struct Report {
 }
 
 /// A Resource Manager's side of one S2 connection.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Session {
     asset: AssetId,
-    details: ResourceManagerDetails,
     offer: Offer,
     ratings: Ratings,
-    state: SessionState,
-    outbox: VecDeque<Message>,
+    /// The commodity its power is measured in: the first its details offer.
+    quantity: CommodityQuantity,
+    rm: RmSession,
     events: Vec<SessionEvent>,
+    /// The control type the CEM activated, while it is in force.
+    active: Option<ControlType>,
     /// The operation mode reported last, so a status can name the one before it
     /// — which S2 requires of every status but the first.
     active_mode: Option<Id>,
-    /// Instructions accepted and not yet due, earliest first.
-    ///
-    /// S2's data model says of `execution_time`: *"When to start. In the past
-    /// means as soon as possible."* So an instruction is a **schedule**, and a
-    /// Resource Manager that acts on receipt fires a manager's whole day at once
-    /// (D212).
-    pending: Vec<Scheduled>,
 }
 
-/// An accepted instruction waiting for its moment.
-#[derive(Debug, Clone, PartialEq)]
-struct Scheduled {
-    at: OffsetDateTime,
-    wanted: Instructed,
-    instruction: Id,
-}
-
-/// How many instructions may wait at once.
+/// How many instructions may wait for their `execution_time` at once.
+///
+/// S2's data model says of `execution_time`: *"When to start. In the past means
+/// as soon as possible."* So an instruction is a **schedule**, which s2-kit keeps
+/// (`RmConfig::scheduling`), and a Resource Manager that acted on receipt would
+/// fire a manager's whole day at once (D212).
 ///
 /// A manager scheduling a day of quarter hours needs ninety-six; one that has
 /// lost track of what it has sent must not be able to exhaust a gateway box's
-/// memory through a socket. Two days' worth, and the two-hundredth is refused
-/// rather than silently dropped, because a queue that discards is a manager
-/// planning against a household that is quietly not listening.
+/// memory through a socket. Two days' worth, and the next is answered
+/// `REJECTED` rather than silently dropped, because a queue that discards is a
+/// manager planning against a household that is quietly not listening.
 const MAX_PENDING: usize = 192;
 
 impl Session {
     /// A session for one resource, not yet opened.
+    ///
+    /// It offers S2 JSON `v1.0.0` and `0.0.2-beta`, and the CEM chooses. A
+    /// message that is not allowed in the session's state closes it: S2's
+    /// handshake is what fixes the encoding, and a message that arrives before it
+    /// is one this side may be reading under the wrong version of the schema.
     #[must_use]
     pub fn new(
         asset: AssetId,
@@ -349,62 +278,37 @@ impl Session {
         offer: Offer,
         ratings: Ratings,
     ) -> Self {
+        let quantity = details
+            .provides_power_measurement_types
+            .first()
+            .copied()
+            .unwrap_or(CommodityQuantity::ElectricPower3PhaseSymmetric);
+        let mut rm = RmSession::new(
+            RmConfig::default()
+                .strict_ordering()
+                .scheduling(MAX_PENDING),
+            details,
+        );
+        // An instruction this household cannot express in its own units is
+        // refused on the wire, before s2-kit accepts and schedules it: "I read
+        // it" and "I cannot read it as anything I could do" are the same answer.
+        let (translating, rated) = (offer.clone(), ratings);
+        rm.set_inbound_policy(Box::new(move |message: &Message| {
+            match translate(&translating, rated, message)? {
+                Ok(_) => None,
+                Err(reason) => Some((ReceptionStatusValues::InvalidContent, reason.to_string())),
+            }
+        }));
         Self {
             asset,
-            details,
             offer,
             ratings,
-            state: SessionState::Idle,
-            outbox: VecDeque::new(),
+            quantity,
+            rm,
             events: Vec::new(),
+            active: None,
             active_mode: None,
-            pending: Vec::new(),
         }
-    }
-
-    /// Release every instruction whose moment has come.
-    ///
-    /// Called from every entry point that carries a clock — `on_message` and
-    /// `report` — so a caller cannot forget it, and exposed as well because a
-    /// household that goes quiet still has a schedule to keep: a manager that
-    /// sends nothing between 16:00 and 18:00 has still asked for something at
-    /// 17:00.
-    ///
-    /// Emitting is what makes an instruction *happen*: the event reaches the
-    /// arbiter, and `Started` is the status S2 defines for exactly this moment —
-    /// `Accepted` said the household intends to carry it out, this says it has
-    /// begun.
-    pub fn advance(&mut self, now: OffsetDateTime) {
-        if !matches!(self.state, SessionState::Active(_)) {
-            return;
-        }
-        let due: Vec<Scheduled> = {
-            let (due, later) = std::mem::take(&mut self.pending)
-                .into_iter()
-                .partition(|s| s.at <= now);
-            self.pending = later;
-            due
-        };
-        for s in due {
-            self.start(s, now);
-        }
-    }
-
-    /// Put an instruction into effect and tell the manager it has begun.
-    fn start(&mut self, s: Scheduled, now: OffsetDateTime) {
-        self.events.push(SessionEvent::Instructed {
-            asset: self.asset.clone(),
-            wanted: s.wanted,
-            instruction: s.instruction,
-        });
-        self.outbox.push_back(
-            InstructionStatusUpdate::builder()
-                .instruction_id(s.instruction)
-                .status_type(InstructionStatus::Started)
-                .timestamp(utc(now))
-                .build()
-                .into(),
-        );
     }
 
     /// Which asset this session is about.
@@ -415,8 +319,8 @@ impl Session {
 
     /// Where it has got to.
     #[must_use]
-    pub const fn state(&self) -> &SessionState {
-        &self.state
+    pub fn state(&self) -> &SessionState {
+        self.rm.state()
     }
 
     /// The control type this resource can be driven in.
@@ -425,29 +329,24 @@ impl Session {
         self.offer.control_type()
     }
 
+    /// How many accepted instructions are waiting for their moment.
+    #[must_use]
+    pub fn scheduled(&self) -> usize {
+        self.rm.scheduled().len()
+    }
+
     /// Begin: queue the `Handshake` that opens an S2 conversation.
     ///
     /// The **RM speaks first**, and its handshake is the one that must carry a
-    /// version list — S2 makes it mandatory for the Resource Manager and
-    /// optional for the CEM, because the RM is the constrained side and the
-    /// manager is the one that adapts.
-    pub fn open(&mut self) {
-        if !matches!(self.state, SessionState::Idle) {
-            return;
-        }
-        self.outbox.push_back(
-            Handshake::builder()
-                .role(EnergyManagementRole::Rm)
-                .supported_protocol_versions(vec![ours()])
-                .build()
-                .into(),
-        );
-        self.state = SessionState::AwaitingHandshake;
+    /// version list.
+    pub fn open(&mut self, now: OffsetDateTime) {
+        self.rm.open(utc(now));
+        self.pump(now);
     }
 
-    /// The next message to put on the wire, if any.
-    pub fn poll_transmit(&mut self) -> Option<Message> {
-        self.outbox.pop_front()
+    /// The next frame to put on the wire, already encoded for the agreed version.
+    pub fn poll_transmit(&mut self) -> Option<Outgoing> {
+        self.rm.poll_transmit()
     }
 
     /// Everything that has happened since this was last called.
@@ -455,46 +354,178 @@ impl Session {
         std::mem::take(&mut self.events)
     }
 
-    /// Feed in one message from the CEM.
-    pub fn on_message(&mut self, message: &Message, now: OffsetDateTime) {
-        // A `ReceptionStatus` is the one message that is never itself
-        // acknowledged, and answering one would be an infinite politeness.
-        if matches!(message, Message::ReceptionStatus(_)) {
-            return;
-        }
-        // Where the acknowledgement goes in the queue, taken **before** the
-        // handler runs and inserted there afterwards.
-        //
-        // `handle` may queue the consequences of the message — a
-        // `SelectControlType` puts the system description on the outbox — and
-        // pushing the `ReceptionStatus` after them sends those consequences
-        // *ahead of* the acknowledgement that accepted the message they answer.
-        // A CEM that tracks session state reads that as a control-type message
-        // arriving before its selection was accepted and refuses it
-        // (`S2-STATE-001`, citing S2 Connect's normative state table), which is
-        // the correct reading: until the RM says `OK`, the manager has not been
-        // told its selection took.
-        //
-        // This was the order for five versions and nothing caught it, because
-        // the interop test's CEM was a hand-written frame reader with no session
-        // state of its own. Driving a real `CemSession` found it on the first
-        // run (D201).
+    /// When [`Session::on_timeout`] next has something to do: an
+    /// acknowledgement that is overdue, or a scheduled instruction that is due.
+    #[must_use]
+    pub fn poll_timeout(&self) -> Option<OffsetDateTime> {
+        self.rm
+            .poll_timeout()
+            .and_then(|at| OffsetDateTime::try_from(at).ok())
+    }
+
+    /// Time passed: expire acknowledgements and release what is due.
+    ///
+    /// A household that goes quiet still has a schedule to keep: a manager that
+    /// sends nothing between 16:00 and 18:00 has still asked for something at
+    /// 17:00.
+    pub fn on_timeout(&mut self, now: OffsetDateTime) {
+        self.rm.handle_timeout(utc(now));
+        self.pump(now);
+    }
+
+    /// Feed in one text frame from the CEM.
+    ///
+    /// Never fails: a frame that is not an S2 message is answered with the
+    /// `ReceptionStatus` S2 owes it, and reported.
+    pub fn on_text(&mut self, text: &str, now: OffsetDateTime) {
         // Anything already due goes out *before* this message is handled, so an
         // instruction for 17:00 and a message arriving at 17:05 leave in the
         // order they happened rather than the order they were spoken.
-        self.advance(now);
-        let at = self.outbox.len();
-        let status = self.handle(message, now);
-        if let Some(id) = message.id() {
-            self.outbox.insert(
-                at,
-                ReceptionStatus {
-                    subject_message_id: id,
-                    status: status.0,
-                    diagnostic_label: status.1,
+        self.on_timeout(now);
+        self.rm.handle_text(text, utc(now));
+        self.pump(now);
+    }
+
+    /// Feed in one already-decoded message from the CEM.
+    pub fn on_message(&mut self, message: Message, now: OffsetDateTime) {
+        self.on_timeout(now);
+        self.rm.handle_message(message, utc(now));
+        self.pump(now);
+    }
+
+    /// The transport under the session went away.
+    pub fn transport_closed(&mut self, now: OffsetDateTime) {
+        self.rm.transport_closed(utc(now));
+        self.pump(now);
+    }
+
+    /// Turn what the protocol engine reports into what the household does.
+    fn pump(&mut self, now: OffsetDateTime) {
+        while let Some(event) = self.rm.poll_event() {
+            match event {
+                RmEvent::Ready { control_type } => self.ready(control_type, now),
+                RmEvent::Deselected => self.release(),
+                RmEvent::Due(instructed) => self.due(&instructed.message, now),
+                RmEvent::InstructionRejected { id, .. } => {
+                    self.events.push(SessionEvent::Refused {
+                        asset: self.asset.clone(),
+                        reason: format!(
+                            "instruction {id}: this resource is already holding \
+                             {MAX_PENDING} scheduled instructions"
+                        ),
+                    });
                 }
-                .into(),
-            );
+                RmEvent::Refused { kind, report, .. } => {
+                    let reason = report
+                        .diagnostic_label()
+                        .unwrap_or_else(|| format!("{kind:?} refused"));
+                    self.events.push(SessionEvent::Refused {
+                        asset: self.asset.clone(),
+                        reason,
+                    });
+                }
+                RmEvent::Nacked {
+                    handle,
+                    status,
+                    diagnostic,
+                    ..
+                } => self.events.push(SessionEvent::Noted(format!(
+                    "the manager answered our {:?} {status:?}: {}",
+                    handle.kind,
+                    diagnostic.unwrap_or_default()
+                ))),
+                RmEvent::AckTimedOut(handle) => self.events.push(SessionEvent::Noted(format!(
+                    "the manager never acknowledged our {:?}",
+                    handle.kind
+                ))),
+                RmEvent::Warnings { kind, report } | RmEvent::OutboundWarnings { kind, report } => {
+                    self.events.push(SessionEvent::Noted(format!(
+                        "{kind:?}: {}",
+                        report.diagnostic_label().unwrap_or_default()
+                    )));
+                }
+                RmEvent::Closed { reason, .. } => {
+                    // s2-kit drops the schedule with the session: a manager that
+                    // has gone must not go on moving a household's battery from a
+                    // queue nobody can revoke.
+                    self.active = None;
+                    self.events.push(SessionEvent::Closed(reason));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The CEM activated a control type. s2-kit has already refused one this
+    /// resource did not offer (`S2-RMD-001`), so this is ours.
+    fn ready(&mut self, selected: ControlType, now: OffsetDateTime) {
+        if selected != self.offer.control_type() {
+            // `NOT_CONTROLABLE`: legal, and nothing to drive.
+            self.release();
+            return;
+        }
+        let description = self.offer.system_description();
+        self.send(now, description);
+        self.active = Some(selected);
+        self.events.push(SessionEvent::Ready(selected));
+    }
+
+    /// `NO_SELECTION`: the manager let go. The connection stays up — a manager
+    /// that is not driving may still want the measurements — and the resource
+    /// goes back to the household's own plan.
+    fn release(&mut self) {
+        self.active_mode = None;
+        if self.active.take().is_some() {
+            self.events.push(SessionEvent::Released);
+        }
+    }
+
+    /// A scheduled instruction is due, and s2-kit has answered `STARTED`.
+    ///
+    /// The policy already refused anything that does not translate, so a failure
+    /// here means the description changed under a waiting instruction: the
+    /// manager is told it was not carried out.
+    fn due(&mut self, message: &Message, now: OffsetDateTime) {
+        match translate(&self.offer, self.ratings, message) {
+            Some(Ok((instruction, wanted))) => self.events.push(SessionEvent::Instructed {
+                asset: self.asset.clone(),
+                wanted,
+                instruction,
+            }),
+            Some(Err(reason)) => {
+                if let Some(id) = message.instruction_id() {
+                    self.status(id, InstructionStatus::Aborted, now);
+                }
+                self.events.push(SessionEvent::Refused {
+                    asset: self.asset.clone(),
+                    reason: reason.to_string(),
+                });
+            }
+            None => {}
+        }
+    }
+
+    /// Send an `InstructionStatusUpdate`.
+    fn status(&mut self, instruction: Id, status: InstructionStatus, now: OffsetDateTime) {
+        if let Err(error) = self.rm.instruction_status(instruction, status, utc(now)) {
+            self.events.push(SessionEvent::Noted(format!(
+                "{status:?} for {instruction} not sent: {error}"
+            )));
+        }
+        self.pump(now);
+    }
+
+    /// Send one message, saying so where s2-kit refused it.
+    ///
+    /// A refusal here is this side's bug — a status before a selection, a
+    /// description s2-kit's validator finds wrong — and the right place to learn
+    /// about it is the log, not a peer's `INVALID_CONTENT`.
+    fn send(&mut self, now: OffsetDateTime, message: Message) {
+        let kind: MessageKind = message.kind();
+        if let Err(error) = self.rm.send(message, utc(now)) {
+            self.events.push(SessionEvent::Noted(format!(
+                "our {kind:?} was not sent: {error}"
+            )));
         }
     }
 
@@ -503,12 +534,13 @@ impl Session {
     /// A no-op until the CEM has chosen a control type: a status before the
     /// selection is a message about a description the manager has not been sent.
     pub fn report(&mut self, report: &Report, now: OffsetDateTime) {
-        self.advance(now);
-        let SessionState::Active(control) = self.state else {
+        self.on_timeout(now);
+        let Some(control) = self.active else {
             return;
         };
         if let Some(power) = report.power {
-            self.outbox.push_back(
+            self.send(
+                now,
                 PowerMeasurement::builder()
                     .measurement_timestamp(utc(now))
                     .values(vec![PowerValue {
@@ -524,7 +556,7 @@ impl Session {
             return;
         }
         if let Some(fill) = report.fill {
-            self.outbox.push_back(frbc::StorageStatus::new(fill).into());
+            self.send(now, frbc::StorageStatus::new(fill).into());
         }
         self.report_modes(report, now);
     }
@@ -585,7 +617,7 @@ impl Session {
             // *sequence* rather than a rate — see `progress`.
             Offer::Envelope(_) | Offer::Programme(_) => return,
         };
-        self.outbox.push_back(message);
+        self.send(now, message);
     }
 
     /// Which operation mode a measured power puts this resource in, and how far
@@ -653,10 +685,11 @@ impl Session {
             return;
         }
         let previous = self.active_mode.replace(mode);
-        if !self.state.is_active() {
+        if self.active.is_none() {
             return;
         }
-        self.outbox.push_back(
+        self.send(
+            now,
             ombc::Status {
                 active_operation_mode_id: mode,
                 previous_operation_mode_id: previous,
@@ -677,20 +710,23 @@ impl Session {
     /// the boring one: an appliance **waiting** is exactly what a CEM has to see
     /// to schedule it, and the status an implementation forgets to send.
     ///
-    /// `progress` is how far into the sequence it is, where it is running.
+    /// `progress` is how far into the sequence it is, and S2 requires it while the
+    /// programme is `EXECUTING` (`S2-PPBC-005`). A status without it is not sent,
+    /// and the session reports it as [`SessionEvent::Noted`].
     pub fn programme_is(
         &mut self,
         status: ppbc::PowerSequenceStatus,
         progress: Option<s2_kit::types::Duration>,
+        now: OffsetDateTime,
     ) {
         let Offer::Programme(d) = &self.offer else {
             return;
         };
-        if !self.state.is_active() {
+        if self.active.is_none() {
             return;
         }
         let message = profile_status(d, status, progress);
-        self.outbox.push_back(message.into());
+        self.send(now, message.into());
     }
 
     /// Tell the CEM what became of an instruction it sent.
@@ -706,285 +742,69 @@ impl Session {
         status: InstructionStatus,
         now: OffsetDateTime,
     ) {
-        if !self.state.is_active() {
+        if self.active.is_none() {
             return;
         }
-        self.outbox.push_back(
-            InstructionStatusUpdate::builder()
-                .instruction_id(instruction)
-                .status_type(status)
-                .timestamp(utc(now))
-                .build()
-                .into(),
-        );
+        self.status(instruction, status, now);
     }
 
     /// The commodity this resource's power is measured in.
-    fn quantity(&self) -> s2_kit::types::common::CommodityQuantity {
-        self.details
-            .provides_power_measurement_types
-            .first()
-            .copied()
-            .unwrap_or(s2_kit::types::common::CommodityQuantity::ElectricPower3PhaseSymmetric)
+    const fn quantity(&self) -> CommodityQuantity {
+        self.quantity
     }
+}
 
-    /// Handle one message, returning the `ReceptionStatus` it earns.
-    fn handle(
-        &mut self,
-        message: &Message,
-        now: OffsetDateTime,
-    ) -> (ReceptionStatusValues, Option<String>) {
-        match (&self.state, message) {
-            (SessionState::AwaitingHandshake, Message::Handshake(_)) => {
-                self.state = SessionState::AwaitingVersion;
-                (ReceptionStatusValues::Ok, None)
-            }
-            (SessionState::AwaitingVersion, Message::HandshakeResponse(response)) => {
-                if response.selected_protocol_version == ours() {
-                    self.outbox.push_back(self.details.clone().into());
-                    self.state = SessionState::AwaitingControlType;
-                    (ReceptionStatusValues::Ok, None)
-                } else {
-                    let reason = CloseReason::UnsupportedVersion {
-                        selected: response.selected_protocol_version.as_str().to_owned(),
-                    };
-                    let label = reason.to_string();
-                    self.close(reason);
-                    (ReceptionStatusValues::InvalidContent, Some(label))
-                }
-            }
-            (
-                SessionState::AwaitingControlType | SessionState::Active(_),
-                Message::SelectControlType(select),
-            ) => self.select(select.control_type),
-            (SessionState::Active(_), Message::RevokeObject(revoke)) => self.revoke(revoke, now),
-            (SessionState::Active(_), _) => self.instructed(message, now),
-            (state, message) => {
-                // Out of order. The session ends rather than guessing: S2's
-                // handshake is what fixes the encoding, and a message that
-                // arrives before it is a message this side may be reading under
-                // the wrong version of the schema.
-                let reason = CloseReason::OutOfOrder {
-                    kind: kind_of(message),
-                    state: name_of(state),
-                };
-                let label = reason.to_string();
-                self.close(reason);
-                (ReceptionStatusValues::InvalidContent, Some(label))
-            }
+/// What an instruction asks of this resource, in ems's units.
+///
+/// `None` for a message that is not an instruction for this offer — a
+/// `PowerForecast`, say, which a CEM may send and this RM has no use for.
+fn translate(
+    offer: &Offer,
+    ratings: Ratings,
+    message: &Message,
+) -> Option<Result<(Id, Instructed), InstructError>> {
+    // The signed power an FRBC factor implies, against the ratings the caller gave
+    // this session — one arithmetic with `instruct`, so a session and a planner
+    // cannot disagree about what a factor meant.
+    let power = |direction: instruct::Direction, factor: f64| match direction {
+        instruct::Direction::In => Power::new(ratings.charge.get() * factor),
+        instruct::Direction::Out => Power::new(-ratings.discharge.get() * (1.0 - factor)),
+    };
+    Some(match (offer, message) {
+        (Offer::Battery(d), Message::FrbcInstruction(i)) => {
+            instruct::actuator_factor(&d.actuator, &d.charge, Some(&d.discharge), i)
+                .map(|(id, dir, f)| (id, Instructed::Power(power(dir, f))))
         }
-    }
-
-    /// The CEM chose a control type — or chose to stop driving.
-    ///
-    /// Handled in **both** the selecting and the active state, because S2 lets a
-    /// manager change its mind and the two interesting cases are the same
-    /// message: re-selecting what is already running is idempotent, and
-    /// `NO_SELECTION` is a manager letting go.
-    fn select(&mut self, selected: ControlType) -> (ReceptionStatusValues, Option<String>) {
-        let offered = self.offer.control_type();
-        if selected == ControlType::NoSelection {
-            // Not an error in either state, and not a close. The connection
-            // stays up — a manager that is not driving may still want the
-            // measurements and forecasts S2 keeps flowing — and the resource
-            // goes back to the household's own plan.
-            let was_active = matches!(self.state, SessionState::Active(_));
-            self.pending.clear();
-            self.state = SessionState::AwaitingControlType;
-            self.active_mode = None;
-            if was_active {
-                self.events.push(SessionEvent::Released);
-            }
-            return (ReceptionStatusValues::Ok, None);
+        (Offer::Ev(d), Message::FrbcInstruction(i)) => {
+            instruct::actuator_factor(&d.actuator, &d.charge, d.discharge.as_ref(), i).and_then(
+                |(id, _, f)| {
+                    let r = d
+                        .power_range(&i.operation_mode)
+                        .ok_or(InstructError::UnknownOperationMode)?;
+                    Ok((
+                        id,
+                        Instructed::Power(Power::new(
+                            r.start_of_range + f * (r.end_of_range - r.start_of_range),
+                        )),
+                    ))
+                },
+            )
         }
-        if selected == offered {
-            self.outbox.push_back(self.offer.system_description());
-            self.state = SessionState::Active(offered);
-            self.events.push(SessionEvent::Ready(offered));
-            return (ReceptionStatusValues::Ok, None);
+        (Offer::Dhw(d), Message::FrbcInstruction(i)) => {
+            instruct::actuator_factor(&d.actuator, &d.heat, None, i)
+                .map(|(id, dir, f)| (id, Instructed::Power(power(dir, f))))
         }
-        let reason = CloseReason::UnofferedControlType { selected, offered };
-        let label = reason.to_string();
-        self.close(reason);
-        (ReceptionStatusValues::InvalidContent, Some(label))
-    }
-
-    /// The CEM withdrew something it had sent.
-    ///
-    /// Only instructions matter here, and only ones still **waiting**: one
-    /// already carried out is not revocable — it is a thing that happened, and
-    /// the honest answer is the `Aborted` the arbiter's own override path
-    /// already sends. A revocation for an identifier this session is not holding
-    /// is answered `OK` rather than refused, because a manager withdrawing
-    /// something it is unsure about is being careful rather than wrong.
-    ///
-    fn revoke(
-        &mut self,
-        revoke: &RevokeObject,
-        now: OffsetDateTime,
-    ) -> (ReceptionStatusValues, Option<String>) {
-        let instruction = matches!(
-            revoke.object_type,
-            RevokableObjects::FrbcInstruction
-                | RevokableObjects::OmbcInstruction
-                | RevokableObjects::PebcInstruction
-                | RevokableObjects::DdbcInstruction
-                | RevokableObjects::PpbcScheduleInstruction
-        );
-        if !instruction {
-            return (ReceptionStatusValues::Ok, None);
+        (Offer::HeatPump(d), Message::OmbcInstruction(i)) => {
+            instruct::heat_pump_state(d, i).map(|s| (i.id, Instructed::SgReady(s)))
         }
-        if let Some(i) = self
-            .pending
-            .iter()
-            .position(|s| s.instruction == revoke.object_id)
-        {
-            self.pending.remove(i);
-            self.outbox.push_back(
-                InstructionStatusUpdate::builder()
-                    .instruction_id(revoke.object_id)
-                    .status_type(InstructionStatus::Revoked)
-                    .timestamp(utc(now))
-                    .build()
-                    .into(),
-            );
+        (Offer::Programme(d), Message::PpbcScheduleInstruction(i)) => {
+            instruct::programme_start(d, i).map(|at| (i.id, Instructed::Start(at)))
         }
-        (ReceptionStatusValues::Ok, None)
-    }
-
-    /// An instruction on an active session.
-    fn instructed(
-        &mut self,
-        message: &Message,
-        now: OffsetDateTime,
-    ) -> (ReceptionStatusValues, Option<String>) {
-        // The signed power an FRBC factor implies, against the ratings the
-        // caller gave this session — one arithmetic with `instruct`, so a
-        // session and a planner cannot disagree about what a factor meant.
-        let power = |direction: instruct::Direction, factor: f64| match direction {
-            instruct::Direction::In => Power::new(self.ratings.charge.get() * factor),
-            instruct::Direction::Out => Power::new(-self.ratings.discharge.get() * (1.0 - factor)),
-        };
-        let decoded: Result<(Id, Instructed), InstructError> = match (&self.offer, message) {
-            (Offer::Battery(d), Message::FrbcInstruction(i)) => {
-                instruct::actuator_factor(&d.actuator, &d.charge, Some(&d.discharge), i)
-                    .map(|(id, dir, f)| (id, Instructed::Power(power(dir, f))))
-            }
-            (Offer::Ev(d), Message::FrbcInstruction(i)) => {
-                instruct::actuator_factor(&d.actuator, &d.charge, d.discharge.as_ref(), i).and_then(
-                    |(id, _, f)| {
-                        let r = d
-                            .power_range(&i.operation_mode)
-                            .ok_or(InstructError::UnknownOperationMode)?;
-                        Ok((
-                            id,
-                            Instructed::Power(Power::new(
-                                r.start_of_range + f * (r.end_of_range - r.start_of_range),
-                            )),
-                        ))
-                    },
-                )
-            }
-            (Offer::Dhw(d), Message::FrbcInstruction(i)) => {
-                instruct::actuator_factor(&d.actuator, &d.heat, None, i)
-                    .map(|(id, dir, f)| (id, Instructed::Power(power(dir, f))))
-            }
-            (Offer::HeatPump(d), Message::OmbcInstruction(i)) => {
-                instruct::heat_pump_state(d, i).map(|s| (i.id, Instructed::SgReady(s)))
-            }
-            (Offer::Programme(d), Message::PpbcScheduleInstruction(i)) => {
-                instruct::programme_start(d, i).map(|at| (i.id, Instructed::Start(at)))
-            }
-            (Offer::Envelope(_), Message::PebcInstruction(i)) => {
-                Ok((i.id, Instructed::Envelope(i.clone())))
-            }
-            // Everything else on an active session is either a message a CEM may
-            // legitimately send and this RM has nothing to do with, or one it
-            // may not. Both are answered `OK` and ignored: refusing a
-            // `PowerForecast` because we do not use one would be a Resource
-            // Manager insisting a manager stop being helpful.
-            _ => return (ReceptionStatusValues::Ok, None),
-        };
-
-        match decoded {
-            Ok((instruction, wanted)) => {
-                // Accepted first, always: the instruction is well formed and
-                // names something this resource described, whenever it is for.
-                self.outbox.push_back(
-                    InstructionStatusUpdate::builder()
-                        .instruction_id(instruction)
-                        .status_type(InstructionStatus::Accepted)
-                        .timestamp(utc(now))
-                        .build()
-                        .into(),
-                );
-                let at = execution_time(message).unwrap_or(now);
-                let s = Scheduled {
-                    at,
-                    wanted,
-                    instruction,
-                };
-                if at <= now {
-                    // "In the past means as soon as possible."
-                    self.start(s, now);
-                } else if self.pending.len() >= MAX_PENDING {
-                    let label = format!(
-                        "this resource is already holding {MAX_PENDING} scheduled instructions"
-                    );
-                    self.outbox.push_back(
-                        InstructionStatusUpdate::builder()
-                            .instruction_id(instruction)
-                            .status_type(InstructionStatus::Rejected)
-                            .timestamp(utc(now))
-                            .build()
-                            .into(),
-                    );
-                    return (ReceptionStatusValues::TemporaryError, Some(label));
-                } else {
-                    // Kept in time order, so `advance` can stop at the first one
-                    // that is not due and a schedule is carried out in the
-                    // order it describes rather than the order it arrived.
-                    let i = self.pending.partition_point(|p| p.at <= at);
-                    self.pending.insert(i, s);
-                }
-                (ReceptionStatusValues::Ok, None)
-            }
-            Err(reason) => {
-                let label = reason.to_string();
-                if let Some(id) = instruction_id(message) {
-                    self.outbox.push_back(
-                        InstructionStatusUpdate::builder()
-                            .instruction_id(id)
-                            .status_type(InstructionStatus::Rejected)
-                            .timestamp(utc(now))
-                            .build()
-                            .into(),
-                    );
-                }
-                self.events.push(SessionEvent::Refused {
-                    asset: self.asset.clone(),
-                    reason,
-                });
-                (ReceptionStatusValues::InvalidContent, Some(label))
-            }
+        (Offer::Envelope(_), Message::PebcInstruction(i)) => {
+            Ok((i.id, Instructed::Envelope(i.clone())))
         }
-    }
-
-    fn close(&mut self, reason: CloseReason) {
-        // A schedule belongs to the manager that made it. One that has gone —
-        // or has been refused — must not go on moving a household's battery
-        // from a queue nobody can revoke, which is the § 14a failsafe's own
-        // failure mode with the ownership reversed.
-        self.pending.clear();
-        self.events.push(SessionEvent::Closed(reason.clone()));
-        self.state = SessionState::Closed(reason);
-    }
-
-    /// How many accepted instructions are waiting for their moment.
-    #[must_use]
-    pub fn scheduled(&self) -> usize {
-        self.pending.len()
-    }
+        _ => return None,
+    })
 }
 
 /// What a resource can move, so a measured power can be read back as a fraction
@@ -1017,65 +837,6 @@ impl Ratings {
     #[must_use]
     pub const fn both(charge: Power, discharge: Power) -> Self {
         Self { charge, discharge }
-    }
-}
-
-/// The instruction identifier a message carries, where it is one.
-fn instruction_id(message: &Message) -> Option<Id> {
-    match message {
-        Message::FrbcInstruction(i) => Some(i.id),
-        Message::OmbcInstruction(i) => Some(i.id),
-        Message::PebcInstruction(i) => Some(i.id),
-        Message::PpbcScheduleInstruction(i) => Some(i.id),
-        Message::DdbcInstruction(i) => Some(i.id),
-        _ => None,
-    }
-}
-
-/// When an instruction says it should start.
-///
-/// Every control type spells the field the same way and means the same thing by
-/// it — *"in the past means as soon as possible"* — so this is the one place
-/// that reads it. A `PPBC.ScheduleInstruction` is deliberately **not** here: its
-/// execution time is the whole of what it decides and it travels in the event as
-/// [`Instructed::Start`], for the planner to place rather than the session to
-/// wait out. A dishwasher is scheduled, not switched.
-fn execution_time(message: &Message) -> Option<OffsetDateTime> {
-    let at = match message {
-        Message::FrbcInstruction(i) => i.execution_time,
-        Message::OmbcInstruction(i) => i.execution_time,
-        Message::PebcInstruction(i) => i.execution_time,
-        Message::DdbcInstruction(i) => i.execution_time,
-        _ => return None,
-    };
-    OffsetDateTime::try_from(at).ok()
-}
-
-/// A message's name, for a diagnostic a human will read.
-fn kind_of(message: &Message) -> &'static str {
-    match message {
-        Message::Handshake(_) => "Handshake",
-        Message::HandshakeResponse(_) => "HandshakeResponse",
-        Message::SelectControlType(_) => "SelectControlType",
-        Message::ResourceManagerDetails(_) => "ResourceManagerDetails",
-        Message::FrbcInstruction(_) => "FRBC.Instruction",
-        Message::OmbcInstruction(_) => "OMBC.Instruction",
-        Message::PebcInstruction(_) => "PEBC.Instruction",
-        Message::PpbcScheduleInstruction(_) => "PPBC.ScheduleInstruction",
-        Message::RevokeObject(_) => "RevokeObject",
-        _ => "message",
-    }
-}
-
-/// A state's name, for the same diagnostic.
-const fn name_of(state: &SessionState) -> &'static str {
-    match state {
-        SessionState::Idle => "not yet opened",
-        SessionState::AwaitingHandshake => "waiting for the CEM's handshake",
-        SessionState::AwaitingVersion => "waiting for a protocol version",
-        SessionState::AwaitingControlType => "waiting for a control type",
-        SessionState::Active(_) => "active",
-        SessionState::Closed(_) => "closed",
     }
 }
 
@@ -1117,7 +878,10 @@ mod tests {
     use crate::resource_manager_details;
     use ems_core::asset::{Asset, AssetMeta, Battery, Capabilities, HeatPump, HeatPumpControl};
     use ems_core::prelude::{CircuitId, Energy, PhaseConnection, PhaseMode, Soc};
-    use s2_kit::types::common::{HandshakeResponse, SelectControlType};
+    use s2_kit::types::common::{
+        EnergyManagementRole, Handshake, HandshakeResponse, ReceptionStatus, ReceptionStatusValues,
+        RevokableObjects, RevokeObject, SelectControlType,
+    };
     use time::macros::datetime;
 
     const T0: OffsetDateTime = datetime!(2026-01-15 12:00 UTC);
@@ -1205,7 +969,7 @@ mod tests {
                     execution_time: utc(T0),
                     abnormal_condition: false,
                 };
-                session.on_message(&instruction.into(), T0);
+                session.on_message(instruction.into(), T0);
                 assert!(session.drain().iter().any(|event| matches!(event, SessionEvent::Instructed {wanted: Instructed::Power(p), ..} if *p == expected)));
                 assert_eq!(session.activity(expected), Some((mode_id, factor)));
             }
@@ -1213,17 +977,31 @@ mod tests {
         assert_eq!(session.activity(Power::ZERO), None);
     }
 
-    /// Everything the session sent, drained.
+    /// What the session told the household, without its protocol notes.
+    ///
+    /// Jumping the clock past an instruction's time also expires the
+    /// acknowledgements a scripted manager never sends, and the session notes
+    /// those; what these tests ask is whether the household was moved.
+    fn acted(session: &mut Session) -> Vec<SessionEvent> {
+        session
+            .drain()
+            .into_iter()
+            .filter(|e| !matches!(e, SessionEvent::Noted(_)))
+            .collect()
+    }
+
+    /// Everything the session sent, drained and decoded back.
     fn sent(session: &mut Session) -> Vec<Message> {
         let mut out = Vec::new();
         while let Some(m) = session.poll_transmit() {
-            out.push(m);
+            out.push(s2_kit::codec::decode(&m.text).expect("what we send decodes"));
         }
         out
     }
 
+    /// The version every deployed CEM still negotiates.
     fn version() -> s2_kit::types::ProtocolVersion {
-        ours()
+        s2_kit::types::ProtocolVersion::V0_0_2_BETA
     }
 
     /// The CEM's own handshake. S2 makes its version list *optional* — the RM is
@@ -1241,18 +1019,18 @@ mod tests {
 
     /// Drive the handshake to the point where a CEM may instruct.
     fn negotiate(session: &mut Session, control: ControlType) -> Vec<Message> {
-        session.open();
+        session.open(T0);
         let opening = sent(session);
-        session.on_message(&cem_handshake(), T0);
+        session.on_message(cem_handshake(), T0);
         session.on_message(
-            &HandshakeResponse::builder()
+            HandshakeResponse::builder()
                 .selected_protocol_version(version())
                 .build()
                 .into(),
             T0,
         );
         session.on_message(
-            &SelectControlType {
+            SelectControlType {
                 control_type: control,
                 message_id: Id::generate(),
             }
@@ -1273,7 +1051,7 @@ mod tests {
         let (mut session, _) = battery_session();
         assert_eq!(*session.state(), SessionState::Idle);
 
-        session.open();
+        session.open(T0);
         let opening = sent(&mut session);
         assert!(
             matches!(opening.as_slice(), [Message::Handshake(h)]
@@ -1281,19 +1059,19 @@ mod tests {
                     && h.supported_protocol_versions.as_ref().is_some_and(|v| !v.is_empty())),
             "the RM speaks first, and its handshake is the one that must list versions: {opening:?}"
         );
-        assert_eq!(*session.state(), SessionState::AwaitingHandshake);
+        assert_eq!(*session.state(), SessionState::Handshaking);
 
-        session.on_message(&cem_handshake(), T0);
-        assert_eq!(*session.state(), SessionState::AwaitingVersion);
+        session.on_message(cem_handshake(), T0);
+        assert_eq!(*session.state(), SessionState::Handshaking);
 
         session.on_message(
-            &HandshakeResponse::builder()
+            HandshakeResponse::builder()
                 .selected_protocol_version(version())
                 .build()
                 .into(),
             T0,
         );
-        assert_eq!(*session.state(), SessionState::AwaitingControlType);
+        assert_eq!(*session.state(), SessionState::Connected);
         let after_version = sent(&mut session);
         assert!(
             after_version
@@ -1303,7 +1081,7 @@ mod tests {
         );
 
         session.on_message(
-            &SelectControlType {
+            SelectControlType {
                 control_type: ControlType::FillRateBasedControl,
                 message_id: Id::generate(),
             }
@@ -1312,7 +1090,7 @@ mod tests {
         );
         assert_eq!(
             *session.state(),
-            SessionState::Active(ControlType::FillRateBasedControl)
+            SessionState::ControlTypeSelected(ControlType::FillRateBasedControl)
         );
         let after_select = sent(&mut session);
         assert!(
@@ -1334,10 +1112,10 @@ mod tests {
     #[test]
     fn every_message_is_acknowledged_except_an_acknowledgement() {
         let (mut session, _) = battery_session();
-        session.open();
+        session.open(T0);
         let _ = sent(&mut session);
 
-        session.on_message(&cem_handshake(), T0);
+        session.on_message(cem_handshake(), T0);
         let out = sent(&mut session);
         assert!(
             out.iter().any(
@@ -1347,7 +1125,7 @@ mod tests {
         );
 
         session.on_message(
-            &ReceptionStatus {
+            ReceptionStatus {
                 subject_message_id: Id::generate(),
                 status: ReceptionStatusValues::Ok,
                 diagnostic_label: None,
@@ -1362,15 +1140,15 @@ mod tests {
     }
 
     /// A CEM that selects a control type this resource does not offer is
-    /// refused, and told which one it should have asked for.
+    /// refused, and may choose again: the session stays up.
     #[test]
-    fn a_control_type_nobody_offered_ends_the_session_and_says_what_was_offered() {
+    fn a_control_type_nobody_offered_is_refused_and_the_manager_may_choose_again() {
         let (mut session, _) = battery_session();
-        session.open();
+        session.open(T0);
         let _ = sent(&mut session);
-        session.on_message(&cem_handshake(), T0);
+        session.on_message(cem_handshake(), T0);
         session.on_message(
-            &HandshakeResponse::builder()
+            HandshakeResponse::builder()
                 .selected_protocol_version(version())
                 .build()
                 .into(),
@@ -1379,26 +1157,40 @@ mod tests {
         let _ = sent(&mut session);
 
         session.on_message(
-            &SelectControlType {
+            SelectControlType {
                 control_type: ControlType::PowerProfileBasedControl,
                 message_id: Id::generate(),
             }
             .into(),
             T0,
         );
-        assert!(matches!(
-            session.state(),
-            SessionState::Closed(CloseReason::UnofferedControlType {
-                offered: ControlType::FillRateBasedControl,
-                ..
-            })
-        ));
+        assert_eq!(*session.state(), SessionState::Connected);
         let out = sent(&mut session);
         assert!(
             out.iter().any(|m| matches!(m, Message::ReceptionStatus(r)
                 if r.status == ReceptionStatusValues::InvalidContent
-                && r.diagnostic_label.as_ref().is_some_and(|l| l.contains("FillRateBasedControl")))),
-            "the refusal has to name what was on offer, or a CEM cannot correct itself: {out:?}"
+                && r.diagnostic_label.as_ref().is_some_and(|l| l.contains("S2-RMD-001")))),
+            "the refusal says which rule it broke: {out:?}"
+        );
+        assert!(
+            session
+                .drain()
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Refused { .. })),
+            "the household sees the refusal too"
+        );
+
+        session.on_message(
+            SelectControlType {
+                control_type: ControlType::FillRateBasedControl,
+                message_id: Id::generate(),
+            }
+            .into(),
+            T0,
+        );
+        assert_eq!(
+            *session.state(),
+            SessionState::ControlTypeSelected(ControlType::FillRateBasedControl)
         );
     }
 
@@ -1407,11 +1199,11 @@ mod tests {
     #[test]
     fn a_version_that_was_never_offered_is_refused() {
         let (mut session, _) = battery_session();
-        session.open();
+        session.open(T0);
         let _ = sent(&mut session);
-        session.on_message(&cem_handshake(), T0);
+        session.on_message(cem_handshake(), T0);
         session.on_message(
-            &HandshakeResponse::builder()
+            HandshakeResponse::builder()
                 .selected_protocol_version(s2_kit::types::ProtocolVersion::new("9.9.9"))
                 .build()
                 .into(),
@@ -1433,7 +1225,7 @@ mod tests {
 
         let id = Id::generate();
         session.on_message(
-            &frbc::Instruction {
+            frbc::Instruction {
                 id,
                 message_id: Id::generate(),
                 actuator_id: description.actuator,
@@ -1485,7 +1277,7 @@ mod tests {
         let id = Id::generate();
         let later = T0 + time::Duration::hours(2);
         session.on_message(
-            &frbc::Instruction {
+            frbc::Instruction {
                 id,
                 message_id: Id::generate(),
                 actuator_id: description.actuator,
@@ -1525,7 +1317,7 @@ mod tests {
         let id = Id::generate();
         let later = T0 + time::Duration::hours(2);
         session.on_message(
-            &frbc::Instruction {
+            frbc::Instruction {
                 id,
                 message_id: Id::generate(),
                 actuator_id: description.actuator,
@@ -1542,10 +1334,10 @@ mod tests {
         let _ = sent(&mut session);
 
         // A minute early is still early.
-        session.advance(later - time::Duration::minutes(1));
-        assert_eq!(session.drain(), vec![]);
+        session.on_timeout(later - time::Duration::minutes(1));
+        assert_eq!(acted(&mut session), vec![]);
 
-        session.advance(later);
+        session.on_timeout(later);
         assert_eq!(
             session.drain(),
             vec![SessionEvent::Instructed {
@@ -1578,7 +1370,7 @@ mod tests {
         let _ = negotiate(&mut session, ControlType::FillRateBasedControl);
         let later = T0 + time::Duration::hours(2);
         session.on_message(
-            &frbc::Instruction {
+            frbc::Instruction {
                 id: Id::generate(),
                 message_id: Id::generate(),
                 actuator_id: description.actuator,
@@ -1595,7 +1387,7 @@ mod tests {
         let _ = sent(&mut session);
 
         session.on_message(
-            &SelectControlType::builder()
+            SelectControlType::builder()
                 .control_type(ControlType::NoSelection)
                 .build()
                 .into(),
@@ -1612,16 +1404,16 @@ mod tests {
             "the connection stays up: a manager that is not driving may still \
              want the measurements S2 keeps flowing"
         );
-        session.advance(later);
+        session.on_timeout(later);
         assert_eq!(
-            session.drain(),
+            acted(&mut session),
             vec![],
             "nothing it was holding moves the household afterwards"
         );
 
         // …and it can pick the resource up again without reconnecting.
         session.on_message(
-            &SelectControlType::builder()
+            SelectControlType::builder()
                 .control_type(ControlType::FillRateBasedControl)
                 .build()
                 .into(),
@@ -1648,7 +1440,7 @@ mod tests {
         let id = Id::generate();
         let later = T0 + time::Duration::hours(2);
         session.on_message(
-            &frbc::Instruction {
+            frbc::Instruction {
                 id,
                 message_id: Id::generate(),
                 actuator_id: description.actuator,
@@ -1665,7 +1457,7 @@ mod tests {
         let _ = sent(&mut session);
 
         session.on_message(
-            &RevokeObject::builder()
+            RevokeObject::builder()
                 .object_type(RevokableObjects::FrbcInstruction)
                 .object_id(id)
                 .build()
@@ -1681,9 +1473,9 @@ mod tests {
             "`Revoked` is the status S2 has for this: {out:?}"
         );
 
-        session.advance(later);
+        session.on_timeout(later);
         assert_eq!(
-            session.drain(),
+            acted(&mut session),
             vec![],
             "and a withdrawn instruction does not move the household afterwards"
         );
@@ -1697,7 +1489,7 @@ mod tests {
         let instruct = |session: &mut Session, n: i64| -> Id {
             let id = Id::generate();
             session.on_message(
-                &frbc::Instruction {
+                frbc::Instruction {
                     id,
                     message_id: Id::generate(),
                     actuator_id: description.actuator,
@@ -1792,7 +1584,7 @@ mod tests {
 
         let id = Id::generate();
         session.on_message(
-            &frbc::Instruction {
+            frbc::Instruction {
                 id,
                 message_id: Id::generate(),
                 actuator_id: Id::generate(),
@@ -1805,19 +1597,22 @@ mod tests {
             T0,
         );
 
-        assert_eq!(
-            session.drain(),
-            vec![SessionEvent::Refused {
-                asset: AssetId::new("battery").unwrap(),
-                reason: InstructError::UnknownActuator,
-            }]
+        let events = session.drain();
+        assert!(
+            matches!(events.as_slice(), [SessionEvent::Refused { reason, .. }] if reason.contains("S2-FRBC-003")),
+            "{events:?}"
         );
         let out = sent(&mut session);
         assert!(
-            out.iter()
-                .any(|m| matches!(m, Message::InstructionStatusUpdate(u)
-                if u.instruction_id == id && u.status_type == InstructionStatus::Rejected)),
-            "{out:?}"
+            out.iter().any(|m| matches!(m, Message::ReceptionStatus(r)
+                if r.status == ReceptionStatusValues::InvalidContent)),
+            "refused on the wire: {out:?}"
+        );
+        assert!(
+            !out.iter().any(
+                |m| matches!(m, Message::InstructionStatusUpdate(u) if u.instruction_id == id)
+            ),
+            "an instruction that was never read has no decision to report: {out:?}"
         );
     }
 
@@ -1867,7 +1662,7 @@ mod tests {
     #[test]
     fn nothing_is_reported_before_a_control_type_is_chosen() {
         let (mut session, _) = battery_session();
-        session.open();
+        session.open(T0);
         let _ = sent(&mut session);
         session.report(
             &Report {
@@ -1996,7 +1791,7 @@ mod tests {
             "{measured:?}"
         );
 
-        session.programme_is(ppbc::PowerSequenceStatus::NotScheduled, None);
+        session.programme_is(ppbc::PowerSequenceStatus::NotScheduled, None, T0);
         let waiting = sent(&mut session);
         let status = waiting
             .iter()
@@ -2012,7 +1807,19 @@ mod tests {
         );
         assert_eq!(status.sequence_container_id, description.container);
 
-        session.programme_is(ppbc::PowerSequenceStatus::Executing, None);
+        // A running programme says how far in it is (`S2-PPBC-005`); one that
+        // does not is this side's bug, reported here rather than sent.
+        session.programme_is(ppbc::PowerSequenceStatus::Executing, None, T0);
+        assert_eq!(sent(&mut session), Vec::<Message>::new());
+        assert!(
+            session
+                .drain()
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Noted(n) if n.contains("S2-PPBC-005")))
+        );
+
+        let ten_minutes = s2_kit::types::Duration::from_secs(600);
+        session.programme_is(ppbc::PowerSequenceStatus::Executing, Some(ten_minutes), T0);
         let running = sent(&mut session);
         let status = running
             .iter()
@@ -2033,10 +1840,10 @@ mod tests {
     #[test]
     fn a_message_before_the_handshake_ends_the_session() {
         let (mut session, _) = battery_session();
-        session.open();
+        session.open(T0);
         let _ = sent(&mut session);
         session.on_message(
-            &SelectControlType {
+            SelectControlType {
                 control_type: ControlType::FillRateBasedControl,
                 message_id: Id::generate(),
             }
@@ -2045,7 +1852,7 @@ mod tests {
         );
         assert!(matches!(
             session.state(),
-            SessionState::Closed(CloseReason::OutOfOrder { .. })
+            SessionState::Closed(CloseReason::ProtocolError(_))
         ));
     }
 
@@ -2066,7 +1873,7 @@ mod tests {
             T0,
         );
         session.on_message(
-            &frbc::Instruction {
+            frbc::Instruction {
                 id: Id::generate(),
                 message_id: Id::generate(),
                 actuator_id: description.actuator,

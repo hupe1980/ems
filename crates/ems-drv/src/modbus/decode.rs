@@ -15,6 +15,7 @@
 use ems_core::prelude::{Energy, Measurement, Power, Soc};
 use sunspec::Model;
 use sunspec::models::model103::Model103;
+use sunspec::models::model124::Model124;
 use sunspec::models::model203::Model203;
 use sunspec::models::model701::Model701;
 use sunspec::models::model802::Model802;
@@ -61,6 +62,7 @@ pub(crate) fn fold(id: u16, regs: &[u16], into: &mut Measurement) {
         101..=103 => inverter(regs, into),
         201..=204 => meter(regs, into),
         802 => battery(regs, into),
+        124 => storage_basic(regs, into),
         701 => der(regs, into),
         _ => {}
     }
@@ -108,6 +110,30 @@ fn battery(regs: &[u16], into: &mut Measurement) {
         return;
     }
     into.soc = Soc::new(scaled(i64::from(m.soc), m.soc_sf) / 100.0).ok();
+}
+
+/// Model 124: basic storage controls, whose `ChaState` is the state of charge
+/// in per cent of `WChaMax`'s capacity, scaled by `ChaState_SF`.
+///
+/// Read only where model 802 has not already said: 802 is the battery model
+/// proper, and a device that publishes both and disagrees is believed in the
+/// newer one. `ChaState` is optional in the model, so a device that leaves it
+/// unimplemented (`0xFFFF`) or without a scale factor reports no state of charge
+/// rather than a guessed one.
+fn storage_basic(regs: &[u16], into: &mut Measurement) {
+    if into.soc.is_some() {
+        return;
+    }
+    let Ok(m) = Model124::parse(regs) else {
+        return;
+    };
+    let (Some(state), Some(sf)) = (m.cha_state, m.cha_state_sf) else {
+        return;
+    };
+    if state == u16::MAX || !SCALE_FACTOR_RANGE.contains(&sf) {
+        return;
+    }
+    into.soc = Soc::new(scaled(i64::from(state), sf) / 100.0).ok();
 }
 
 /// Model 701 reports active power and throttling as a percentage of maximum

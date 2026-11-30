@@ -3104,6 +3104,7 @@ version = "0.11.0"
 dependencies = [
  "eebus",
  "ems-core",
+ "ems-drv",
  "ems-grid",
  "ems-sim",
  "matter-kit",
@@ -4844,9 +4845,9 @@ dependencies = [
 
 [[package]]
 name = "mbus-kit"
-version = "0.2.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "358c4e6b61854f89fac003845b48adfaf6998994263b334f3757cc0aaeaf6c4a"
+checksum = "fdf68caa737bcaf93a08d12d85ddee32fbc8c0b5066c4eb914373da58c61c794"
 
 [[package]]
 name = "md-5"
@@ -6466,9 +6467,9 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s2-kit"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29820c57399d176c5a46acd9fa9904dbaa99706c28411ed0524bf0861cf07cfd"
+checksum = "cd2f0c8ce6fd835e82a1a4dac07358b8c43e9afe7c7cb25667a57a922edb112c"
 dependencies = [
  "base64 0.23.1",
  "bon",
@@ -7339,7 +7340,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -576,3 +576,6 @@ pre.mermaid svg { max-width: 100%; height: auto; }
   .home-simulators article > :is(.solar-panel, .peak-console):not([hidden]) ~ details:not([hidden], .solar-assumptions) { grid-row: 4; }
   .home-simulators article > :is(.solar-assumptions, .peak-guide, a) { grid-column: 1; align-self: start; }
 }
+
+/* Experimental status line on the home page */
+.status-note { display: inline-block; margin: 0 0 .75rem; padding: .15rem .6rem; border: 1px solid currentColor; border-radius: 999px; font-size: .8rem; opacity: .8; }

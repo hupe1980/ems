@@ -10,7 +10,8 @@ edition.workspace      = true
 license.workspace      = true
 repository.workspace   = true
 homepage.workspace     = true
-rust-version.workspace = true
+# Measured, not inherited: used outside this workspace. CI job `drivers` checks it.
+rust-version = "1.89"
 
 [dependencies]
 mbus-kit = { workspace = true, optional = true }
@@ -45,8 +46,12 @@ serde = ["dep:serde", "ems-core/serde"]
 eebus = ["dep:eebus", "dep:ems-grid", "dep:serde_json"]
 ## Modbus TCP device drivers and read-only RTU meter framing.
 modbus = ["dep:sunspec"]
+## `testing::FakeSunSpec`: a SunSpec device double behind Modbus TCP framing.
+testing = ["modbus"]
 
 [dev-dependencies]
+# The device tests run on the same `testing::FakeSunSpec` consumers are given.
+ems-drv = { path = ".", features = ["modbus", "testing"] }
 # The integration test drives both ends of a SPINE exchange and moves the
 # datagrams between them as the bytes a SHIP data frame carries, which is the
 # seam `hemsd` owns. It needs the encoder unconditionally, where the library

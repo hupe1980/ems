@@ -63,6 +63,10 @@ use crate::site::Household;
 pub struct Learned {
     /// What this roof actually delivers against what the model says it should.
     pub pv: ResidualModel,
+    /// What the roof delivered in the last hour against the same model: today's
+    /// sky, for the next few hours of the forecast. Not stored, because an hour
+    /// is all it remembers.
+    pub nowcast: ems_forecast::Nowcast,
     /// This household's own load, by day type and quarter hour.
     pub load: LoadProfile,
     /// Whether the roof is still the roof it was.
@@ -111,6 +115,7 @@ impl Learned {
     pub fn new(land: ems_core::calendar::Bundesland, building: ems_core::prelude::Rc2) -> Self {
         Self {
             pv: ResidualModel::new(ems_forecast::residual::DEFAULT_ALPHA),
+            nowcast: ems_forecast::Nowcast::new(),
             health: ems_forecast::PlantHealth::new(),
             load: LoadProfile::new(land),
             building: ems_forecast::building::Record::new(building),
@@ -198,6 +203,7 @@ impl Learned {
     pub fn observe(&mut self, slot: Slot, modelled_pv: Option<f64>, pv: f64, load: Power) {
         if let Some(modelled) = modelled_pv {
             self.pv.observe(slot, modelled, pv);
+            self.nowcast.observe(slot, modelled, pv);
             // The **same** two numbers, to the monitor that is watching for the
             // array to move rather than following it. Both are powers averaged
             // over the slot, so a quarter hour of each is energy.
@@ -609,7 +615,13 @@ async fn attempt(
         guard.observe(Some(&planner.household.grid_meter), now)
     };
     let held = learned.lock().await;
-    let pv = corrected(&held.pv, &modelled, horizon);
+    let pv = corrected(
+        &held.pv,
+        &held.nowcast,
+        Slot::containing(now),
+        &modelled,
+        horizon,
+    );
     // The household's own load, from its own history where it has any.
     //
     // Where it has none — a box installed this morning — the fallback is
@@ -954,7 +966,9 @@ fn to_series(sky: &Sky) -> WeatherSeries {
     }
 }
 
-/// The modelled roof, corrected into a forecast of **this** roof.
+/// The modelled roof, corrected into a forecast of **this** roof, and for the
+/// next hours moved towards what the roof showed in the last one
+/// ([`ems_forecast::nowcast`]).
 ///
 /// A slot the weather run does not reach gets a band of zero, and that is not
 /// the same lie as an absent one: the horizon runs two days and ICON-D2 runs
@@ -963,15 +977,21 @@ fn to_series(sky: &Sky) -> WeatherSeries {
 /// alternative is a plan that defers load into sunshine it has invented. The
 /// load forecast, which is where the symmetric mistake would matter, comes from
 /// the household's own history and covers every slot by construction.
-fn corrected(residual: &ResidualModel, modelled: &[(Slot, f64)], horizon: Horizon) -> Forecast {
+fn corrected(
+    residual: &ResidualModel,
+    nowcast: &ems_forecast::Nowcast,
+    now: Slot,
+    modelled: &[(Slot, f64)],
+    horizon: Horizon,
+) -> Forecast {
     let by_slot: std::collections::BTreeMap<Slot, f64> = modelled.iter().copied().collect();
     Forecast {
         slots: horizon
             .slots()
             .map(|slot| {
-                let band = by_slot
-                    .get(&slot)
-                    .map_or(Band::certain(0.0), |m| residual.correct(slot, *m));
+                let band = by_slot.get(&slot).map_or(Band::certain(0.0), |m| {
+                    nowcast.correct(residual, now, slot, *m)
+                });
                 (slot, band)
             })
             .collect(),

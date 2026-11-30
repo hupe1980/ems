@@ -57,6 +57,7 @@ fn allowed_power(
     };
     let mut plan = Plan::empty(Horizon::new(now, 1), now);
     plan.slots.push(SlotPlan {
+        grid: None,
         slot: Slot::containing(now),
         targets: vec![AssetTarget::fixed(asset.clone(), requested)],
         marginal_eur_per_kwh: None,
