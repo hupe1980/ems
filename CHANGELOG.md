@@ -7,6 +7,8 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-11-30
+
 ### Breaking changes
 
 - `ems_flex::Session` runs on s2-kit's `RmSession`, which owns the handshake, acknowledgements, validation and the execution-time schedule. `open`, `on_text` and `on_message` take `now`; `poll_transmit` returns encoded `Outgoing` frames; `poll_timeout`, `on_timeout` and `transport_closed` are new; `SessionState` and `CloseReason` are s2-kit's; `SessionEvent::Refused` carries the diagnostic and `SessionEvent::Noted` reports protocol trouble.
@@ -425,7 +427,8 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
-[Unreleased]: https://github.com/hupe1980/ems/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/hupe1980/ems/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/hupe1980/ems/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hupe1980/ems/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/hupe1980/ems/compare/v0.8.0...v0.9.0
