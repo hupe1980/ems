@@ -42,6 +42,8 @@ ocpp = ["dep:ocpp-kit"]
 default = ["serde"]
 ## Serialize/deserialize every public type.
 serde = ["dep:serde", "ems-core/serde"]
+## Exact conversions between `Power` and `flexibility::Power`.
+flexibility = ["ems-core/flexibility"]
 ## EEBUS: the Controllable System of LPC/LPP — the § 14a side of a household.
 eebus = ["dep:eebus", "dep:ems-grid", "dep:serde_json"]
 ## Modbus TCP device drivers and read-only RTU meter framing.

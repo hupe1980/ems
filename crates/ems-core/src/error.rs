@@ -8,6 +8,9 @@ pub enum UnitError {
     /// A state of charge outside `[0, 1]` (or `[0, 100]` %), or not finite.
     #[error("state of charge out of range: {0}")]
     SocOutOfRange(f64),
+    /// A power that does not round, as asked, to whole watts within ±2^53 W.
+    #[error("{0} W is not a whole number of watts")]
+    NotWholeWatts(f64),
 }
 
 /// A value that cannot be an identifier.

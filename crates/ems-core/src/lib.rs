@@ -13,7 +13,9 @@
 //!   included, is a unit test.
 //! * **One sign convention.** See [`units`] — positive is power flowing *into*
 //!   the thing being measured, so `grid == Σ assets` holds site-wide and can be
-//!   tested ([`site::Site::balance_residual`]).
+//!   tested ([`site::Site::balance_residual`]). At the grid connection that is
+//!   consumption positive and feed-in negative: the sign of
+//!   `flexibility::Power`, UFTP 3.1 and S2 (feature `flexibility`).
 //! * **Commands explain themselves.** [`setpoint::Setpoint`] cannot be built
 //!   without a [`setpoint::Reason`], and reasons carry an
 //!   [`setpoint::Authority`] that makes "the grid limit wins" checkable rather
@@ -55,6 +57,8 @@ pub mod calendar;
 pub mod circuit;
 pub mod envelope;
 pub mod error;
+#[cfg(feature = "flexibility")]
+pub mod flex;
 pub mod ids;
 pub mod measurement;
 pub mod plan;

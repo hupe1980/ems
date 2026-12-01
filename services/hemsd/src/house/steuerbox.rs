@@ -2,7 +2,8 @@
 //! and writes the reference day's § 14a reduction at the reference day's time.
 //!
 //! The same `EnergyGuardActor` `eebus` ships in its own Steuerbox example; what
-//! is added here is the schedule.
+//! is added here is the schedule, a [`Limit`] the box writes through
+//! `flexibility`'s EEBUS converter.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -15,7 +16,9 @@ use eebus::spine::{Engine, LocalDevice, LocalEntity};
 use eebus::tls::ShipTls;
 use eebus::usecases::limitation::{self, EnergyGuardActor, GuardEvent, LimitWrite};
 use eebus::usecases::lpc;
-use time::Duration;
+use flexibility::Limit;
+use flexibility::jiff::Timestamp;
+use time::OffsetDateTime;
 use tokio::sync::watch;
 
 use super::Clock;
@@ -30,9 +33,6 @@ pub struct Seen {
     /// The last limit the household acknowledged, watts.
     pub accepted_w: Option<f64>,
 }
-
-/// The reduction of the day: from, until (both since local midnight), watts.
-pub type Reduction = (Duration, Duration, f64);
 
 /// The Steuerbox's certificate and key, kept in `path` so its SKI — which the
 /// box's configuration names — survives a restart of the house.
@@ -123,12 +123,25 @@ fn guard() -> (Engine, EnergyGuardActor) {
     (engine, actor)
 }
 
-/// What the grid requires at `since_midnight`.
-fn required(reduction: Option<Reduction>, since_midnight: Duration) -> LimitWrite {
+/// The instant `at`, for `flexibility`, which counts in `jiff`. Both crates span
+/// the years ±9999, so the fallback is unreachable for a reference day.
+pub(super) fn instant(at: OffsetDateTime) -> Timestamp {
+    Timestamp::from_nanosecond(at.unix_timestamp_nanos()).unwrap_or(Timestamp::MIN)
+}
+
+/// What the grid requires at `now`: the reduction while it is in force, for
+/// what is left of it, and no limit outside it.
+fn required(reduction: Option<&Limit>, now: OffsetDateTime) -> LimitWrite {
+    let now = instant(now);
     match reduction {
-        Some((from, until, watts)) if since_midnight >= from && since_midnight < until => {
-            let left = (until - since_midnight).unsigned_abs();
-            LimitWrite::active_for(watts, left)
+        Some(limit) if limit.window().from() <= now && now < limit.window().until() => {
+            match flexibility::eebus::write(limit, now) {
+                Ok((_, write)) => write,
+                Err(error) => {
+                    tracing::warn!(%error, "the Steuerbox cannot write its reduction");
+                    LimitWrite::deactivated()
+                }
+            }
         }
         _ => LimitWrite::deactivated(),
     }
@@ -139,7 +152,7 @@ fn required(reduction: Option<Reduction>, since_midnight: Duration) -> LimitWrit
 pub(super) async fn run(
     identity: Identity,
     household: SocketAddr,
-    reduction: Option<Reduction>,
+    reduction: Option<Limit>,
     clock: Clock,
     seen: watch::Sender<Seen>,
     silenced: Arc<AtomicBool>,
@@ -204,7 +217,7 @@ pub(super) async fn run(
         }
 
         // Write on each edge of the reduction, and once after every (re)attach.
-        let limit = required(reduction, clock.since_midnight());
+        let limit = required(reduction.as_ref(), clock.now());
         if let Some(device) = &attached
             && written != Some(limit.is_active)
         {
@@ -281,16 +294,20 @@ mod tests {
 
     #[test]
     fn the_limit_is_written_for_what_is_left_of_the_reduction() {
-        let teatime = Some((
-            Duration::hours(17),
-            Duration::minutes(18 * 60 + 30),
-            4_200.0,
-        ));
-        assert!(!required(teatime, Duration::hours(16)).is_active);
-        let during = required(teatime, Duration::hours(18));
+        use time::macros::datetime;
+        let from = datetime!(2026-01-15 17:00 UTC);
+        let until = datetime!(2026-01-15 18:30 UTC);
+        let teatime = Limit::consumption_cap(
+            flexibility::Window::new(instant(from), instant(until)).unwrap(),
+            flexibility::kw!(4.2),
+            flexibility::Provenance::new("steuerbox", "§ 14a", instant(from)),
+        );
+        assert!(!required(Some(&teatime), datetime!(2026-01-15 16:00 UTC)).is_active);
+        let during = required(Some(&teatime), datetime!(2026-01-15 18:00 UTC));
         assert!(during.is_active);
+        assert_eq!(during.watts(), 4_200.0);
         assert_eq!(during.duration, Some(core::time::Duration::from_mins(30)));
-        assert!(!required(teatime, Duration::minutes(18 * 60 + 30)).is_active);
-        assert!(!required(None, Duration::hours(18)).is_active);
+        assert!(!required(Some(&teatime), until).is_active);
+        assert!(!required(None, datetime!(2026-01-15 18:00 UTC)).is_active);
     }
 }

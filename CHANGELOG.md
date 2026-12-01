@@ -7,6 +7,21 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-01
+
+### Breaking changes
+
+- `ems_flex::envelope_steps` reads a PEBC envelope through `flexibility::s2::limits` (flexibility 0.4). An element that is not whole watts, or whose lower limit is above its upper, is `InstructError::Unrepresentable`. The session refuses it with `INVALID_CONTENT` (`check_envelopes`); before, it answered `ACCEPTED` and the control loop dropped the envelope.
+
+### Added
+
+- `ems-core` feature `flexibility` (also on `ems-drv`): exact conversions between `Power` and `flexibility::Power`, which shares the sign. `Power::whole_watts(Rounding)` rounds only as named; `UnitError::NotWholeWatts` refuses the rest.
+
+### Changed
+
+- `Measurement::power` documents its sign.
+- hemsd's simulated Steuerbox holds its § 14a reduction as a `flexibility::Limit` and writes it through `flexibility::eebus::write`.
+
 ## [0.12.0] — 2026-11-30
 
 ### Breaking changes
@@ -427,7 +442,8 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
-[Unreleased]: https://github.com/hupe1980/ems/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/hupe1980/ems/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/hupe1980/ems/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/hupe1980/ems/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/hupe1980/ems/compare/v0.9.0...v0.10.0

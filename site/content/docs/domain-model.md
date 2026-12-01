@@ -34,6 +34,8 @@ flowing *into* the thing being measured.
 
 `Site::balance_residual` compares the connection reading with the sum of asset powers. A persistent discrepancy can indicate an unmetered load or a reversed sign.
 
+At the connection this is the sign of [`flexibility`](https://docs.rs/flexibility), UFTP 3.1 and S2: consumption positive. With the `flexibility` feature, `ems-core` converts to and from `flexibility::Power`. The conversion into ems is exact. The conversion out refuses a fraction of a watt, unless you name a rounding with `Power::whole_watts`, and it refuses an open bound.
+
 ```text
 grid connection power = sum of asset powers behind the connection
 ```

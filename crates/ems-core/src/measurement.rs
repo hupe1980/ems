@@ -46,7 +46,9 @@ pub struct Measurement {
     pub at: OffsetDateTime,
     /// Provenance, in the settlement vocabulary.
     pub quality: QualityFlag,
-    /// Total active power, load convention.
+    /// Total active power, load convention: positive flows into the asset.
+    /// At a grid meter that is consumption positive and feed-in negative;
+    /// at a PV array production is negative, at a battery discharge is.
     pub power: Option<Power>,
     /// Active power per outer conductor, load convention.
     pub power_per_phase: Option<PerPhase<Power>>,

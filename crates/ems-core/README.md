@@ -2,7 +2,7 @@
 
 Shared types for sites, meters, assets, circuits, measurements and reasoned commands. Schedules use 15-minute slots with Europe/Berlin calendar boundaries. Time enters as a parameter.
 
-Positive power flows into the measured asset. Consumption is positive and generation is negative. At the connection meter, positive power means grid import. The site balance can therefore compare grid power directly with the sum of asset powers.
+Positive power flows into the measured asset. Consumption is positive and generation is negative. At the connection meter, positive power means grid import. The site balance can therefore compare grid power directly with the sum of asset powers. That is the sign of `flexibility::Power`. With the `flexibility` feature, conversions to it are exact, or they name a rounding.
 
 A `Setpoint` includes its source and the reason for the decision. `Envelope::resolve` gives the stricter ceiling precedence when a requested floor exceeds it. Device wiring and the number of conductors currently in use are represented separately.
 

@@ -801,7 +801,7 @@ fn translate(
             instruct::programme_start(d, i).map(|at| (i.id, Instructed::Start(at)))
         }
         (Offer::Envelope(_), Message::PebcInstruction(i)) => {
-            Ok((i.id, Instructed::Envelope(i.clone())))
+            instruct::check_envelopes(i).map(|()| (i.id, Instructed::Envelope(i.clone())))
         }
         _ => return None,
     })
@@ -1613,6 +1613,69 @@ mod tests {
                 |m| matches!(m, Message::InstructionStatusUpdate(u) if u.instruction_id == id)
             ),
             "an instruction that was never read has no decision to report: {out:?}"
+        );
+    }
+
+    /// An envelope nothing could follow is refused on the wire, not accepted
+    /// and then silently dropped by the control loop.
+    #[test]
+    fn an_envelope_that_is_not_exact_is_refused_not_accepted() {
+        let pv = ems_core::asset::PvArray {
+            meta: battery().meta,
+            kwp_dc: Power::from_kw(9.8),
+            ac_nominal: Power::from_kw(8.0),
+            tilt_deg: 35.0,
+            azimuth_deg: 180.0,
+            para9: ems_core::asset::Para9Status::default(),
+        };
+        let constraints = crate::describe_pv(&pv, T0);
+        let asset = Asset::Pv(pv.clone());
+        let mut session = Session::new(
+            pv.meta.id.clone(),
+            resource_manager_details(&asset, PhaseMode::Three, false),
+            Offer::Envelope(Box::new(constraints.clone())),
+            Ratings::draws(Power::ZERO),
+        );
+        let _ = negotiate(&mut session, ControlType::PowerEnvelopeBasedControl);
+        let _ = session.drain();
+
+        let instruction = |lower: f64| pebc::Instruction {
+            message_id: Id::generate(),
+            id: Id::generate(),
+            execution_time: utc(T0),
+            abnormal_condition: false,
+            power_constraints_id: constraints.id,
+            power_envelopes: vec![pebc::PowerEnvelope {
+                id: Id::generate(),
+                commodity_quantity:
+                    s2_kit::types::common::CommodityQuantity::ElectricPower3PhaseSymmetric,
+                power_envelope_elements: vec![pebc::PowerEnvelopeElement::new(
+                    s2_kit::types::Duration::from_secs(900),
+                    lower,
+                    0.0,
+                )],
+            }],
+        };
+
+        session.on_message(instruction(-4_000.0).into(), T0);
+        let events = session.drain();
+        assert!(
+            matches!(events.as_slice(), [SessionEvent::Instructed { .. }]),
+            "a whole-watt envelope is followed: {events:?}"
+        );
+
+        session.on_message(instruction(-4_000.5).into(), T0);
+        let events = session.drain();
+        assert!(
+            matches!(events.as_slice(), [SessionEvent::Refused { reason, .. }] if reason.contains("not exact")),
+            "{events:?}"
+        );
+        assert!(
+            sent(&mut session)
+                .iter()
+                .any(|m| matches!(m, Message::ReceptionStatus(r)
+                if r.status == ReceptionStatusValues::InvalidContent)),
+            "refused on the wire"
         );
     }
 

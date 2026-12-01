@@ -510,10 +510,20 @@ pub async fn start(options: Options) -> anyhow::Result<House> {
     let mut steuerbox_ski = None;
     if let Some((household, identity)) = options.household.zip(guard) {
         steuerbox_ski = Some(identity.ski.to_string());
-        let reduction = options
-            .scenario
-            .grid_event
-            .map(|(from, until, limit)| (from, until, limit.get()));
+        let reduction = options.scenario.grid_event.and_then(|(from, until, cap)| {
+            let (from, until) = (
+                steuerbox::instant(clock.midnight + from),
+                steuerbox::instant(clock.midnight + until),
+            );
+            let cap = flexibility::Power::try_from(cap)
+                .inspect_err(|error| tracing::warn!(%error, "the reduction is not whole watts"))
+                .ok()?;
+            Some(flexibility::Limit::consumption_cap(
+                flexibility::Window::new(from, until).ok()?,
+                cap,
+                flexibility::Provenance::new("steuerbox", "§ 14a EnWG", from),
+            ))
+        });
         tasks.push(tokio::spawn(steuerbox::run(
             identity,
             household,

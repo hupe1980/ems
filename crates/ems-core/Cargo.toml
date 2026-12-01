@@ -14,6 +14,7 @@ homepage.workspace     = true
 rust-version = "1.89"
 
 [dependencies]
+flexibility  = { workspace = true, optional = true }
 metering     = { workspace = true }
 serde        = { workspace = true, optional = true }
 thiserror    = { workspace = true }
@@ -27,6 +28,8 @@ default = ["serde"]
 serde = ["dep:serde", "metering/serde", "uuid/serde", "time/serde-well-known"]
 ## JSON Schema for the types that cross a wire between daemons (`report`).
 schemars = ["serde", "dep:schemars"]
+## Exact conversions to and from `flexibility::Power`, which shares the sign.
+flexibility = ["dep:flexibility"]
 
 [dev-dependencies]
 serde_json = { workspace = true }

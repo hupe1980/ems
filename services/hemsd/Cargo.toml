@@ -36,6 +36,7 @@ ems-service   = { workspace = true, features = ["tls"] }
 
 # SHIP transport and mutual TLS run in the daemon. The conformance harness exercises the device procedures.
 eebus        = { workspace = true, features = ["runtime", "mdns", "aws-lc-rs", "conformance"] }
+flexibility  = { workspace = true, features = ["eebus"], optional = true }
 if-addrs     = { workspace = true }
 ems-sim       = { workspace = true }
 # Axum accepts S2 manager connections and routes them by resource.
@@ -83,7 +84,7 @@ sunspec      = { workspace = true, optional = true }
 matter = ["ems-drv/matter", "dep:tokio-tungstenite", "dep:futures-util"]
 # `hemsd house`: a simulated household on the wire — SunSpec devices over Modbus
 # TCP and a Steuerbox over SHIP — for a real `hemsd run` to manage.
-house = ["dep:ems-device", "tokio/process", "dep:futures-util", "dep:tokio-tungstenite", "dep:ocpp-kit", "ems-drv/ocpp", "dep:tokio-modbus", "dep:sunspec", "dep:tempfile"]
+house = ["dep:flexibility", "ems-core/flexibility", "dep:ems-device", "tokio/process", "dep:futures-util", "dep:tokio-tungstenite", "dep:ocpp-kit", "ems-drv/ocpp", "dep:tokio-modbus", "dep:sunspec", "dep:tempfile"]
 
 [dev-dependencies]
 # Independent RTU meter for the pseudo-terminal integration test.

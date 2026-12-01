@@ -41,6 +41,11 @@ pub enum InstructError {
     /// leaves the resource unbounded again, or its times cannot be represented.
     #[error("the power envelope is not in force at this instant")]
     EnvelopeNotInForce,
+    /// An element the envelope cannot carry exactly: a fraction of a watt, or a
+    /// lower limit above the upper one. Refused, never rounded, because a
+    /// rounded limit is one the CEM did not set.
+    #[error("the power envelope is not exact: {0}")]
+    Unrepresentable(String),
 }
 
 fn factor(value: f64) -> Result<f64, InstructError> {
@@ -189,6 +194,42 @@ pub struct EnvelopeStep {
     pub envelope: Envelope,
 }
 
+/// The limits one envelope of a PEBC instruction sets, read exactly.
+fn exact_limits(
+    instruction: &pebc::Instruction,
+    quantity: s2_kit::types::common::CommodityQuantity,
+) -> Result<Vec<flexibility::Limit>, InstructError> {
+    // The provenance is only carried on the limits, and they do not leave here.
+    let cem = flexibility::Provenance::new(
+        "cem",
+        instruction.id.as_str(),
+        flexibility::jiff::Timestamp::UNIX_EPOCH,
+    );
+    flexibility::s2::limits(instruction, quantity, &cem).map_err(|error| match error {
+        flexibility::Error::Unrepresentable {
+            field: "execution_time" | "duration",
+            ..
+        } => InstructError::EnvelopeNotInForce,
+        other => InstructError::Unrepresentable(other.to_string()),
+    })
+}
+
+/// Whether every power envelope of a PEBC instruction can be followed: whole
+/// watts, each lower limit at most its upper, and times that can be represented.
+///
+/// A session checks this before it accepts an instruction, so a manager hears
+/// `INVALID_CONTENT` rather than `ACCEPTED` for an envelope nothing will follow.
+///
+/// # Errors
+/// [`InstructError::Unrepresentable`] or [`InstructError::EnvelopeNotInForce`]
+/// for the first envelope that cannot be read.
+pub fn check_envelopes(instruction: &pebc::Instruction) -> Result<(), InstructError> {
+    instruction
+        .power_envelopes
+        .iter()
+        .try_for_each(|e| exact_limits(instruction, e.commodity_quantity).map(drop))
+}
+
 /// Every step a PEBC instruction sets for `asset`, from its `execution_time`.
 ///
 /// S2's envelope is **two-sided** and so is hems's [`Envelope`]: a
@@ -208,8 +249,9 @@ pub struct EnvelopeStep {
 /// # Errors
 /// [`InstructError::NoMatchingEnvelope`] when the instruction carries nothing for
 /// this asset's commodity quantity, [`InstructError::EmptyEnvelope`] for an
-/// envelope without elements, and [`InstructError::EnvelopeNotInForce`] for one
-/// whose times cannot be represented.
+/// envelope without elements, [`InstructError::EnvelopeNotInForce`] for one
+/// whose times cannot be represented, and [`InstructError::Unrepresentable`] for
+/// an element that is not whole watts or whose lower limit is above its upper.
 pub fn envelope_steps(
     instruction: &pebc::Instruction,
     asset: &Asset,
@@ -220,24 +262,28 @@ pub fn envelope_steps(
         PhaseMode::Three => s2_kit::types::common::CommodityQuantity::ElectricPower3PhaseSymmetric,
     };
     let envelope = instruction
-        .power_envelopes
-        .iter()
-        .find(|e| e.commodity_quantity == quantity)
+        .envelope_for(quantity)
         .ok_or(InstructError::NoMatchingEnvelope)?;
     if envelope.power_envelope_elements.is_empty() {
         return Err(InstructError::EmptyEnvelope);
     }
-    envelope
-        .steps(instruction.execution_time)
-        .map(|step| {
-            let step = step.map_err(|_| InstructError::EnvelopeNotInForce)?;
-            let at = |t| OffsetDateTime::try_from(t).map_err(|_| InstructError::EnvelopeNotInForce);
+    let limits = exact_limits(instruction, quantity)?;
+    limits
+        .iter()
+        .map(|limit| {
+            let at = |t: flexibility::jiff::Timestamp| {
+                OffsetDateTime::from_unix_timestamp_nanos(t.as_nanosecond())
+                    .map_err(|_| InstructError::EnvelopeNotInForce)
+            };
+            let bound = |p: Option<flexibility::Power>, open: f64| {
+                p.map_or(Power::new_const(open), Power::from)
+            };
             Ok(EnvelopeStep {
-                from: at(step.start)?,
-                until: at(step.end)?,
+                from: at(limit.window().from())?,
+                until: at(limit.window().until())?,
                 envelope: Envelope::new(
-                    Power::new(step.element.lower_limit),
-                    Power::new(step.element.upper_limit),
+                    bound(limit.bounds().min(), f64::NEG_INFINITY),
+                    bound(limit.bounds().max(), f64::INFINITY),
                 ),
             })
         })
@@ -615,6 +661,25 @@ mod tests {
         let steps = envelope_steps(&instruction, &wallbox, PhaseMode::Three).unwrap();
         assert_eq!(steps.len(), 2);
         assert_eq!(steps[0].until, steps[1].from);
+    }
+
+    #[test]
+    fn an_inexact_or_inverted_envelope_is_refused_not_rounded() {
+        let q = s2_kit::types::common::CommodityQuantity::ElectricPower3PhaseSymmetric;
+        let wallbox = Asset::Evse(evse());
+        for (lower, upper) in [(0.0, 4200.5), (4200.0, 1400.0)] {
+            assert!(
+                matches!(
+                    envelope_steps(
+                        &pebc_instruction(q, lower, upper),
+                        &wallbox,
+                        PhaseMode::Three
+                    ),
+                    Err(InstructError::Unrepresentable(_))
+                ),
+                "{lower} W to {upper} W"
+            );
+        }
     }
 
     #[test]
