@@ -32,8 +32,8 @@ doc_groups = ["Start", "Control and metering", "Integration and operations"]
 tagline    = "open-source energy management for the German grid"
 
 # check-stats verifies the citation, test and domain-crate counts.
-stat_rules   = "463"
-stat_tests   = "1581"
+stat_rules   = "465"
+stat_tests   = "1591"
 stat_crates  = "10"
 stat_days    = "7"
 stat_horizon = "192"

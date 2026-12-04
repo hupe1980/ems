@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "agentd"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "agentplane",
  "anyhow",
@@ -1073,7 +1073,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bemsd"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "cemsd"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3079,7 +3079,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "ems-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "flexibility",
  "metering",
@@ -3093,7 +3093,7 @@ dependencies = [
 
 [[package]]
 name = "ems-device"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ems-core",
  "serde",
@@ -3101,7 +3101,7 @@ dependencies = [
 
 [[package]]
 name = "ems-drv"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "eebus",
  "ems-core",
@@ -3121,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "ems-events"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3130,7 +3130,7 @@ dependencies = [
 
 [[package]]
 name = "ems-flex"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ems-core",
  "ems-device",
@@ -3144,7 +3144,7 @@ dependencies = [
 
 [[package]]
 name = "ems-forecast"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ems-core",
  "serde",
@@ -3155,7 +3155,7 @@ dependencies = [
 
 [[package]]
 name = "ems-grid"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ems-core",
  "metering",
@@ -3167,7 +3167,7 @@ dependencies = [
 
 [[package]]
 name = "ems-optimizer"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ems-core",
  "ems-forecast",
@@ -3182,7 +3182,7 @@ dependencies = [
 
 [[package]]
 name = "ems-realtime"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ems-core",
  "ems-device",
@@ -3193,7 +3193,7 @@ dependencies = [
 
 [[package]]
 name = "ems-service"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3228,7 +3228,7 @@ dependencies = [
 
 [[package]]
 name = "ems-sim"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "ems-core",
@@ -3240,7 +3240,7 @@ dependencies = [
 
 [[package]]
 name = "ems-tariff"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ems-core",
  "ems-grid",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "ems-wasm"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "ems-core",
  "ems-device",
@@ -3426,7 +3426,7 @@ dependencies = [
 
 [[package]]
 name = "fleetd"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3453,9 +3453,9 @@ dependencies = [
 
 [[package]]
 name = "flexibility"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c77152fe3455de82ecf68ff863900c12385ac8b8e80ab795d906804decd54cd"
+checksum = "6c876868c4883b57ad8aa8a5e99ac47b478936da95a429fd74c4ab0c49cac01d"
 dependencies = [
  "eebus",
  "jiff 1.0.3",
@@ -3492,7 +3492,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forecastd"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3846,7 +3846,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hemsd"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "arrow 59.3.3",
@@ -3927,7 +3927,7 @@ dependencies = [
 
 [[package]]
 name = "histd"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3940,6 +3940,7 @@ dependencies = [
  "http",
  "metering",
  "meterstore",
+ "reqwest 0.13.5",
  "rmcp",
  "rust_decimal",
  "schemars 1.2.3",
@@ -3953,6 +3954,7 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -5235,7 +5237,7 @@ dependencies = [
 
 [[package]]
 name = "obsd"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5333,9 +5335,9 @@ dependencies = [
 
 [[package]]
 name = "openadr"
-version = "0.11.1"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cbd8073b73a5bd1e40dd36d095713ac3ea4ee809e9959f9e7425da0de25f508b"
+checksum = "2e26f236cd892f0436d0bfeaf1857a5a4fae8112b7b944fd78f627459250f3eb"
 dependencies = [
  "async-trait",
  "axum",
@@ -5608,9 +5610,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"
@@ -5678,7 +5680,7 @@ dependencies = [
 
 [[package]]
 name = "portald"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -7325,7 +7327,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "tariffd"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8525,7 +8527,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "ems-events",

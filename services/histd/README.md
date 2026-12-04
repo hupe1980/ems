@@ -10,6 +10,7 @@ The following site routes start with `/v1/sites/{site}` and require a bearer cre
 | `POST /events`, `GET /nachweis` | Submit a control event or retrieve § 14a evidence for a time window. |
 | `GET /export` | Download the household’s Data Act export. |
 | `GET /mispel` | Settle the declared option for a year or, for the Abgrenzungsoption, a year and month. |
+| `POST /erasure` | Erase the household's record on its controller's decision. Operators only. |
 
 Time windows include `from` and exclude `to`. Every HTTP settlement returns its effective RFC 3339 `as_of` cutoff. Save it with the result and pass it back to select the same register versions. An omitted or future cutoff uses the historian’s current time. For a financial comparison, use the same site declaration and rule set. Missing prices preserve measured energy. Settlement returns HTTP 422 and the affected slot if an exported interval needs an unavailable price.
 
@@ -47,6 +48,14 @@ operator = "9900000000003"
 These identifiers are examples. The existing HTTP and MCP interfaces read the same register history. MeterStore writes the site's assertions to its PostgreSQL hot tier in the historian database. Grid import supports seven decimal places in kWh. Other quantities and prices retain their exact decimal values. The two-year sweep includes both register stores. Sites without a market binding use the historian's ordinary PostgreSQL register table.
 
 MeterStore uses a separate connection pool and PostgreSQL’s `btree_gist` extension. Provision the extension if the historian role cannot create it. Both pools use `[database].tls`. MeterStore verifies the server certificate and hostname when TLS is enabled. For a disposable local database, use `tls = false`. Budget up to `pool_size` connections per pool. Keep the site binding stable across replicas and restarts. Run `just histd-registers` to verify the storage path.
+
+### Erase a household
+
+Send `{"basis": "request", "client_reference": "dsar-2026-0042"}` to `POST /v1/sites/{site}/erasure` with an operator credential for the site. The `basis` is `request`, `consent-withdrawn`, `objection` or `order`. The historian deletes the site's quarter hours and registers recorded up to now. It keeps the § 14a control events until they expire (`[A1 7.3]`). It answers HTTP 201 with the [`erasure@1`](https://github.com/hupe1980/open-utility-stack/tree/main/contracts) notice, which names the site, its market location and what is kept until when. A household that moves in later keeps what it records afterwards.
+
+Each `[[erasure.subscribers]]` receives the notice as a signed CloudEvent `de.ems.site.erased`, with `urn:open-utility-stack:erasure:1` as its `dataschema`. A refused delivery is retried every 30 seconds.
+
+**Backups.** Set `[erasure].journal` to a file on a different volume from the database, and keep it as long as your oldest backup. Every erasure is written there before it commits. On every start the historian applies the journal again. Restore a dump with `pg_restore`, start `histd`, and it erases the restored households again and repeats their announcements. The log line `a restore brought back erased records` reports how many rows were deleted. `just restore-drill` rehearses this with a real `pg_dump` and `pg_restore` and runs in CI.
 
 ### Operator meter day
 

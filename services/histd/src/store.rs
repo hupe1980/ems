@@ -94,6 +94,9 @@ pub enum StoreError {
     /// and a caller should back off rather than retry immediately.
     #[error("no database connection was available: {0}")]
     Pool(String),
+    /// The erasure journal could not be written or read.
+    #[error("the erasure journal failed: {0}")]
+    Journal(String),
     /// An event could not be turned into a document to store.
     ///
     /// Impossible for the types in this workspace, and an error rather than a
@@ -705,7 +708,192 @@ impl Store {
                 )
                 .await?;
         }
+        // An erasure's record is proof for three years from the end of its year.
+        let proof_from = time::Date::from_calendar_date(now.year() - 3, time::Month::January, 1)
+            .map_or(BEGINNING, |d| d.midnight().assume_utc());
+        client
+            .execute("DELETE FROM erasure WHERE erased_at < $1", &[&proof_from])
+            .await?;
         Ok(usize::try_from(events).unwrap_or(0))
+    }
+
+    /// Erase what `site` recorded up to `now`, journal it first, and queue its
+    /// announcement for `subscribers`.
+    ///
+    /// # Errors
+    /// [`StoreError::Journal`] when the journal cannot be written, in which
+    /// case nothing is erased; otherwise a store error.
+    pub async fn erase(
+        &self,
+        site: &str,
+        request: &crate::erasure::Request,
+        id: String,
+        now: OffsetDateTime,
+        journal: Option<&crate::erasure::Journal>,
+        subscribers: &[String],
+    ) -> Result<crate::erasure::Erasure, StoreError> {
+        let mut notice = crate::erasure::Notice::new(site, request, now);
+        let client = self.db.get().await?;
+        if let Some(row) = client
+            .query_opt(
+                "SELECT malo FROM register_meter WHERE site_id = $1",
+                &[&site],
+            )
+            .await?
+        {
+            notice.also_known_as.push(crate::erasure::Reference {
+                kind: "metering-point".into(),
+                id: row.get(0),
+                scheme: None,
+            });
+        }
+        let kept: Option<OffsetDateTime> = client
+            .query_one(
+                "SELECT max(expires_at) FROM control_event WHERE site_id = $1",
+                &[&site],
+            )
+            .await?
+            .get(0);
+        if let Some(until) = kept {
+            notice
+                .retained
+                .push(crate::erasure::control_evidence(until));
+        }
+        notice.retained.push(crate::erasure::proof_of_answer(now));
+        let erasure = crate::erasure::Erasure {
+            id,
+            site: site.to_owned(),
+            notice,
+        };
+        if let Some(journal) = journal {
+            journal
+                .append(&erasure)
+                .map_err(|e| StoreError::Journal(e.to_string()))?;
+        }
+        self.apply_erasure(&erasure, subscribers).await?;
+        Ok(erasure)
+    }
+
+    /// Delete what an erasure covers and record it, once: re-applying it is
+    /// how a restored dump is erased again. Returns the rows deleted.
+    ///
+    /// # Errors
+    /// A store error.
+    pub async fn apply_erasure(
+        &self,
+        erasure: &crate::erasure::Erasure,
+        subscribers: &[String],
+    ) -> Result<u64, StoreError> {
+        let notice =
+            serde_json::to_value(&erasure.notice).map_err(|e| StoreError::NotSerialisable {
+                detail: e.to_string(),
+            })?;
+        let at = erasure.notice.erased_at;
+        let mut client = self.db.get().await?;
+        let tx = client.transaction().await?;
+        let mut deleted = tx
+            .execute(
+                "DELETE FROM quarter_hour WHERE site_id = $1 AND recorded_at <= $2",
+                &[&erasure.site, &at],
+            )
+            .await?;
+        if self.registers.is_some() {
+            deleted += tx
+                .execute(
+                    "DELETE FROM histd_registers WHERE site_id = $1 AND recorded_at <= $2",
+                    &[&erasure.site, &at],
+                )
+                .await?;
+        }
+        tx.execute(
+            "INSERT INTO erasure (id, site_id, erased_at, notice) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (id) DO NOTHING",
+            &[&erasure.id, &erasure.site, &at, &notice],
+        )
+        .await?;
+        for subscriber in subscribers {
+            tx.execute(
+                "INSERT INTO erasure_delivery (erasure_id, subscriber) VALUES ($1, $2)
+                 ON CONFLICT DO NOTHING",
+                &[&erasure.id, subscriber],
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(deleted)
+    }
+
+    /// Announcements not yet accepted, oldest first, with their subscriber.
+    ///
+    /// # Errors
+    /// A store error.
+    pub async fn undelivered_erasures(
+        &self,
+    ) -> Result<Vec<(crate::erasure::Erasure, String)>, StoreError> {
+        let client = self.db.get().await?;
+        client
+            .query(
+                "SELECT e.id, e.site_id, e.notice, d.subscriber
+                 FROM erasure_delivery d JOIN erasure e ON e.id = d.erasure_id
+                 WHERE d.delivered_at IS NULL ORDER BY e.erased_at LIMIT 100",
+                &[],
+            )
+            .await?
+            .into_iter()
+            .map(|row| {
+                let id: String = row.get(0);
+                let notice = serde_json::from_value(row.get(2)).map_err(|e| {
+                    StoreError::Journal(format!("erasure {id} is not readable: {e}"))
+                })?;
+                Ok((
+                    crate::erasure::Erasure {
+                        id,
+                        site: row.get(1),
+                        notice,
+                    },
+                    row.get(3),
+                ))
+            })
+            .collect()
+    }
+
+    /// Mark one announcement accepted.
+    ///
+    /// # Errors
+    /// A store error.
+    pub async fn erasure_delivered(
+        &self,
+        id: &str,
+        subscriber: &str,
+        at: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.db
+            .get()
+            .await?
+            .execute(
+                "UPDATE erasure_delivery SET delivered_at = $3, attempts = attempts + 1
+                 WHERE erasure_id = $1 AND subscriber = $2",
+                &[&id, &subscriber, &at],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Count a failed attempt.
+    ///
+    /// # Errors
+    /// A store error.
+    pub async fn erasure_attempted(&self, id: &str, subscriber: &str) -> Result<(), StoreError> {
+        self.db
+            .get()
+            .await?
+            .execute(
+                "UPDATE erasure_delivery SET attempts = attempts + 1
+                 WHERE erasure_id = $1 AND subscriber = $2",
+                &[&id, &subscriber],
+            )
+            .await?;
+        Ok(())
     }
 }
 

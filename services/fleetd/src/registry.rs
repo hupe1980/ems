@@ -350,6 +350,28 @@ mod tests {
     }
 
     #[test]
+    fn one_sites_secret_does_not_adopt_another_site() {
+        // The class of OpenEMS GHSA-37fh-78qm-hhwf: a caller who holds one
+        // site's credential names a foreign site and is made its owner. Here a
+        // secret opens only the site it was issued for, and a taken site stays
+        // taken.
+        let mut r = registry();
+        assert!(
+            r.enrol("site-2", "s3cret", NOW, || "t".into())
+                .unwrap_err()
+                .is_credential_failure()
+        );
+        r.enrol("site-2", "other", NOW, || "token-2".into())
+            .unwrap();
+        assert!(
+            r.enrol("site-2", "other", NOW, || "token-3".into())
+                .unwrap_err()
+                .is_credential_failure()
+        );
+        assert_eq!(r.site_for("token-2").unwrap(), "site-2");
+    }
+
+    #[test]
     fn one_sites_token_is_not_another_sites() {
         let mut r = registry();
         r.enrol("site-1", "s3cret", NOW, || "token-1".into())

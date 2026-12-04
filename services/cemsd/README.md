@@ -55,6 +55,6 @@ cargo run -p cemsd --features openadr -- openadr
 cargo run -p cemsd --features openadr -- openadr --cancel-before-dispatch --json
 ```
 
-Each command starts a fresh, authenticated OpenADR 3.1 VTN on loopback. The simulated site reads its event and projects both battery start times against the requested 1,100 kW quarter-hour mean. At close, the site reports the original battery-idle meter’s 285 kWh to the VTN and reads the report back. Withdrawal clears the request before either dispatch. Add `--json` to either run for the numeric receipt.
+Each command starts a fresh, authenticated OpenADR 3 (1.1.0) VTN on loopback. The simulated site reads its event and projects both battery start times against the requested 1,100 kW quarter-hour mean. At close, the site reports the original battery-idle meter’s 285 kWh to the VTN and reads the report back. Withdrawal clears the request before either dispatch. Add `--json` to either run for the numeric receipt.
 
 The private program defines `EMS_QUARTER_MEAN_LIMIT` in `KW` over 15 minutes. Its meter report uses `USAGE` in `KWH` with `DIRECT_READ`. The optional feature uses the upstream wire model, timeline and in-memory VTN with a ten-second loopback HTTP client that disables proxies and redirects. [OpenADR crate](https://github.com/hupe1980/openadr/tree/v0.11.0)

@@ -22,6 +22,7 @@
 
 pub mod api;
 pub mod config;
+pub mod erasure;
 pub mod export;
 pub mod mcp_server;
 mod registers;

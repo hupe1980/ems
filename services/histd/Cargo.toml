@@ -29,6 +29,9 @@ tokio-postgres    = { workspace = true }
 deadpool-postgres = { workspace = true }
 
 anyhow       = { workspace = true }
+# Announces an erasure (`erasure@1`) to its subscribers.
+reqwest      = { workspace = true }
+uuid         = { workspace = true }
 axum         = { workspace = true }
 clap         = { version = "4", features = ["derive", "env"] }
 rust_decimal = { workspace = true }

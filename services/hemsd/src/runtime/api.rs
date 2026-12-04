@@ -167,7 +167,7 @@ impl Local {
         };
         let status = Arc::clone(&self.status);
         let gauge = ems_service::metrics::publish_gauge(
-            "hems_control_box_needs_attention",
+            "control_box_needs_attention",
             "1 when the configured control box is unpaired, silent or in failsafe, 0 when heard",
             Box::new(move || {
                 let Ok(status) = status.try_lock() else {

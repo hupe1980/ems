@@ -4,10 +4,9 @@ use ems_sim::peak::{Moment, Trace, projected_mean};
 use openadr::{
     core::{Clock, IntervalExpander, Timeline},
     model::{
-        BlVenRequest, Decimal, Event, EventPayloadDescriptor, EventRequest, Interval,
-        IntervalPeriod, ObjectId, Program, ProgramRequest, ReadingType, Report, ReportDescriptor,
-        ReportPayloadDescriptor, ReportRequest, ReportResource, StartTime, Timestamp, Value,
-        ValuesMap, VenRequest,
+        Decimal, Event, EventPayloadDescriptor, EventRequest, Interval, IntervalPeriod, ObjectId,
+        Program, ProgramRequest, ReadingType, Report, ReportDescriptor, ReportPayloadDescriptor,
+        ReportRequest, ReportResource, StartTime, Timestamp, Value, ValuesMap, VenRequest,
     },
     vtn::{Vtn, auth::StaticTokenAuth, store::MemoryStorage},
 };
@@ -203,12 +202,11 @@ impl Pilot {
     }
     async fn rehearse(&self, trace: &Trace, cancel: bool) -> Result<Receipt> {
         self.business(Method::POST, "/vens")
-            .json(&VenRequest::Bl(BlVenRequest {
-                client_id: SITE.parse()?,
-                ven_name: SITE.parse()?,
-                targets: vec![SITE.parse()?],
-                attributes: None,
-            }))
+            .json(&VenRequest::for_client(
+                SITE.parse()?,
+                SITE.parse()?,
+                vec![SITE.parse()?],
+            ))
             .send()
             .await?
             .error_for_status()?;
@@ -305,7 +303,11 @@ impl Pilot {
 
 async fn simulate(trace: &Trace, cancel: bool) -> Result<Receipt> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-    let base = format!("http://{}/openadr3/3.1.0", listener.local_addr()?);
+    let base = format!(
+        "http://{}{}",
+        listener.local_addr()?,
+        openadr::DEFAULT_BASE_PATH
+    );
     let pilot = Pilot {
         clock: Arc::new(ReplayClock(Mutex::new(timestamp(trace.start)?))),
         client: Client::builder()
@@ -350,7 +352,8 @@ pub async fn run(cancel: bool, json: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&receipt)?);
     } else {
         println!(
-            "OpenADR 3.1 · simulated industrial quarter · {} · {} to {}",
+            "OpenADR 3 ({}) · simulated industrial quarter · {} · {} to {}",
+            openadr::SPEC_VERSION,
             receipt.interval_start.date(),
             site_time(receipt.interval_start),
             site_time(receipt.interval_end)

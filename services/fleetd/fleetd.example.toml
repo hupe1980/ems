@@ -6,6 +6,8 @@ silent_after_s = 3600
 
 [service]
 listen = "0.0.0.0:7180"
+# Probes and /metrics, for the orchestrator and the scraper only (OPS-1).
+operations = "0.0.0.0:7181"
 log_filter = "info"
 log_json = true
 shutdown_grace_s = 20

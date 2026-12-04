@@ -19,3 +19,7 @@ Reading the queue requires `hems.fleet.read`. [Configuration example](agentd.exa
 ```console
 $ just agent-demo
 ```
+
+## Golden run
+
+`tests/golden/review.jsonl` is a review journal recorded by an earlier build, and `review.expected.json` holds the answers it gave. `cargo test -p agentd --test review golden` replays the journal strictly with today's code and requires the same answers. A changed effect is a divergence, and a changed finding names its run. After an intended change, re-record both with `AGENTD_BLESS_GOLDEN=1 cargo test -p agentd --test review golden` and review the diff.

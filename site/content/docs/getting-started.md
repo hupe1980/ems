@@ -54,7 +54,7 @@ cargo run -p hemsd -- run --config house.toml
 
 Check device health in Setup or run `hemsd doctor --config house.toml` with the household credential. For a private HTTPS certificate add `--ca-cert hems.pem`. [Drivers](@/docs/devices.md) · [Trust and signing in](@/docs/household.md#signing-in-and-the-network-it-runs-on) · [Local API](@/docs/api.md).
 
-Setup and doctor show the time since the last accepted Steuerbox heartbeat. For monitoring, alert on `hems_control_box_needs_attention == 1`.
+Setup and doctor show the time since the last accepted Steuerbox heartbeat. For monitoring, alert on `ems_control_box_needs_attention == 1`.
 
 ## Run the checks
 

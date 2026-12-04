@@ -78,13 +78,23 @@ pub const RECORD_WRITE: &str = "hems.record.write";
 pub const EXPORT_READ: &str = "hems.export.read";
 /// Read an answer about every household in scope — a summary, a roster.
 pub const FLEET_READ: &str = "hems.fleet.read";
+/// Erase a household's record on its controller's decision (Art. 17 GDPR).
+/// Outside the `hems.record.*` family on purpose: a grant of that family, as
+/// an agent's may be, never includes deleting what it reads.
+pub const ERASURE_WRITE: &str = "hems.erasure.write";
 
 /// Every capability this workspace defines.
 ///
 /// A catalogue for the same reason `ems-events` has one: a capability spelled
 /// differently in the grant and the check is a system that runs, logs nothing
 /// unusual and quietly does not work.
-pub const ALL_CAPABILITIES: &[&str] = &[RECORD_READ, RECORD_WRITE, EXPORT_READ, FLEET_READ];
+pub const ALL_CAPABILITIES: &[&str] = &[
+    RECORD_READ,
+    RECORD_WRITE,
+    EXPORT_READ,
+    FLEET_READ,
+    ERASURE_WRITE,
+];
 
 /// What a principal may do, as dotted patterns.
 ///
@@ -300,7 +310,7 @@ impl Authority {
     pub fn operator(sites: SiteScope) -> Self {
         Self::new(
             format!("operator:{}", sites.name()),
-            Capabilities::of([RECORD_READ, FLEET_READ]),
+            Capabilities::of([RECORD_READ, FLEET_READ, ERASURE_WRITE]),
             sites,
         )
     }
@@ -372,6 +382,13 @@ impl Authority {
     #[must_use]
     pub fn may_read_everything(&self, site: &str) -> bool {
         self.capabilities.permits(EXPORT_READ) && self.sites.covers(site)
+    }
+
+    /// Whether this credential may erase `site`'s record: the controller's
+    /// operator, never the box and never an agent.
+    #[must_use]
+    pub fn may_erase(&self, site: &str) -> bool {
+        self.capabilities.permits(ERASURE_WRITE) && self.sites.covers(site)
     }
 
     /// Whether this credential may read an answer **about the whole scope** —
@@ -631,6 +648,25 @@ mod tests {
         let own = credentials().authority_of("tok-1").unwrap();
         assert!(own.may_read_everything("haus-1"));
         assert!(!own.may_read_everything("haus-2"));
+    }
+
+    #[test]
+    fn only_an_operator_erases_and_a_record_grant_never_does() {
+        let operator = Authority::operator(SiteScope::Every);
+        assert!(operator.may_erase("haus-1"));
+        assert!(!Authority::box_at("haus-1").may_erase("haus-1"));
+        // What an agent is admitted under, narrowed from the operator's.
+        let agent = operator
+            .attenuate(
+                "agent",
+                &Capabilities::of([RECORD_READ, FLEET_READ]),
+                SiteScope::Every,
+            )
+            .unwrap();
+        assert!(agent.may_read("haus-1"));
+        assert!(!agent.may_erase("haus-1"));
+        // And a grant of the whole record family is still no erasure.
+        assert!(!Capabilities::of(["hems.record.*"]).permits(ERASURE_WRITE));
     }
 
     #[test]

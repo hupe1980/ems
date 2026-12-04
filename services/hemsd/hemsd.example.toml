@@ -20,6 +20,8 @@ keep_days = 7
 [service]
 # Use loopback for local access. Configure HTTPS for a LAN listener.
 listen = "127.0.0.1:8080"
+# Probes and /metrics on their own port, for a scraper on the box (OPS-1).
+# operations = "127.0.0.1:8090"
 log_filter = "info"
 log_json = false
 shutdown_grace_s = 20

@@ -12,8 +12,11 @@
 //! | `/readyz` | can it serve traffic? | the orchestrator, to decide whether to route to it |
 //! | `/version` | what is running here? | a person, and the fleet's own inventory |
 //!
-//! They are added *last*, so a daemon cannot accidentally shadow its own health
-//! probe with a route of its own and discover it during an incident.
+//! With `[service].operations` set they move, with `/metrics`, to that
+//! operations listener and leave the public port (OPS-1): an orchestrator and a
+//! scraper reach them, a household or a partner on the API does not. Without
+//! it they are added *last* to the public router, so a daemon cannot shadow its
+//! own health probe with a route of its own and discover it during an incident.
 
 use std::net::SocketAddr;
 
@@ -46,6 +49,8 @@ pub struct Server {
     settings: Settings,
     health: Health,
     router: Router,
+    /// The probes and `/metrics`, when they have a listener of their own.
+    operations: Option<Router>,
     /// Serve HTTPS with this configuration rather than plain HTTP.
     #[cfg(feature = "tls")]
     tls: Option<std::sync::Arc<rustls::ServerConfig>>,
@@ -65,16 +70,21 @@ impl Server {
     /// recovery from a daemon whose readiness endpoint is not its readiness.
     #[must_use]
     pub fn new(identity: Identity, settings: Settings, health: Health, router: Router) -> Self {
+        let shared = shared_routes(identity, health.clone()).merge(crate::metrics::routes());
+        // The recording layer is applied last so it wraps every route,
+        // including the probes and `/metrics` itself: a health endpoint that has
+        // stopped being answered promptly is exactly the thing worth seeing.
+        let record = || axum::middleware::from_fn(crate::metrics::record);
+        let (router, operations) = if settings.operations.is_some() {
+            (router.layer(record()), Some(shared.layer(record())))
+        } else {
+            (router.merge(shared).layer(record()), None)
+        };
         Self {
             settings,
-            health: health.clone(),
-            router: router
-                .merge(shared_routes(identity, health))
-                .merge(crate::metrics::routes())
-                // Applied last so it wraps every route, including the probes
-                // and `/metrics` itself — a health endpoint that has stopped
-                // being answered promptly is exactly the thing worth seeing.
-                .layer(axum::middleware::from_fn(crate::metrics::record)),
+            health,
+            router,
+            operations,
             #[cfg(feature = "tls")]
             tls: None,
         }
@@ -137,9 +147,25 @@ impl Server {
             settings,
             health: _,
             router: app,
+            operations,
             #[cfg(feature = "tls")]
             tls,
         } = self;
+
+        if let (Some(address), Some(routes)) = (settings.operations, operations) {
+            let listener = tokio::net::TcpListener::bind(address)
+                .await
+                .map_err(|source| ServerError::Bind { address, source })?;
+            tracing::info!(bound = %listener.local_addr().unwrap_or(address), "operations listening");
+            let stop = signal.clone();
+            tokio::spawn(async move {
+                let served = axum::serve(listener, routes)
+                    .with_graceful_shutdown(async move { stop.wait().await });
+                if let Err(e) = served.await {
+                    tracing::error!(error = %e, "the operations listener stopped");
+                }
+            });
+        }
 
         let bound = listener.local_addr().unwrap_or(settings.listen);
         tracing::info!(%bound, "listening");
@@ -434,6 +460,50 @@ mod tests {
             Health::new(),
             router,
         );
+    }
+
+    #[tokio::test]
+    async fn with_an_operations_listener_the_public_port_serves_no_probe_or_metric() {
+        let free = || {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let (public, operations) = (free(), free());
+        let settings = Settings {
+            listen: public,
+            operations: Some(operations),
+            shutdown_grace_s: 1,
+            ..Settings::default()
+        };
+        let app = Router::new().route("/v1/ping", get(|| async { "pong" }));
+        let (signal, trigger) = Shutdown::channel();
+        let server = Server::new(crate::identity!(), settings, Health::new(), app);
+        tokio::spawn(async move { server.run_until(signal).await.unwrap() });
+        for _ in 0..200 {
+            if tokio::net::TcpStream::connect(operations).await.is_ok()
+                && tokio::net::TcpStream::connect(public).await.is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        assert_eq!(http_get(public, "/v1/ping").await.0, 200);
+        for path in ["/livez", "/readyz", "/version", "/metrics"] {
+            assert_eq!(
+                http_get(public, path).await.0,
+                404,
+                "{path} on the public port"
+            );
+            assert_eq!(
+                http_get(operations, path).await.0,
+                200,
+                "{path} on operations"
+            );
+        }
+        let (_, metrics) = http_get(operations, "/metrics").await;
+        assert!(metrics.contains("ems_http_requests_total"), "{metrics}");
+        trigger.trigger();
     }
 
     #[tokio::test]

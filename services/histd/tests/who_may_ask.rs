@@ -450,3 +450,55 @@ async fn desk_energy_requires_site_authority_and_returns_one_closed_meter_day() 
     }
     stop.trigger();
 }
+
+#[tokio::test]
+async fn only_the_controllers_operator_erases_a_household() {
+    let (address, trigger) = start().await;
+    let body = Some(r#"{"basis":"request"}"#);
+    let path = "/v1/sites/haus-1/erasure";
+    assert_eq!(request(address, "POST", path, None, body).await, 401);
+    assert_eq!(
+        request(address, "POST", path, Some(HAUS_1), body).await,
+        403,
+        "the box writes its record and does not erase it"
+    );
+    assert_eq!(
+        request(address, "POST", path, Some("tok-other"), body).await,
+        403,
+        "another tenant's operator"
+    );
+    let (status, notice) = exchange(address, "POST", path, Some(NETZ), body).await;
+    assert_eq!(status, 201, "{notice}");
+    assert!(
+        notice.contains("erasure@1") && notice.contains("control evidence"),
+        "{notice}"
+    );
+    let (_, left) = exchange(
+        address,
+        "GET",
+        "/v1/sites/haus-1/quarter-hours",
+        Some(NETZ),
+        None,
+    )
+    .await;
+    assert_eq!(left, "[]");
+    trigger.trigger();
+}
+
+#[tokio::test]
+async fn an_erasure_names_the_metering_point_consumers_know_the_household_by() {
+    let (address, trigger) = start_with_register_meter(true).await;
+    let (status, notice) = exchange(
+        address,
+        "POST",
+        "/v1/sites/haus-1/erasure",
+        Some(NETZ),
+        Some(r#"{"basis":"request"}"#),
+    )
+    .await;
+    assert_eq!(status, 201, "{notice}");
+    let notice: serde_json::Value = serde_json::from_str(&notice).unwrap();
+    assert_eq!(notice["also_known_as"][0]["kind"], "metering-point");
+    assert_eq!(notice["also_known_as"][0]["id"], "12345678905");
+    trigger.trigger();
+}

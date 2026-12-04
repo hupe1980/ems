@@ -12,6 +12,8 @@ retention_sweep_s = 86400
 # ── The shell ────────────────────────────────────────────────────────────────
 [service]
 listen = "0.0.0.0:7580"
+# Probes and /metrics, for the orchestrator and the scraper only (OPS-1).
+operations = "0.0.0.0:7581"
 log_filter = "info"
 log_json = true
 # Match the orchestrator's own grace period. Longer and the process is killed
@@ -115,6 +117,21 @@ operator_consent = true
 # `/mcp` what the REST route would refuse it.
 [mcp]
 enabled = false
+
+# ── Erasure ──────────────────────────────────────────────────────────────────
+#
+# The journal survives a restore: keep it on another volume than the database,
+# as long as the oldest backup. Without it a restored dump brings erased
+# households back.
+[erasure]
+journal = "/var/lib/histd-journal/erasures.ndjson"
+source  = "ems://histd/fleet-1"
+
+# Told about every erasure (`erasure@1`), signed with its own key.
+# [[erasure.subscribers]]
+# name        = "lakehouse"
+# url         = "https://lakehouse.example/v1/events"
+# signing_key = "env:HISTD_LAKEHOUSE_WHSEC"
 
 # Commission before the site submits registers. Replace both example identifiers.
 # [register_meters.haus-1]

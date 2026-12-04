@@ -15,6 +15,8 @@ ready_slots = 96
 # ── The shell ────────────────────────────────────────────────────────────────
 [service]
 listen = "0.0.0.0:7380"
+# Probes and /metrics, for the orchestrator and the scraper only (OPS-1).
+operations = "0.0.0.0:7381"
 log_filter = "info"
 log_json = true
 shutdown_grace_s = 20

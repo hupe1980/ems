@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS quarter_hour (
     --
     -- Nullable, and the null means "not separately metered" rather than zero. A
     -- household declared A4 whose store went unread owes its network operator a
-    -- refusal, and `hems_grid::mispel` gives it one; a zero here would be a
+    -- refusal, and `ems_grid::mispel` gives it one; a zero here would be a
     -- settlement claiming the battery stood still.
     storage_consumption_kwh NUMERIC,
     storage_generation_kwh  NUMERIC,
@@ -145,3 +145,23 @@ CREATE TABLE register_meter (
     malo TEXT NOT NULL,
     operator_id TEXT NOT NULL
 );
+
+-- An erasure and the `erasure@1` notice that announced it. Kept as proof the
+-- request was answered (Art. 5(2) GDPR); its journal outside the database is
+-- what erases a restored dump again.
+CREATE TABLE erasure (
+    id        TEXT        PRIMARY KEY,
+    site_id   TEXT        NOT NULL,
+    erased_at TIMESTAMPTZ NOT NULL,
+    notice    JSONB       NOT NULL
+);
+
+CREATE TABLE erasure_delivery (
+    erasure_id   TEXT        NOT NULL REFERENCES erasure(id) ON DELETE CASCADE,
+    subscriber   TEXT        NOT NULL,
+    delivered_at TIMESTAMPTZ,
+    attempts     INTEGER     NOT NULL DEFAULT 0,
+    PRIMARY KEY (erasure_id, subscriber)
+);
+
+CREATE INDEX erasure_delivery_pending ON erasure_delivery (erasure_id) WHERE delivered_at IS NULL;

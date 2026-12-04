@@ -15,7 +15,7 @@ Choose the boundary you want to exercise. All peers below run on the same machin
 | `just matter-recovery` | The gateway reads appliance power through a schema-11-compatible Matter Server WebSocket API. | The commissioner peer, its readings and a connection loss. The test ends at the commissioner API. |
 | `cargo run -p bemsd -- demo` | Two charging stations exchange OCPP 1.6J messages with a local charging management system. | Station loads, meter timestamps and delivery delays |
 | `just opcua-meter-trial` | An independent simulated OPC UA server supplies a source-timed import register over an encrypted session. | Register identity, capture quality and exact Wh against independent closes |
-| `cargo run -p cemsd --features openadr -- openadr` | A site client exchanges an event and a metered report with an OpenADR 3.1 server over HTTP. | Aggregator request, industrial meter trace and alternative battery dispatch times |
+| `cargo run -p cemsd --features openadr -- openadr` | A site client exchanges an event and a metered report with an OpenADR 3 (1.1.0) server over HTTP. | Aggregator request, industrial meter trace and alternative battery dispatch times |
 
 ## Check a winter hot-water target
 
@@ -161,7 +161,7 @@ demand rate. Read the matching figures at `/v1/demo/industrial?moment=delayed`.
 
 ## Replay an aggregator request
 
-Run the optional OpenADR 3.1 simulation from the workspace root:
+Run the optional OpenADR 3 (1.1.0) simulation from the workspace root:
 
 ```sh
 cargo run --locked -p cemsd --features openadr -- openadr

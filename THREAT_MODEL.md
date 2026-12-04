@@ -235,12 +235,12 @@ The household OCPP departure trial binds an ephemeral loopback port, permits one
 | `operator-reads-export` — an operator reads the Data Act export or writes the record it is judged by | high | Operators read the Nachweis only | `histd/tests/who_may_ask.rs` `an_operator_reads_the_nachweis_and_never_the_data_act_export`, `an_operator_may_not_write_the_record_it_is_judged_by` | Control |
 | `household-reads-fleet` — a household's token reads the breach list, roster or advisory queue | high | `hems.fleet.read` asked for by name | `auth.rs` `a_household_never_reads_an_answer_about_every_household`; `fleetd/tests/adoption.rs` `the_roster_is_not_public`; `agentd/src/api.rs` `a_boxs_own_token_does_not_read_the_advisory_queue` | Control |
 | `token-guessing` — a credential recovered by timing, or a service with no credentials accepting everyone | high | Constant-time comparison; an empty set accepts nothing | `auth.rs` `the_comparison_does_not_stop_at_the_first_difference`, `a_service_with_no_credentials_accepts_none` | Control |
-| `enrolment-abuse` — an enrolment secret reused or guessed to adopt a site | high | Single-use as a database constraint; failures indistinguishable; no rate limit | `fleetd/src/store.rs` `the_single_use_secret_is_a_constraint_and_not_a_check`; `registry.rs` `every_credential_failure_looks_the_same_to_a_caller` | Partial (SR-019) |
+| `enrolment-abuse` — an enrolment secret reused, guessed, or presented for a foreign site to adopt it | high | A secret opens only its own site; single-use as a database constraint; failures indistinguishable; every later call takes its site from the token, never from the request; no rate limit | `fleetd/src/store.rs` `the_single_use_secret_is_a_constraint_and_not_a_check`; `registry.rs` `every_credential_failure_looks_the_same_to_a_caller`, `one_sites_secret_does_not_adopt_another_site` | Partial (SR-019) |
 | `secret-in-config-logs-errors` — a credential in a file, a log line or an error body | high | `env:`/`file:` references resolved once, never falling back to the literal, redacted; the database URL never in an error | `ems-service/src/config.rs` `a_secret_is_not_printed_and_a_reference_is` | Control |
 | `metrics-identify-households` — `/metrics` labels requests by household | medium | Matched route as the label, `unmatched` otherwise | `ems-service/src/serve.rs` `a_route_that_matched_nothing_does_not_become_a_label` | Control |
 | `fleet-request-flood` — an internet client floods a fleet service | medium | None; the house keeps running on its local plan | — | **Open** (SR-019) |
 | `fleet-data-at-rest` — series and evidence read from storage, a backup or the wire | medium | PostgreSQL TLS on by default; encryption at rest is the deployment's | `ems-service/src/db.rs` | Control (at rest: the deployment's) |
-| `personal-data-kept-too-long` — retention not swept, or an erasure request with nowhere to go | medium | Retention sweeps in `histd` and `obsd`; no GDPR erasure path | `histd/tests/query_plans.rs` `the_retention_sweep_does_not_read_the_whole_table` | Partial (SR-022) |
+| `personal-data-kept-too-long` — retention not swept, an erasure request with nowhere to go, or a restored backup bringing an erased household back | medium | Retention sweeps in `histd` and `obsd`; `histd` erases a site on its operator's request, keeps the § 14a evidence it must, announces `erasure@1`, and re-applies its journal on every start. `obsd` and `fleetd` forget a site only through their sweeps | `histd/tests/erasure.rs` `a_restored_backup_is_erased_again_on_start_and_the_next_household_stays`, `who_may_ask.rs` `only_the_controllers_operator_erases_a_household` | Partial (SR-022) |
 
 ### Agents
 
@@ -271,7 +271,7 @@ plane could leak or be made to say:
 ## Deployment priorities
 
 - Isolate unauthenticated Modbus devices and restrict access to the gateway disk. A forged meter reading and a stolen SHIP identity can each undermine control.
-- Protect internet-facing fleet endpoints against floods. Encrypt database storage and backups, and establish an operational process for personal-data erasure.
+- Protect internet-facing fleet endpoints against floods. Encrypt database storage and backups. Keep the historian's erasure journal on another volume, as long as the oldest backup.
 - Treat a signed-in wall tablet and a printed sign-in code as household credentials. Browser push providers can observe delivery timing.
 - Protect the local evidence store before forwarding. A signed commissioning record identifies its signer and contents. It cannot establish the accuracy of a meter.
 

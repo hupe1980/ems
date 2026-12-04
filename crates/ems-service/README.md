@@ -9,6 +9,9 @@ This is the shell the EMS daemons share. It handles HTTP, configuration, authent
 | `/livez` | Check whether the process and its vital background loops are running. |
 | `/readyz` | Inspect dependency health and last successful checks before sending traffic. |
 | `/version` | Identify the running build. |
+| `/metrics` | Scrape the `ems_` series (OpenMetrics text). |
+
+Set `[service].operations` to serve these four on their own plain-HTTP listener, for the orchestrator and the scraper (OPS-1). The public port then no longer answers them. Without it, the public port does, which suits a single box on loopback.
 
 Keep liveness and readiness probes separate. An unavailable upstream can make the service unready while its polling loop is healthy, and restarting the service in that state would interrupt recovery.
 

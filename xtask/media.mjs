@@ -40,15 +40,23 @@ if (["handover-test", "commissioning-review", "first-run-install"].includes(mode
   trustArgs.push("--ignore-certificate-errors-spki-list=" + createHash("sha256").update(key).digest("base64"));
 }
 const proc = spawn(chrome, [...trustArgs, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-  "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+  "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
+  { stdio: ["ignore", "ignore", "pipe"] });
+// Kept so a start that fails says why; a loaded CI runner can take 10 s and more.
+let chromeErr = "", chromeExit = null;
+proc.stderr.on("data", (d) => { chromeErr = (chromeErr + d).slice(-4000); });
+proc.on("exit", (code, signal) => { chromeExit = signal ?? code; });
 let target;
-for (let i = 0; i < 50 && !target; i++) {
+for (let i = 0; i < 150 && !target && chromeExit === null; i++) {
   try {
     const port = Number(readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n", 1)[0]);
     target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === "page");
   } catch { await sleep(200); }
 }
-if (!target) { proc.kill(); throw new Error("Chrome did not start"); }
+if (!target) {
+  proc.kill();
+  throw new Error(`Chrome did not start (${chrome}, exit ${chromeExit ?? "none, timed out"})\n${chromeErr}`);
+}
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r) => (ws.onopen = r));
 let next = 0;
@@ -128,7 +136,7 @@ if (mode === "handover-test") {
     })()`);
     if (statesChecked !== true) throw Error("Setup history diagnostics failed at 320 px");
     if (process.env.PAIR_SKI) {
-      await until('(async () => (await fetch("/metrics").then(r => r.text())).includes("hems_control_box_needs_attention 1\\n"))()');
+      await until('(async () => (await fetch("/metrics").then(r => r.text())).includes("ems_control_box_needs_attention 1\\n"))()');
       const expected = process.env.PAIR_SKI.replace(/[^a-f0-9]/gi, "").toLowerCase();
       await until('Array.from(document.querySelectorAll("[data-approve]")).find(b => b.dataset.approve.replace(/[^a-f0-9]/gi, "").toLowerCase() === ' + JSON.stringify(expected) + ')?.outerHTML');
       await js('Array.from(document.querySelectorAll("[data-approve]")).find(b => b.dataset.approve.replace(/[^a-f0-9]/gi, "").toLowerCase() === ' + JSON.stringify(expected) + ').click()');
@@ -138,7 +146,7 @@ if (mode === "handover-test") {
       const trust = await fetch("/v1/trust").then(r => r.json());
       const metrics = await fetch("/metrics").then(r => r.text());
       return trust.control_box.state === "heard" && Number.isInteger(trust.heartbeat_age_s)
-        && metrics.split("\\n").includes("hems_control_box_needs_attention 0");
+        && metrics.split("\\n").includes("ems_control_box_needs_attention 0");
     })()`);
     await js('location.hash="handover"');
     await until('document.querySelectorAll(".sheet .ski").length === 2 && Array.from(document.querySelectorAll(".sheet img")).every(i => i.complete && i.naturalWidth > 0)');

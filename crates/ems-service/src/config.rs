@@ -80,12 +80,12 @@ pub enum ConfigError {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
-    /// Where the health and readiness surface listens.
-    ///
-    /// The same socket serves the daemon's own API. Splitting them onto two
-    /// ports is a decision an operator can make with a proxy and one this does
-    /// not make for them.
+    /// Where the daemon's own API listens.
     pub listen: SocketAddr,
+    /// Where `/livez`, `/readyz`, `/version` and `/metrics` listen, plain HTTP
+    /// (OPS-1). When set, the public port no longer serves them; when absent,
+    /// the public port does, which suits a single box on loopback.
+    pub operations: Option<SocketAddr>,
     /// The `tracing` filter, in `EnvFilter` syntax.
     pub log_filter: String,
     /// Whether to emit logs as JSON rather than for a human.
@@ -123,6 +123,7 @@ impl Default for Settings {
             // default is a daemon that is exposed by default, and the one on a
             // household gateway box is on the household's own network.
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
+            operations: None,
             log_filter: "info".into(),
             log_json: false,
             shutdown_grace_s: 20,

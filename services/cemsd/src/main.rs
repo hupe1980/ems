@@ -22,7 +22,7 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:8082")]
         listen: SocketAddr,
     },
-    /// Rehearse a quarter-hour target with a private loopback OpenADR 3.1 VTN.
+    /// Rehearse a quarter-hour target with a private loopback OpenADR 3 (1.1.0) VTN.
     #[cfg(feature = "openadr")]
     #[command(name = "openadr")]
     OpenAdr {

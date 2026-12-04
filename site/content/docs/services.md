@@ -75,8 +75,10 @@ just fleet-demo
 
 The demo starts a disposable PostgreSQL container and collector on loopback, generates a household signing key, and submits a signed day from the gateway simulator. It checks that the household appears in the fleet view and removes the database when it exits. For a persistent installation, start each daemon with its own example as a template and configure the required store and credentials. Secret references such as `env:EMS_OBSD_SECRET_REFERENCE_HOUSEHOLD` name environment variables whose values the process reads at runtime.
 
-For deployment monitoring, use `/livez` to detect a stalled process, `/readyz` to check dependencies and `/metrics` for Prometheus metrics. A running process can still be unable to serve a request if its database is unavailable.
+For deployment monitoring, use `/livez` to detect a stalled process, `/readyz` to check dependencies and `/metrics` for the `ems_` series. Set `[service].operations` (the examples use the API port plus one) to serve them on their own listener; the public port then no longer answers them. A running process can still be unable to serve a request if its database is unavailable.
 
 ## Historian register storage
+
+An operator erases a household's record with `POST /v1/sites/{site}/erasure`. The historian deletes its quarter hours and registers, keeps the § 14a control events until they expire, and answers with the `erasure@1` notice that says so. Configured subscribers receive it as a signed CloudEvent. Erasures are journaled outside the database, and every start applies the journal again, so a restored backup does not bring an erased household back. [Erase a household](https://github.com/hupe1980/ems/tree/main/services/histd#erase-a-household).
 
 Configure `[register_meters.<site>]` with the market location (`malo`) and responsible market participant (`operator`) before the first submission. For that site, `histd` uses MeterStore’s PostgreSQL hot tier for register ingestion, settlement, and historical exports. The historian stamps each accepted revision. At a correction’s receipt time, the corrected values become visible. Earlier exports retain their original values. Verify locally with `just histd-registers`.

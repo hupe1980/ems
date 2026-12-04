@@ -246,7 +246,7 @@ ids. Besides the CloudEvents core, every event carries the attributes below. A r
 | `dataregulation`, `datacategory` | `GDPR` and `standard` on every `confidential` event |
 | `time` | UTC, ending in `Z` |
 
-Each type has a closed JSON Schema that describes the whole envelope and refuses extra members. [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events). OpenAPI also includes the payload types in its `webhooks` section, along with the two types the box sends only to the fleet: `de.ems.site.day.reported` and `de.ems.site.departure.rehearsed`.
+Each type has a closed JSON Schema that describes the whole envelope and refuses extra members. [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events). OpenAPI also includes the payload types in its `webhooks` section, along with the two types the box sends only to the fleet: `de.ems.site.day.reported` and `de.ems.site.departure.rehearsed`. The historian sends `de.ems.site.erased`, whose `data` is the stack's `erasure@1` profile and whose `dataschema` is `urn:open-utility-stack:erasure:1`.
 
 A Rust receiver can use the published catalogue, which has no dependencies:
 

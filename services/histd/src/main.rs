@@ -39,6 +39,22 @@ async fn main() -> anyhow::Result<()> {
         .with_register_meters(&settings.database, settings.register_meters.clone())
         .await?;
     let health = Health::new();
+    match &settings.erasure.journal {
+        Some(path) => {
+            let journal = histd::erasure::Journal::at(path);
+            let restored =
+                histd::erasure::reapply(&store, &journal, &settings.erasure.names()).await?;
+            if restored > 0 {
+                tracing::warn!(
+                    rows = restored,
+                    "a restore brought back erased records; erased them again"
+                );
+            }
+        }
+        None => tracing::warn!(
+            "no erasure journal is configured, so restoring a backup brings erased households back"
+        ),
+    }
     tracing::info!("history open");
 
     // Resolved once, here, so a reference to a secret that is not there stops
@@ -89,10 +105,28 @@ async fn main() -> anyhow::Result<()> {
     // The two surfaces answer from the same store and from the same credentials,
     // and each MCP call is authorised as its own caller — so a token cannot
     // reach a site over `/mcp` that the REST route would refuse it.
-    let mut app = router(History::new(store.clone(), credentials.clone()).settling(
-        settings.mispel.clone(),
-        settings.mispel_state_aid_approved_on,
-    ));
+    if !settings.erasure.subscribers.is_empty() {
+        let client = ems_service::http::client(ems_service::identity!(), &settings.service.http)?;
+        health.vital(
+            "erasure",
+            signal.clone(),
+            histd::erasure::deliver(
+                store.clone(),
+                settings.erasure.clone(),
+                client,
+                signal.clone(),
+            ),
+        );
+    }
+
+    let mut app = router(
+        History::new(store.clone(), credentials.clone())
+            .settling(
+                settings.mispel.clone(),
+                settings.mispel_state_aid_approved_on,
+            )
+            .erasing(settings.erasure.clone()),
+    );
     if settings.mcp.enabled {
         let auth = ems_service::McpAuth::per_caller(&settings.mcp, &credentials)?;
         app = app.merge(histd::mcp_server::router(

@@ -7,6 +7,20 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-04
+
+### Breaking changes
+
+- OpenADR 3 **1.1.0** (`openadr` 0.13, `flexibility` 0.5), a hard cut: cemsd's VTN serves `/openadr3/1.1.0`, and business logic creates the VEN with `VenRequest::for_client`. TLS runs on aws-lc-rs.
+- Metrics carry the platform prefix `ems_` (OPS-1): `ems_http_requests_total`, `ems_http_server_request_duration_seconds`, `ems_db_pool_*` and `ems_control_box_needs_attention`. `publish_gauge` adds the prefix itself. Update dashboards and alerts.
+
+### Added
+
+- `[service].operations`: `/livez`, `/readyz`, `/version` and `/metrics` on their own plain-HTTP listener, and no longer on the public port (OPS-1). The fleet examples set it to the API port plus one.
+- `just restore-drill`, also a CI job: dump histd, erase a household, restore the dump, and check that the next start erases it again from the journal.
+- `agentd` carries a golden run: a recorded review journal and its answers, replayed strictly on every test run. `AGENTD_BLESS_GOLDEN=1` re-records it.
+- `histd` erases a household's record: `POST /v1/sites/{site}/erasure`, operators only (`hems.erasure.write`). Quarter hours and registers recorded so far are deleted; the § 14a control events stay until they expire. The answer and the signed CloudEvent `de.ems.site.erased` to each `[[erasure.subscribers]]` carry the stack's `erasure@1` notice. Erasures are journaled outside the database (`[erasure].journal`) and re-applied on every start, so a restored backup is erased again.
+
 ## [0.13.0] — 2026-12-01
 
 ### Breaking changes
@@ -442,7 +456,8 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
-[Unreleased]: https://github.com/hupe1980/ems/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/hupe1980/ems/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/hupe1980/ems/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/hupe1980/ems/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/hupe1980/ems/compare/v0.10.0...v0.11.0

@@ -71,6 +71,8 @@ enabled = false
 # queue at `GET /v1/advice`, and `/mcp` where it is switched on.
 [service]
 listen = "127.0.0.1:7880"
+# Probes and /metrics, for the orchestrator and the scraper only (OPS-1).
+operations = "127.0.0.1:7881"
 log_filter = "info,agentd=debug"
 log_json = false
 shutdown_grace_s = 3

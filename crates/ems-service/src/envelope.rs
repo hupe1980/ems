@@ -140,10 +140,76 @@ pub struct Event<T> {
     pub data: T,
 }
 
+/// What an envelope takes its attributes from: a type of the published
+/// catalogue, or a [`RoleEvent`] this service emits.
+pub trait Catalogued: Copy {
+    /// The wire name, the CloudEvents `type`.
+    fn as_str(self) -> &'static str;
+    /// The CloudEvents `dataschema`.
+    fn dataschema(self) -> &'static str;
+    /// The `dataclassification`.
+    fn classification(self) -> Classification;
+    /// The `datacategory`, when the event carries personal data.
+    fn personal_data(self) -> Option<PersonalData>;
+}
+
+impl Catalogued for EventType {
+    fn as_str(self) -> &'static str {
+        EventType::as_str(self)
+    }
+    fn dataschema(self) -> &'static str {
+        EventType::dataschema(self)
+    }
+    fn classification(self) -> Classification {
+        EventType::classification(self)
+    }
+    fn personal_data(self) -> Option<PersonalData> {
+        EventType::personal_data(self)
+    }
+}
+
+/// A stack role contract emitted under an EMS type, with the profile's URN as
+/// `dataschema`. It is declared here, in the service shell, because a published
+/// crate names no stack contract (D-018).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoleEvent {
+    name: &'static str,
+    dataschema: &'static str,
+    classification: Classification,
+    personal: Option<PersonalData>,
+}
+
+impl Catalogued for RoleEvent {
+    fn as_str(self) -> &'static str {
+        self.name
+    }
+    fn dataschema(self) -> &'static str {
+        self.dataschema
+    }
+    fn classification(self) -> Classification {
+        self.classification
+    }
+    fn personal_data(self) -> Option<PersonalData> {
+        self.personal
+    }
+}
+
+/// `erasure@1`: a household's record was erased. It names the household only
+/// by references, which are personal data.
+pub const SITE_ERASED: RoleEvent = RoleEvent {
+    name: "de.ems.site.erased",
+    dataschema: "urn:open-utility-stack:erasure:1",
+    classification: Classification::Confidential,
+    personal: Some(PersonalData::Standard),
+};
+
+/// Every role contract an EMS service emits.
+pub const ROLE_EVENTS: &[RoleEvent] = &[SITE_ERASED];
+
 impl<T> Event<T> {
     /// An event of a catalogued type about `partitionkey`, normally the site id.
     pub fn new(
-        event_type: EventType,
+        event_type: impl Catalogued,
         source: impl Into<String>,
         id: impl Into<String>,
         at: OffsetDateTime,

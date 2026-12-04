@@ -3,3 +3,5 @@ assets_dir = "web/portal/dist"
 
 [service]
 listen = "127.0.0.1:7680"
+# Probes and /metrics, for the orchestrator and the scraper only (OPS-1).
+operations = "127.0.0.1:7681"

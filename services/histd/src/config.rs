@@ -90,6 +90,10 @@ pub struct Settings {
     /// already carries here — an operator, or one site.
     #[serde(default)]
     pub mcp: ems_service::McpSettings,
+    /// Erasing a household's record: the journal that survives a restore, and
+    /// who is told (`erasure@1`).
+    #[serde(default)]
+    pub erasure: crate::erasure::Settings,
 }
 
 impl Default for Settings {
@@ -105,6 +109,7 @@ impl Default for Settings {
             database: ems_service::DbSettings::default(),
             retention_sweep_s: 24 * 3600,
             mcp: ems_service::McpSettings::default(),
+            erasure: crate::erasure::Settings::default(),
         }
     }
 }

@@ -1,0 +1,65 @@
+[
+  {
+    "advice": [
+      {
+        "at_risk": {
+          "households": 5
+        },
+        "covers": 5,
+        "evidence": [
+          "haus-4",
+          "haus-5",
+          "haus-6",
+          "haus-7",
+          "haus-8"
+        ],
+        "headline": "on 2026-01-16, 5 households were commanded below the [A1 4.5] minimum",
+        "specialist": "compliance-triage",
+        "suggested": "one command reached several households, so ask the network operator rather than the boxes — hems applied it, because refusing is not a box's decision, and the minimum is the customer's entitlement"
+      },
+      {
+        "at_risk": {
+          "households": 4
+        },
+        "covers": 4,
+        "evidence": [
+          "haus-0",
+          "haus-1",
+          "haus-2",
+          "haus-3"
+        ],
+        "headline": "3 of 4 § 14a breaches were on boxes that also spent time with no plan",
+        "specialist": "compliance-triage",
+        "suggested": "look at the planner's inputs first — prices, the sky, the site's own history — rather than at the devices that overshot"
+      },
+      {
+        "at_risk": {
+          "households": 1
+        },
+        "covers": 1,
+        "evidence": [
+          "haus-11"
+        ],
+        "headline": "1 roof fed in above the § 9 EEG ceiling on 3 days or more (worst: 4)",
+        "specialist": "compliance-triage",
+        "suggested": "a § 9 Abs. 2 ceiling is a fixed fraction of installed capacity and does not move, so a plant that crosses it repeatedly is configured wrongly rather than unlucky — check the installed capacity the box was commissioned with against the plant that is actually there"
+      }
+    ],
+    "considered": 183
+  },
+  {
+    "advice": [
+      {
+        "at_risk": {
+          "days": 2
+        },
+        "covers": 2,
+        "evidence": [],
+        "headline": "the saving rests on 2 modelled days while 181 from real boxes are excluded",
+        "specialist": "saving-provenance",
+        "suggested": "quote it as a simulation result, or say what share of the fleet it stands for — a box reports no baseline because a baseline is a counterfactual it cannot re-run"
+      }
+    ],
+    "considered": 183
+  }
+]

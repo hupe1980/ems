@@ -234,6 +234,78 @@ agent-demo:
     echo "  consumes, the authority is derived by attenuation and cannot widen,"
     echo "  and the plane has no route that writes."
 
+# 💾 Restore a pre-erasure dump of histd and watch the journal erase it again
+restore-drill:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --locked -q -p histd
+    conf="$(mktemp -d)"
+    pg=""
+    histd=""
+    cleanup() {
+        if [[ -n "$histd" ]]; then kill "$histd" 2>/dev/null || true; wait "$histd" 2>/dev/null || true; fi
+        if [[ -n "$pg" ]]; then docker rm -fv "$pg" >/dev/null; fi
+        rm -rf "$conf"
+    }
+    trap cleanup EXIT
+    password="$(openssl rand -hex 24)"
+    # pg_dump and pg_restore run inside the server's own image, so their version is the server's.
+    pg="$(docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD="$password" postgres:18-alpine)"
+    for ((i=0; i<100; i++)); do
+        if docker exec "$pg" pg_isready -h 127.0.0.1 >/dev/null; then break; fi
+        sleep 0.2
+    done
+    docker exec "$pg" pg_isready -h 127.0.0.1 >/dev/null
+    export DATABASE_URL="postgres://postgres:$password@$(docker port "$pg" 5432/tcp)/postgres"
+    export DRILL_BOX="$(openssl rand -hex 24)" DRILL_OPERATOR="$(openssl rand -hex 24)"
+    listen="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print("127.0.0.1:", s.getsockname()[1], sep="")')"
+    origin="http://$listen"
+    cat > "$conf/histd.toml" <<TOML
+    [service]
+    listen = "$listen"
+    [database]
+    tls = false
+    [site_tokens]
+    haus-1 = "env:DRILL_BOX"
+    [[operators]]
+    token = "env:DRILL_OPERATOR"
+    tenant = "*"
+    [erasure]
+    journal = "$conf/journal/erasures.ndjson"
+    TOML
+    start() {
+        ./target/debug/histd --config "$conf/histd.toml" >>"$conf/histd.log" 2>&1 &
+        histd=$!
+        for ((i=0; i<100; i++)); do
+            if curl -fs "$origin/readyz" >/dev/null; then return; fi
+            sleep 0.2
+        done
+        cat "$conf/histd.log"; exit 1
+    }
+    stop() { kill "$histd"; wait "$histd" 2>/dev/null || true; histd=""; }
+    quarters() { curl -fsS -H "Authorization: Bearer $DRILL_OPERATOR" "$origin/v1/sites/haus-1/quarter-hours" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'; }
+
+    start
+    curl -fsS -X POST -H "Authorization: Bearer $DRILL_BOX" -H 'Content-Type: application/json' \
+        "$origin/v1/sites/haus-1/quarter-hours" \
+        -d '[{"recorded_at":"2026-11-01T00:15:01.123456Z","registers":{"slot":"2026-11-01T00:00:00Z","grid_draw":"0.125","grid_feed_in":"0","device_consumption":"0.125","device_generation":"0"}}]'
+    test "$(quarters)" = 1
+    docker exec "$pg" pg_dump -U postgres -Fc postgres > "$conf/before.dump"
+    echo "  dumped a household with 1 quarter hour"
+    curl -fsS -X POST -H "Authorization: Bearer $DRILL_OPERATOR" -H 'Content-Type: application/json' \
+        "$origin/v1/sites/haus-1/erasure" -d '{"basis":"request"}' >/dev/null
+    test "$(quarters)" = 0
+    echo "  erased it"
+    stop
+    docker exec -i "$pg" pg_restore -U postgres -d postgres --clean --if-exists < "$conf/before.dump"
+    restored="$(docker exec "$pg" psql -U postgres -tA -c "SELECT count(*) FROM quarter_hour WHERE site_id = 'haus-1'")"
+    test "$restored" = 1
+    echo "  restored the dump: the quarter hour is back in the database"
+    start
+    test "$(quarters)" = 0
+    grep -q "a restore brought back erased records" "$conf/histd.log"
+    echo "  started histd: the journal erased it again ✔"
+
 # 🛰️ One box reporting a day into the fleet view
 [positional-arguments]
 fleet-demo day="winter":

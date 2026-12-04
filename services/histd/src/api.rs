@@ -22,6 +22,7 @@ pub struct History {
     credentials: Arc<Credentials>,
     mispel: Arc<std::collections::BTreeMap<String, crate::config::MispelSettings>>,
     state_aid_approved_on: Option<time::Date>,
+    erasure: Arc<crate::erasure::Settings>,
 }
 
 impl History {
@@ -38,7 +39,15 @@ impl History {
             credentials: Arc::new(credentials),
             mispel: Arc::new(std::collections::BTreeMap::new()),
             state_aid_approved_on: None,
+            erasure: Arc::new(crate::erasure::Settings::default()),
         }
+    }
+
+    /// Erase with this journal and announce to these subscribers.
+    #[must_use]
+    pub fn erasing(mut self, settings: crate::erasure::Settings) -> Self {
+        self.erasure = Arc::new(settings);
+        self
     }
 
     /// Configure each site’s declared MiSpeL option, `[MiSpeL Tenor]`.
@@ -94,6 +103,7 @@ pub fn router(history: History) -> Router {
         .route("/v1/sites/{site}/nachweis", get(get_nachweis))
         .route("/v1/sites/{site}/export", get(get_export))
         .route("/v1/sites/{site}/mispel", get(get_mispel))
+        .route("/v1/sites/{site}/erasure", post(erase))
         .with_state(history)
 }
 
@@ -294,4 +304,39 @@ fn deny_unless(allowed: bool) -> Result<(), StatusCode> {
     } else {
         Err(StatusCode::FORBIDDEN)
     }
+}
+
+/// Erase what a household recorded so far, on its controller's decision.
+///
+/// `201` with the `erasure@1` notice. The § 14a evidence stays until its own
+/// expiry and the notice says so. Erasing twice is two erasures: the second
+/// covers what was recorded in between.
+async fn erase(
+    State(state): State<History>,
+    Path(site): Path<String>,
+    headers: HeaderMap,
+    axum::Json(request): axum::Json<crate::erasure::Request>,
+) -> Result<(StatusCode, axum::Json<crate::erasure::Notice>), StatusCode> {
+    let caller = state.authority(&headers)?;
+    deny_unless(caller.may_erase(&site))?;
+    let journal = state
+        .erasure
+        .journal
+        .clone()
+        .map(crate::erasure::Journal::at);
+    let erasure = failed(
+        state
+            .store
+            .erase(
+                &site,
+                &request,
+                uuid::Uuid::now_v7().to_string(),
+                OffsetDateTime::now_utc(),
+                journal.as_ref(),
+                &state.erasure.names(),
+            )
+            .await,
+    )?;
+    tracing::info!(%site, by = caller.subject(), erasure = %erasure.id, "household record erased");
+    Ok((StatusCode::CREATED, axum::Json(erasure.notice)))
 }

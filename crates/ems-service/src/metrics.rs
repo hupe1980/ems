@@ -38,15 +38,15 @@ static DURATION: OnceLock<HistogramVec> = OnceLock::new();
 fn http_metrics() -> (&'static CounterVec, &'static HistogramVec) {
     let requests = REQUESTS.get_or_init(|| {
         prometheus::register_counter_vec!(
-            "hems_http_requests_total",
+            "ems_http_requests_total",
             "HTTP requests handled by this daemon",
             &["method", "route", "status"]
         )
-        .expect("hems_http_requests_total registers once")
+        .expect("ems_http_requests_total registers once")
     });
     let duration = DURATION.get_or_init(|| {
         prometheus::register_histogram_vec!(
-            "hems_http_request_duration_seconds",
+            "ems_http_server_request_duration_seconds",
             "HTTP request latency",
             &["method", "route"],
             // Out to thirty seconds, because the long tail here is real work
@@ -58,7 +58,7 @@ fn http_metrics() -> (&'static CounterVec, &'static HistogramVec) {
                 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0
             ]
         )
-        .expect("hems_http_request_duration_seconds registers once")
+        .expect("ems_http_server_request_duration_seconds registers once")
     });
     (requests, duration)
 }
@@ -72,7 +72,9 @@ impl Drop for RegisteredGauge {
     }
 }
 
-/// Register a measurement until its owning runtime shuts down.
+/// Register a measurement until its owning runtime shuts down, as
+/// `ems_{name}`: every series of the stack's energy manager carries its prefix
+/// (OPS-1).
 ///
 /// # Errors
 /// Returns the registry error if the gauge cannot be registered.
@@ -81,7 +83,7 @@ pub fn publish_gauge(
     help: &str,
     read: Box<dyn Fn() -> f64 + Send + Sync>,
 ) -> Result<RegisteredGauge, prometheus::Error> {
-    let gauge = prometheus::PullingGauge::new(name, help, read)?;
+    let gauge = prometheus::PullingGauge::new(format!("ems_{name}"), help, read)?;
     prometheus::register(Box::new(gauge.clone()))?;
     Ok(RegisteredGauge(gauge))
 }
@@ -115,7 +117,7 @@ pub fn publish_pool(pool: &crate::db::Db) {
     // right.
     let gauge = |suffix: &str, help: &str, read: Box<dyn Fn() -> f64 + Send + Sync>| {
         if let Ok(metric) =
-            prometheus::PullingGauge::new(format!("hems_db_pool_{suffix}"), help, read)
+            prometheus::PullingGauge::new(format!("ems_db_pool_{suffix}"), help, read)
         {
             let _ = prometheus::register(Box::new(metric));
         }
@@ -158,7 +160,7 @@ pub(crate) fn routes() -> Router {
     // has been observed — there is no list of routes and statuses to
     // pre-populate it with, and inventing one would publish a
     // `status="500"` of zero for every route in the daemon. So
-    // `hems_http_requests_total` is absent until the first request, and an
+    // `ems_http_requests_total` is absent until the first request, and an
     // alert on *silence* has to be written against something that is always
     // there: the scrape itself (`up`), and the pool gauges below, which are
     // unlabelled and are published the moment a daemon opens its pool.
@@ -213,7 +215,7 @@ mod tests {
     #[test]
     fn the_registry_encodes_before_anything_has_been_served() {
         // The **collectors** are registered and the exposition renders. The
-        // *series* for `hems_http_requests_total` does not exist yet, because a
+        // *series* for `ems_http_requests_total` does not exist yet, because a
         // labelled vector has no members until a label combination has been
         // observed — which is why an alert on silence is written against the
         // scrape and the pool gauges rather than against a request counter.
@@ -241,7 +243,7 @@ mod tests {
         Encoder::encode(&TextEncoder::new(), &prometheus::gather(), &mut buffer)
             .expect("the registry encodes");
         let text = String::from_utf8_lossy(&buffer);
-        assert!(text.contains("hems_http_requests_total"), "{text}");
+        assert!(text.contains("ems_http_requests_total"), "{text}");
         assert!(text.contains(r#"route="/v1/probe""#), "{text}");
     }
 }

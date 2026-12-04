@@ -19,6 +19,8 @@ endpoint = "https://api.open-meteo.com/v1/forecast?timeformat=unixtime"
 # ── The shell ────────────────────────────────────────────────────────────────
 [service]
 listen = "0.0.0.0:7280"
+# Probes and /metrics, for the orchestrator and the scraper only (OPS-1).
+operations = "0.0.0.0:7281"
 log_filter = "info"
 log_json = true
 shutdown_grace_s = 20

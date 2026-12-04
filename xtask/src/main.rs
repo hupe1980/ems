@@ -1121,6 +1121,10 @@ fn manifest_file(manifest: &str, key: &str, default: &str) -> Option<String> {
 fn check_events(root: &Path) -> Result<()> {
     let catalogue_dir = root.join("crates/ems-events");
     let catalogue = std::fs::read_to_string(catalogue_dir.join("src/lib.rs"))?;
+    // Stack role contracts (`erasure@1`) are typed in the service shell, not in
+    // the published catalogue (D-018); they are held to the same two rules.
+    let shell = root.join("crates/ems-service/src/envelope.rs");
+    let roles = role_events(&std::fs::read_to_string(&shell)?);
     let mut sources = Vec::new();
     for file in rust_sources(root)? {
         if file.starts_with(&catalogue_dir) {
@@ -1149,6 +1153,7 @@ fn check_events(root: &Path) -> Result<()> {
                     .any(|t| ems_events::matches(&literal, t.as_str()))
             } else {
                 literal.parse::<ems_events::EventType>().is_ok()
+                    || roles.iter().any(|(_, name)| *name == literal)
             };
             if !known {
                 unknown.push((file.clone(), literal));
@@ -1162,7 +1167,15 @@ fn check_events(root: &Path) -> Result<()> {
         .filter(|(_, in_tests, _)| !in_tests)
         .map(|(_, _, text)| text.as_str())
         .collect();
-    let unsent = unsent_types(&catalogue, &senders);
+    let mut unsent = unsent_types(&catalogue, &senders);
+    for (constant, _) in &roles {
+        let sent = sources.iter().any(|(file, in_tests, text)| {
+            !in_tests && *file != shell && text.contains(constant.as_str())
+        });
+        if !sent {
+            unsent.push(constant.clone());
+        }
+    }
 
     if unknown.is_empty() && unsent.is_empty() {
         println!(
@@ -1185,6 +1198,26 @@ fn check_events(root: &Path) -> Result<()> {
         unknown.len(),
         unsent.len()
     )
+}
+
+/// The constant and wire name of every `RoleEvent` the service shell declares.
+fn role_events(shell: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut constant = None;
+    for line in shell.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("pub const ")
+            && let Some((name, ty)) = rest.split_once(':')
+            && ty.trim_start().starts_with("RoleEvent")
+        {
+            constant = Some(name.trim().to_owned());
+        } else if let (Some(name), Some(wire)) = (&constant, line.strip_prefix("name: \""))
+            && let Some(wire) = wire.strip_suffix("\",")
+        {
+            out.push((name.clone(), wire.to_owned()));
+            constant = None;
+        }
+    }
+    out
 }
 
 /// The constants the `catalogue!` table declares that no sender names.

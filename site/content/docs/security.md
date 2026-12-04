@@ -51,7 +51,7 @@ from = "pinned"
 bundle = "/etc/hems/fleet-ca.pem"
 ```
 
-Fleet PostgreSQL connections use TLS by default. Encryption at rest, backup protection and access to restores are deployment responsibilities. Standard Webhooks signatures bind fleet day reports to the sending site, the payload and its delivery timestamp. A signature establishes provenance; meter accuracy depends on the measurement chain.
+Fleet PostgreSQL connections use TLS by default. Encryption at rest, backup protection and access to restores are deployment responsibilities. Keep the historian's erasure journal on another volume, as long as the oldest backup: a restored dump is erased again on start. Standard Webhooks signatures bind fleet day reports to the sending site, the payload and its delivery timestamp. A signature establishes provenance; meter accuracy depends on the measurement chain.
 
 ## Release verification
 
