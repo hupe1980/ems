@@ -11,7 +11,7 @@
 
 use ems_core::prelude::{AssetId, Current, Power};
 use ems_core::setpoint::Command;
-use ems_drv::modbus::frame::{self, RequestBody, ResponseBody};
+use ems_drv::modbus::frame::{self, ResponseBody};
 use ems_drv::modbus::{Cadence, Kind, SunSpec};
 use ems_drv::testing::FakeSunSpec;
 use ems_drv::{Driver, DriverError, DriverEvent, LinkState};
@@ -136,8 +136,27 @@ fn exchange(driver: &mut impl Driver, device: &mut Inverter, now: OffsetDateTime
         let Some(out) = driver.poll_transmit() else {
             return;
         };
+        assert_fits(&out);
         let reply = device.answer(&out);
         driver.on_bytes(&reply, now).expect("a well-formed reply");
+    }
+}
+
+/// SR-202: every frame a driver puts on the wire is the request it planned,
+/// never one shortened or saturated to fit: a read asks for 1–125 registers and
+/// a write's register count and byte count agree with its payload.
+fn assert_fits(out: &[u8]) {
+    let length = usize::from(u16::from_be_bytes([out[4], out[5]]));
+    assert_eq!(out.len(), 6 + length, "the MBAP length is the frame's");
+    let count = u16::from_be_bytes([out[10], out[11]]);
+    match out[7] {
+        0x03 | 0x04 => assert!((1..=125).contains(&count), "a read of {count}"),
+        0x10 => {
+            assert!((1..=123).contains(&count), "a write of {count}");
+            assert_eq!(usize::from(out[12]), 2 * usize::from(count), "byte count");
+            assert_eq!(out.len(), 13 + 2 * usize::from(count), "payload");
+        }
+        f => panic!("function {f:#04x}"),
     }
 }
 
@@ -242,6 +261,38 @@ fn a_device_that_stops_answering_makes_the_link_stale() {
         links.contains(&LinkState::Stale),
         "silence has to be reported: {links:?}"
     );
+}
+
+/// SR-204: a stream that stops being Modbus is dropped, not resynchronised
+/// on a guess. The driver says the link is stale, and the next poll starts
+/// from an empty inbox.
+#[test]
+fn a_broken_stream_is_dropped_and_the_link_goes_stale() {
+    let mut d = driver();
+    let mut device = Inverter::new();
+    d.on_timeout(T0);
+    exchange(&mut d, &mut device, T0, 60);
+    while d.poll_event().is_some() {}
+
+    let later = T0 + Duration::seconds(2);
+    d.on_timeout(later);
+    let request = d.poll_transmit().expect("the next poll went out");
+    // The protocol identifier of a Modbus TCP frame is zero; this is not one.
+    let mut broken = device.answer(&request);
+    broken[2] = 0x12;
+    assert!(matches!(
+        d.on_bytes(&broken, later),
+        Err(DriverError::Malformed(_))
+    ));
+    let links: Vec<LinkState> = std::iter::from_fn(|| d.poll_event())
+        .filter_map(|e| match e {
+            DriverEvent::Link(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    assert!(links.contains(&LinkState::Stale), "{links:?}");
+    // The genuine answer arriving afterwards belongs to a forgotten request.
+    assert!(d.on_bytes(&device.answer(&request), later).is_ok());
 }
 
 #[test]
@@ -596,18 +647,12 @@ fn rubbish_on_the_wire_is_an_error_and_not_a_measurement() {
 fn the_frame_codec_and_the_device_agree() {
     // A guard against this test's own device being wrong: what the encoder
     // produces is what the decoder reads.
-    let request = frame::Request {
-        transaction: 42,
-        unit: 1,
-        body: RequestBody::Read {
-            space: ems_drv::modbus::frame::Space::Holding,
-            address: 40_000,
-            count: 2,
-        },
-    };
+    let request = frame::Request::read(42, 1, frame::Space::Holding, 40_000, 2).unwrap();
     let mut device = Inverter::new();
     let reply = device.answer(&request.encode());
-    let (response, used) = frame::decode(&reply).unwrap().expect("a whole frame");
+    let Ok(frame::Decoded::Reply(response, used)) = frame::decode(&reply, Some(&request)) else {
+        panic!("a whole frame that answers the request")
+    };
     assert_eq!(used, reply.len());
     assert_eq!(response.transaction, 42);
     assert_eq!(
@@ -677,7 +722,12 @@ fn a_write_echo_must_name_the_requested_registers() {
         let mut echo = device.answer(&write);
         echo[8..10].copy_from_slice(&address.to_be_bytes());
         echo[10..12].copy_from_slice(&count.to_be_bytes());
-        d.on_bytes(&echo, T0).unwrap();
+        // An echo of other registers is not this write's acknowledgement: the
+        // reply breaks the protocol, and the link is no longer trusted.
+        assert!(matches!(
+            d.on_bytes(&echo, T0),
+            Err(DriverError::Malformed(_))
+        ));
         let outcome = command_outcome(&mut d).unwrap();
         assert!(!outcome.accepted && outcome.confirmed.is_none());
         assert!(d.poll_transmit().is_none());

@@ -12,6 +12,7 @@
 //! The sending path takes the last three from here, so no handler decides them.
 //!
 //! With default features the crate has no dependencies and no `std`. Enable
+//! `envelope` to build and read the events themselves (`envelope::Event`),
 //! `serde` for typed payloads ([`departure`]) and `schemars` for their schemas.
 //!
 //! # Filtering what arrives
@@ -35,6 +36,8 @@ use core::str::FromStr;
 
 #[cfg(feature = "serde")]
 pub mod departure;
+#[cfg(feature = "envelope")]
+pub mod envelope;
 
 /// The prefix every EMS event type starts with.
 pub const PREFIX: &str = "de.ems.";

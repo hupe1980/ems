@@ -52,7 +52,6 @@ pub mod config;
 #[cfg(feature = "postgres")]
 pub mod db;
 pub mod edge;
-pub mod envelope;
 pub mod health;
 pub mod http;
 pub mod mcp;

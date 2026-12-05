@@ -1,9 +1,10 @@
 //! A fixed three-phase wallbox. Its outlet register counts energy before charging losses.
+use super::appliance_map::Access;
 use anyhow::{Context, Result, ensure};
 use ems_core::prelude::{Current, Energy, Power};
 use ems_sim::{EvseSim, VehicleSim};
+use modbus_kit::Exception;
 use time::{Duration, OffsetDateTime};
-use tokio_modbus::{ExceptionCode, Request, Response};
 
 use crate::scenario::VEHICLE_CAPACITY;
 
@@ -66,12 +67,12 @@ impl Wallbox {
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub(super) fn request(&mut self, request: &Request<'_>) -> Result<Response, ExceptionCode> {
+    pub(super) fn request(&mut self, access: Access<'_>) -> Result<Vec<u16>, Exception> {
         let vehicle = self
             .outlet
             .vehicle
             .as_ref()
-            .ok_or(ExceptionCode::ServerDeviceFailure)?;
+            .ok_or(Exception::ServerDeviceFailure)?;
         let [hi, lo] = super::appliance_map::watt_hours(self.delivered);
         let words = [
             u16::from(self.plugged),
@@ -82,7 +83,7 @@ impl Wallbox {
             hi,
             lo,
         ];
-        let (response, amps) = super::appliance_map::request(request, words, 0..=32)?;
+        let (response, amps) = super::appliance_map::request(access, words, 0..=32)?;
         if let Some(amps) = amps {
             let current = Current::new(f64::from(amps));
             if amps != 0
@@ -90,7 +91,7 @@ impl Wallbox {
                     || current < self.outlet.min_current
                     || current > self.outlet.max_current)
             {
-                return Err(ExceptionCode::IllegalDataValue);
+                return Err(Exception::IllegalDataValue);
             }
             self.amps = amps;
         }
@@ -127,7 +128,6 @@ writes = [{{ register = 2, command = "charging_amps" }}]"#
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio_modbus::Response::ReadHoldingRegisters;
 
     #[test]
     fn a_departure_closes_the_outlet_and_refused_writes_preserve_its_readings() {
@@ -135,29 +135,27 @@ mod tests {
         let mut ev = Wallbox::new(&scenario).unwrap();
         let departure = ev.departure;
         ev.step(departure - Duration::MINUTE, Duration::ZERO);
-        ev.request(&Request::WriteSingleRegister(2, 10)).unwrap();
-        let read = Request::ReadHoldingRegisters(0, 7);
-        let before = ev.request(&read).unwrap();
+        ev.request(Access::Write(2, &[10])).unwrap();
+        let read = Access::Read(0, 7);
+        let before = ev.request(read).unwrap();
         for write in [
-            Request::WriteSingleRegister(0, 1),
-            Request::WriteSingleRegister(2, 5),
-            Request::WriteSingleRegister(2, 32),
-            Request::WriteMultipleRegisters(2, vec![10, 0].into()),
+            Access::Write(0, &[1]),
+            Access::Write(2, &[5]),
+            Access::Write(2, &[32]),
+            Access::Write(2, &[10, 0]),
         ] {
-            assert!(ev.request(&write).is_err());
-            assert_eq!(ev.request(&read).unwrap(), before);
+            assert!(ev.request(write).is_err());
+            assert_eq!(ev.request(read).unwrap(), before);
         }
         assert_eq!(
             ev.step(departure - Duration::MINUTE, Duration::minutes(2))
                 .get(),
             3450.0
         );
-        let ReadHoldingRegisters(words) = ev.request(&read).unwrap() else {
-            panic!("missing registers")
-        };
+        let words = ev.request(read).unwrap();
         assert_eq!(&words[0..3], &[0, 0, 0]);
         assert_eq!(&words[5..7], &[0, 115]);
-        assert!(ev.request(&Request::WriteSingleRegister(2, 6)).is_err());
+        assert!(ev.request(Access::Write(2, &[6])).is_err());
         assert_eq!(ev.step(departure, Duration::MINUTE), Power::ZERO);
     }
 }

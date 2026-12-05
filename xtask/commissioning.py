@@ -99,7 +99,7 @@ def test(binary, directory):
                            check=True, env=dict(first_env, HEMS_TOKEN=match[1], GATEWAY_CERT=str(pem)), timeout=90)
             saved = tomllib.loads(new_config.read_text())
             assert saved["drivers"][0]["unit"] == 2 and saved["drivers"][0]["listens_only"]
-            assert saved["site"]["pv_kwp"] == 8 and saved["site"]["battery_kwh"] == 10
+            assert saved["site"]["pv_planes"][0]["kwp"] == 8 and saved["site"]["battery_kwh"] == 10
             assert saved["mode"] == "shadow"
             by_asset = {d["asset"]: d for d in saved["drivers"]}
             assert by_asset["pv"]["rating_kw"] == 8

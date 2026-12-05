@@ -1,5 +1,25 @@
 //! The envelope every EMS event travels in: CloudEvents 1.0, structured mode,
-//! with the stack's required attributes.
+//! with the stack's required attributes. Feature `envelope`.
+//!
+//! A receiver builds against the same code the senders use:
+//!
+//! ```
+//! use ems_events::{SITE_DAY_REPORTED, envelope::Event};
+//! use time::macros::datetime;
+//!
+//! let sent = Event::new(
+//!     SITE_DAY_REPORTED,
+//!     "ems://sites/haus-1",
+//!     "01924f1e-0000-7000-8000-000000000001",
+//!     datetime!(2026-01-16 00:05 UTC),
+//!     "haus-1",
+//!     serde_json::json!({ "saved_eur": 2.09 }),
+//! );
+//! let bytes = sent.to_bytes()?;
+//! let read = Event::<serde_json::Value>::parse(&bytes, SITE_DAY_REPORTED)?;
+//! assert_eq!(read.dataclassification, "confidential");
+//! # Ok::<(), ems_events::envelope::EnvelopeError>(())
+//! ```
 //!
 //! # Why an envelope at all, when the body would do
 //!
@@ -13,8 +33,9 @@
 //!
 //! # What the sender cannot forget
 //!
-//! [`Event::new`] takes an [`EventType`], which only the catalogue can make, so
-//! an uncatalogued type does not compile. From that type it sets `dataschema`
+//! [`Event::new`] takes a [`Catalogued`] type: an [`EventType`], which only the
+//! catalogue can make, or a [`RoleEvent`] a service declares for a stack role
+//! contract. A type from neither does not compile. From that type it sets `dataschema`
 //! (CE-3), `dataclassification`, and for personal data `dataregulation` and
 //! `datacategory` (CE-6); the caller adds the `partitionkey` (CE-5), and `time`
 //! is written in UTC (CE-12). No handler sets any of them by hand.
@@ -31,7 +52,7 @@
 //!
 //! Nothing here reads a clock or mints an identifier: an emitter passes both in.
 
-use ems_events::{Classification, EventType, GDPR, PersonalData};
+use crate::{Classification, EventType, GDPR, PersonalData};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -53,8 +74,8 @@ pub enum EnvelopeError {
         /// What the event declared.
         found: String,
     },
-    /// `type` is not in the catalogue: a newer emitter or a typo, which a
-    /// receiver cannot tell apart.
+    /// `type` is neither the one expected nor in the catalogue: a newer
+    /// emitter or a typo, which a receiver cannot tell apart.
     #[error("{found:?} is not an event type EMS sends")]
     UnknownType {
         /// What the event declared.
@@ -65,8 +86,8 @@ pub enum EnvelopeError {
     WrongType {
         /// What arrived.
         found: String,
-        /// What the endpoint reads.
-        expected: EventType,
+        /// The wire name the endpoint reads.
+        expected: &'static str,
     },
     /// A required attribute is absent.
     #[error("the event has no {0}")]
@@ -80,18 +101,20 @@ pub enum EnvelopeError {
         found: String,
     },
     /// `dataschema` is not the catalogue's URI for the type.
-    #[error("the event follows {found:?}, and {expected} is read against {}", expected.dataschema())]
+    #[error("the event follows {found:?}, and {expected} is read against {schema}")]
     WrongSchema {
         /// What the event declared.
         found: String,
-        /// The type whose schema was expected.
-        expected: EventType,
+        /// The wire name of the type being read.
+        expected: &'static str,
+        /// The schema URI that type is read against.
+        schema: &'static str,
     },
     /// `data` is not the shape the reader expects.
     #[error("the event's data is not what {expected} carries: {detail}")]
     WrongData {
-        /// Which type was being read.
-        expected: EventType,
+        /// The wire name of the type being read.
+        expected: &'static str,
         /// What `serde` said.
         detail: String,
     },
@@ -140,8 +163,8 @@ pub struct Event<T> {
     pub data: T,
 }
 
-/// What an envelope takes its attributes from: a type of the published
-/// catalogue, or a [`RoleEvent`] this service emits.
+/// What an envelope takes its attributes from: a type of the catalogue, or a
+/// [`RoleEvent`] a service emits.
 pub trait Catalogued: Copy {
     /// The wire name, the CloudEvents `type`.
     fn as_str(self) -> &'static str;
@@ -168,15 +191,54 @@ impl Catalogued for EventType {
     }
 }
 
-/// A stack role contract emitted under an EMS type, with the profile's URN as
-/// `dataschema`. It is declared here, in the service shell, because a published
-/// crate names no stack contract (D-018).
+/// An EMS type that follows a contract the catalogue does not own, such as a
+/// stack role contract: its `dataschema` is that contract's identifier, not an
+/// EMS schema URI. The service that emits it declares it, so the catalogue
+/// lists only what EMS defines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoleEvent {
     name: &'static str,
     dataschema: &'static str,
     classification: Classification,
     personal: Option<PersonalData>,
+}
+
+impl RoleEvent {
+    /// A type named `name` whose `data` follows `dataschema`.
+    ///
+    /// # Panics
+    /// At compile time when used in a `const`, if `name` is outside the EMS
+    /// namespace.
+    #[must_use]
+    pub const fn new(
+        name: &'static str,
+        dataschema: &'static str,
+        classification: Classification,
+        personal: Option<PersonalData>,
+    ) -> Self {
+        assert!(in_namespace(name), "an EMS type starts with `de.ems.`");
+        Self {
+            name,
+            dataschema,
+            classification,
+            personal,
+        }
+    }
+}
+
+const fn in_namespace(name: &str) -> bool {
+    let (name, prefix) = (name.as_bytes(), crate::PREFIX.as_bytes());
+    if name.len() <= prefix.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < prefix.len() {
+        if name[i] != prefix[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 impl Catalogued for RoleEvent {
@@ -193,18 +255,6 @@ impl Catalogued for RoleEvent {
         self.personal
     }
 }
-
-/// `erasure@1`: a household's record was erased. It names the household only
-/// by references, which are personal data.
-pub const SITE_ERASED: RoleEvent = RoleEvent {
-    name: "de.ems.site.erased",
-    dataschema: "urn:open-utility-stack:erasure:1",
-    classification: Classification::Confidential,
-    personal: Some(PersonalData::Standard),
-};
-
-/// Every role contract an EMS service emits.
-pub const ROLE_EVENTS: &[RoleEvent] = &[SITE_ERASED];
 
 impl<T> Event<T> {
     /// An event of a catalogued type about `partitionkey`, normally the site id.
@@ -261,7 +311,8 @@ impl<T: serde::de::DeserializeOwned> Event<T> {
     ///
     /// # Errors
     /// [`EnvelopeError`], one variant per check.
-    pub fn parse(bytes: &[u8], expected: EventType) -> Result<Self, EnvelopeError> {
+    pub fn parse(bytes: &[u8], expected: impl Catalogued) -> Result<Self, EnvelopeError> {
+        let name = expected.as_str();
         let head: Head =
             serde_json::from_slice(bytes).map_err(|e| EnvelopeError::NotJson(e.to_string()))?;
         let required =
@@ -271,22 +322,28 @@ impl<T: serde::de::DeserializeOwned> Event<T> {
             return Err(EnvelopeError::WrongSpecVersion { found: version });
         }
         let found = required(head.r#type, "type")?;
-        let Ok(kind) = found.parse::<EventType>() else {
-            return Err(EnvelopeError::UnknownType { found });
-        };
-        if kind != expected {
-            return Err(EnvelopeError::WrongType { found, expected });
+        if found != name {
+            return Err(if found.parse::<EventType>().is_ok() {
+                EnvelopeError::WrongType {
+                    found,
+                    expected: name,
+                }
+            } else {
+                EnvelopeError::UnknownType { found }
+            });
         }
         required(head.partitionkey, "partitionkey")?;
         let class = required(head.dataclassification, "dataclassification")?;
         recognise::<Classification>("dataclassification", class)?;
-        if let Some(regulation) = head.dataregulation
-            && regulation != GDPR
-        {
-            return Err(EnvelopeError::UnknownValue {
-                attribute: "dataregulation",
-                found: regulation,
-            });
+        // Not a let-chain: the catalogue's MSRV is older than them.
+        match head.dataregulation {
+            Some(regulation) if regulation != GDPR => {
+                return Err(EnvelopeError::UnknownValue {
+                    attribute: "dataregulation",
+                    found: regulation,
+                });
+            }
+            _ => {}
         }
         if let Some(category) = head.datacategory {
             recognise::<PersonalData>("datacategory", category)?;
@@ -295,11 +352,12 @@ impl<T: serde::de::DeserializeOwned> Event<T> {
         if schema != expected.dataschema() {
             return Err(EnvelopeError::WrongSchema {
                 found: schema,
-                expected,
+                expected: name,
+                schema: expected.dataschema(),
             });
         }
         serde_json::from_slice(bytes).map_err(|e| EnvelopeError::WrongData {
-            expected,
+            expected: name,
             detail: e.to_string(),
         })
     }
@@ -331,7 +389,7 @@ struct Head {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ems_events::{SITE_DAY_CLOSED, SITE_DAY_REPORTED, TEST_PING};
+    use crate::{SITE_DAY_CLOSED, SITE_DAY_REPORTED, TEST_PING};
     use time::macros::datetime;
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -403,7 +461,7 @@ mod tests {
     fn an_event_type_outside_the_catalogue_is_refused() {
         // SR-173: the typo case. `reportd` must not read as a different endpoint.
         // Built from the prefix so `check-events` does not take the typo for a type.
-        let raw = wire(|j| j["type"] = format!("{}site.day.reportd", ems_events::PREFIX).into());
+        let raw = wire(|j| j["type"] = format!("{}site.day.reportd", crate::PREFIX).into());
         assert!(matches!(
             Event::<Day>::parse(&raw, SITE_DAY_REPORTED),
             Err(EnvelopeError::UnknownType { .. })
@@ -417,7 +475,7 @@ mod tests {
             Event::<Day>::parse(&raw, SITE_DAY_REPORTED),
             Err(EnvelopeError::WrongType {
                 found: SITE_DAY_CLOSED.as_str().into(),
-                expected: SITE_DAY_REPORTED
+                expected: SITE_DAY_REPORTED.as_str()
             })
         );
     }
@@ -487,5 +545,40 @@ mod tests {
             Event::<Day>::parse(&raw, SITE_DAY_REPORTED),
             Err(EnvelopeError::WrongSpecVersion { .. })
         ));
+    }
+
+    const ROLE: RoleEvent = RoleEvent::new(
+        "de.ems.site.erased",
+        "urn:example:erasure:1",
+        Classification::Confidential,
+        Some(PersonalData::Standard),
+    );
+
+    #[test]
+    fn a_role_event_round_trips_with_its_own_schema() {
+        let sent = Event::new(
+            ROLE,
+            "s",
+            "i",
+            datetime!(2026-01-16 00:05:00 UTC),
+            "haus-1",
+            (),
+        );
+        let bytes = sent.to_bytes().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["dataschema"], "urn:example:erasure:1");
+        assert_eq!(Event::<()>::parse(&bytes, ROLE).unwrap(), sent);
+        // A catalogued reader names the role event as the wrong kind, not a typo.
+        assert!(matches!(
+            Event::<()>::parse(&bytes, SITE_DAY_REPORTED),
+            Err(EnvelopeError::UnknownType { .. })
+        ));
+    }
+
+    #[test]
+    fn a_role_event_outside_the_namespace_is_refused() {
+        assert!(in_namespace("de.ems.x"));
+        assert!(!in_namespace("de.ems."));
+        assert!(!in_namespace("com.example.erased"));
     }
 }

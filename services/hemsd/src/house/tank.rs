@@ -1,10 +1,11 @@
 //! A relay-driven cylinder on the simulator's declared Modbus map.
+use super::appliance_map::Access;
 use super::registers::signed;
 use anyhow::{Context, Result};
 use ems_core::prelude::{Asset, Energy, Power};
 use ems_sim::TankSim;
+use modbus_kit::Exception;
 use time::Duration;
-use tokio_modbus::{ExceptionCode, Request, Response};
 
 #[derive(Debug)]
 pub(super) struct Tank {
@@ -61,7 +62,7 @@ impl Tank {
         self.measured
     }
 
-    pub(super) fn request(&mut self, request: &Request<'_>) -> Result<Response, ExceptionCode> {
+    pub(super) fn request(&mut self, access: Access<'_>) -> Result<Vec<u16>, Exception> {
         let temperature = self.minimum_c + self.plant.stored.kwh() / self.capacity_per_k;
         let [stored_hi, stored_lo] = super::appliance_map::watt_hours(self.plant.stored);
         let [unmet_hi, unmet_lo] = super::appliance_map::watt_hours(self.unmet);
@@ -74,7 +75,7 @@ impl Tank {
             unmet_hi,
             unmet_lo,
         ];
-        let (response, setting) = super::appliance_map::request(request, words, 0..=1)?;
+        let (response, setting) = super::appliance_map::request(access, words, 0..=1)?;
         if let Some(setting) = setting {
             self.enabled = setting == 1;
         }
@@ -89,34 +90,34 @@ mod tests {
     #[test]
     fn refused_writes_preserve_the_relay_and_sensor_registers() {
         let mut tank = Tank::new(&crate::HouseholdConfig::default()).unwrap();
-        tank.request(&Request::WriteSingleRegister(2, 1)).unwrap();
-        let read = Request::ReadHoldingRegisters(0, 7);
-        let before = tank.request(&read).unwrap();
+        tank.request(Access::Write(2, &[1])).unwrap();
+        let read = Access::Read(0, 7);
+        let before = tank.request(read).unwrap();
         for request in [
-            Request::ReadHoldingRegisters(0, 0),
-            Request::ReadHoldingRegisters(0, 126),
-            Request::WriteMultipleRegisters(2, vec![].into()),
-            Request::WriteMultipleRegisters(2, vec![0; 124].into()),
+            Access::Read(0, 0),
+            Access::Read(0, 126),
+            Access::Write(2, &[]),
+            Access::Write(2, &[0; 124]),
         ] {
-            assert_eq!(tank.request(&request), Err(ExceptionCode::IllegalDataValue));
+            assert_eq!(tank.request(request), Err(Exception::IllegalDataValue));
         }
         for request in [
-            Request::WriteSingleRegister(2, 7),
-            Request::WriteSingleRegister(0, 1),
-            Request::WriteMultipleRegisters(1, vec![0, 0].into()),
-            Request::WriteMultipleRegisters(2, vec![0, 0].into()),
-            Request::ReadHoldingRegisters(6, 2),
+            Access::Write(2, &[7]),
+            Access::Write(0, &[1]),
+            Access::Write(1, &[0, 0]),
+            Access::Write(2, &[0, 0]),
+            Access::Read(6, 2),
         ] {
-            assert!(tank.request(&request).is_err());
-            assert_eq!(tank.request(&read).unwrap(), before);
+            assert!(tank.request(request).is_err());
+            assert_eq!(tank.request(read).unwrap(), before);
         }
         tank.plant.stored = Energy::ZERO;
-        tank.request(&Request::WriteSingleRegister(2, 0)).unwrap();
+        tank.request(Access::Write(2, &[0])).unwrap();
         tank.step(Duration::HOUR, Energy::ZERO);
         tank.step(Duration::HOUR, Energy::new(250.0));
         assert_eq!(
-            tank.request(&Request::ReadHoldingRegisters(3, 4)).unwrap(),
-            Response::ReadHoldingRegisters(vec![0, 0, 0, 250])
+            tank.request(Access::Read(3, 4)).unwrap(),
+            vec![0, 0, 0, 250]
         );
     }
 }

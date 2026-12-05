@@ -292,7 +292,7 @@ jobs:
           set -uo pipefail
           for crate in ems-core ems-events ems-device \
                        ems-forecast ems-grid ems-sim ems-drv ems-flex \
-                       ems-realtime ems-tariff ems-optimizer; do
+                       ems-realtime ems-tariff ems-optimizer ems-service; do
             echo "::group::$crate"
             out=$(cargo publish -p "$crate" --locked 2>&1) && rc=0 || rc=$?
             echo "$out"

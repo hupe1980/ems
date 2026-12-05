@@ -107,8 +107,8 @@ purity:
     pure="ems-core ems-device ems-drv ems-flex ems-grid ems-tariff ems-forecast ems-optimizer ems-realtime ems-events"
     paths=""
     for crate in $pure; do paths="$paths crates/$crate/src"; done
-    # The envelope and signing live in the daemon shell (D-018) but stay sans-I/O.
-    paths="$paths crates/ems-service/src/envelope.rs crates/ems-service/src/webhook.rs"
+    # Webhook signing lives in the daemon shell but stays sans-I/O.
+    paths="$paths crates/ems-service/src/webhook.rs"
     fail=0
     for path in $paths; do
         hits="$(grep -rn --include='*.rs' -E \

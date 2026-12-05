@@ -171,7 +171,7 @@ impl Receipt {
             closing_wh: self.stop,
         };
         let now = time::OffsetDateTime::now_utc();
-        let event = ems_service::envelope::Event::new(
+        let event = ems_events::envelope::Event::new(
             ems_events::SITE_DEPARTURE_REHEARSED,
             format!("ems://sites/{site}"),
             format!(

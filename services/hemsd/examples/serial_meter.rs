@@ -10,10 +10,10 @@ mod peer;
 #[cfg(unix)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use hemsd::house::modbus::serve_connection;
     use peer::{Meters, Peer};
     use std::io::{BufRead, Write};
     use std::sync::{Arc, Mutex};
-    use tokio_modbus::server::rtu::Server;
     use tokio_serial::{SerialPort, SerialStream};
 
     let (master, slave) = SerialStream::pair()?;
@@ -51,7 +51,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     });
     tokio::select! {
-        result = Server::new(master).serve_forever(Peer(meters)) => result?,
+        result = async {
+            let peer = Peer(meters);
+            serve_connection(master, |buffer, idle, out| peer.serve(buffer, idle, out)).await
+        } => result?,
         result = input => result??,
     }
     Ok(())

@@ -49,7 +49,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use ems_core::prelude::{AssetId, Energy, GeoPoint, Horizon, Power, Slot, Soc};
-use ems_forecast::{ArrayModel, Band, Forecast, LoadProfile, ResidualModel};
+use ems_forecast::{Band, Forecast, LoadProfile, PvPlant, ResidualModel};
 use ems_optimizer::model::{BatteryModel, Problem, TimedLimit};
 use ems_optimizer::solve::AssetNames;
 use ems_sim::BatterySim;
@@ -210,7 +210,7 @@ impl House {
                 battery.soc_min, battery.soc_max
             )));
         }
-        Ok(Self {
+        let house = Self {
             name: v
                 .get("name")
                 .and_then(serde_json::Value::as_str)
@@ -226,16 +226,25 @@ impl House {
                 pv_to_grid: flag("topology.pv.pv2grid")?,
                 battery_to_grid: flag("topology.ess.ess2grid")?,
             },
-        })
+        };
+        house
+            .plant()
+            .map_err(|e| refuse(format!("the scenario's pv cannot be modelled: {e}")))?;
+        Ok(house)
     }
 
-    fn array(&self) -> ArrayModel {
-        ArrayModel::new(
+    fn plant(&self) -> Result<PvPlant, ems_forecast::PlantError> {
+        PvPlant::single(
             Power::from_kw(self.pv_kw),
             Power::from_kw(self.ac_kw),
             self.tilt_deg,
             self.azimuth_deg,
         )
+    }
+
+    /// The roof, which [`House::from_json`] has already found valid.
+    fn array(&self) -> PvPlant {
+        self.plant().unwrap_or(PvPlant::DARK)
     }
 
     fn battery_sim(&self) -> BatterySim {
@@ -633,7 +642,7 @@ pub fn infer_unit(pv_peak: f64, ac_kw: f64) -> Result<Unit, BenchmarkError> {
 /// A series that produced nothing, from which the sun cannot be found.
 pub fn infer_offset(
     pv: &[(PrimitiveDateTime, f64)],
-    array: &ArrayModel,
+    array: &PvPlant,
     location: GeoPoint,
 ) -> Result<f64, BenchmarkError> {
     let mut observed = [0.0_f64; SLOTS_PER_DAY];
@@ -1049,7 +1058,7 @@ struct Planner<'a> {
     house: &'a House,
     series: &'a Series,
     oracle: bool,
-    array: ArrayModel,
+    array: PvPlant,
     prices: Vec<SlotPrice>,
     load: LoadProfile,
     roof: ResidualModel,

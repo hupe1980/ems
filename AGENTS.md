@@ -30,9 +30,9 @@ These are instructions for every coding agent, and every person, working in this
 ems is the energy-manager platform of the open utility stack, and the stack's conventions apply:
 
 - **G1–G9.** Contracts are published as data; events are routed by `dataschema`; the classification is broadcast; calls are authenticated; dependencies point down.
-- **CE-1–CE-12** for every CloudEvent. The envelope in `ems-service` sets the attributes, and the catalogue is `ems-events`.
+- **CE-1–CE-12** for every CloudEvent. The catalogue `ems-events` and its envelope (feature `envelope`) set the attributes.
 - **AUT-1–AUT-6.** Every MCP tool declares its autonomy level, and a tool without one is not exposed. Under AUT-2 class D3, anything that affects a device, a limit or the grid is at most `read` and `propose`.
-- **D-018.** Only services speak on the wire. Published crates carry no envelope, delivery or daemon shell.
+- **Contracts travel with their code.** The event catalogue publishes each type with its envelope, so a receiver parses with what the sender built. The daemon shell `ems-service` knows no catalogue. A stack role contract is declared by the service that sends it, and `cargo xtask check-manifests` fails on a stack URN or a private key in any published crate.
 
 ## Build and test
 

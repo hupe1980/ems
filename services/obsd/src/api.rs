@@ -183,12 +183,11 @@ async fn report(
         })?
         .to_owned();
 
-    let event =
-        ems_service::envelope::Event::<DayKpis>::parse(&body, ems_events::SITE_DAY_REPORTED)
-            .map_err(|e| {
-                tracing::warn!(error = %e, "a signed report was not a day report");
-                StatusCode::BAD_REQUEST
-            })?;
+    let event = ems_events::envelope::Event::<DayKpis>::parse(&body, ems_events::SITE_DAY_REPORTED)
+        .map_err(|e| {
+            tracing::warn!(error = %e, "a signed report was not a day report");
+            StatusCode::BAD_REQUEST
+        })?;
 
     let partition = event.partitionkey;
     let day = event.data;

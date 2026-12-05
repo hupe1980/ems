@@ -10,7 +10,9 @@
 //! send, [`Probe::answer`] takes what came back, and whoever owns the socket
 //! decides how long to wait.
 
-use super::frame::{Request, RequestBody, ResponseBody, Space};
+#[cfg(test)]
+use super::frame::RequestBody;
+use super::frame::{Request, ResponseBody, Space};
 use super::scan::{BASES, Discovery, MARKER, ModelMap};
 use sunspec::Group;
 use sunspec::models::{
@@ -95,25 +97,22 @@ impl Probe {
     ///
     /// Header reads use the live driver’s bounded model walk.
     #[must_use]
-    pub fn request(&self) -> Option<Request> {
-        let (transaction, address, count) = match self.state {
-            State::Marker(i) => (u16::try_from(i).unwrap_or(0) + 1, *BASES.get(i)?, 2),
-            State::Common(base) => (9, base.checked_add(2)?, COMMON_REGISTERS),
+    ///
+    /// The caller picks the transaction, so a probe and a live driver can share
+    /// one counter. A read the specification cannot carry (a model chain the
+    /// device says runs past address 65535) ends the probe with nothing found,
+    /// like any other answer that is not what was asked for.
+    pub fn request(&self, transaction: u16) -> Option<Request> {
+        let (address, count) = match self.state {
+            State::Marker(i) => (*BASES.get(i)?, 2),
+            State::Common(base) => (base.checked_add(2)?, COMMON_REGISTERS),
             State::Headers => {
                 let (address, count, _) = self.chain.next_step(&self.models)?;
-                (address, address, count)
+                (address, count)
             }
             State::Done => return None,
         };
-        Some(Request {
-            transaction,
-            unit: self.unit,
-            body: RequestBody::Read {
-                space: Space::Holding,
-                address,
-                count,
-            },
-        })
+        Request::read(transaction, self.unit, Space::Holding, address, count).ok()
     }
 
     /// What the device answered to the last [`request`](Self::request).
@@ -263,8 +262,8 @@ mod tests {
     }
 
     fn address(request: &Request) -> u16 {
-        match request.body {
-            RequestBody::Read { address, .. } => address,
+        match request.body() {
+            RequestBody::Read { address, .. } => *address,
             RequestBody::Write { .. } => panic!("a probe never writes"),
         }
     }
@@ -272,19 +271,19 @@ mod tests {
     #[test]
     fn a_device_at_the_second_base_is_found_and_named() {
         let mut probe = Probe::new(1);
-        assert_eq!(address(&probe.request().unwrap()), 40_000);
+        assert_eq!(address(&probe.request(1).unwrap()), 40_000);
         probe.answer(&ResponseBody::Exception {
             function: 3,
             code: 2,
         });
-        assert_eq!(address(&probe.request().unwrap()), 50_000);
+        assert_eq!(address(&probe.request(1).unwrap()), 50_000);
         probe.answer(&ResponseBody::Registers(MARKER.to_vec()));
-        assert_eq!(address(&probe.request().unwrap()), 50_002);
+        assert_eq!(address(&probe.request(1).unwrap()), 50_002);
         probe.answer(&ResponseBody::Registers(common_model()));
-        assert_eq!(address(&probe.request().unwrap()), 50_070);
+        assert_eq!(address(&probe.request(1).unwrap()), 50_070);
         probe.answer(&ResponseBody::Registers(vec![103, Model103::LEN]));
         probe.answer(&ResponseBody::Registers(vec![0xffff, 0]));
-        assert!(probe.request().is_none());
+        assert!(probe.request(1).is_none());
         assert!(!probe.found().unwrap().supports_pv_driver());
         assert_eq!(
             probe.found(),
@@ -306,7 +305,7 @@ mod tests {
     fn something_that_is_not_sunspec_is_asked_three_times_and_no_more() {
         let mut probe = Probe::new(1);
         let mut asked = 0;
-        while probe.request().is_some() {
+        while probe.request(1).is_some() {
             asked += 1;
             // A register map of some other kind: it answers, with other numbers.
             probe.answer(&ResponseBody::Registers(vec![0x1234, 0x5678]));
@@ -322,7 +321,7 @@ mod tests {
         let mut regs = common_model();
         regs[0] = 103;
         probe.answer(&ResponseBody::Registers(regs));
-        assert!(probe.request().is_none());
+        assert!(probe.request(1).is_none());
         assert!(probe.found().is_none());
     }
 
@@ -338,9 +337,9 @@ mod tests {
     #[test]
     fn a_probe_only_ever_reads() {
         let mut probe = Probe::new(7);
-        while let Some(request) = probe.request() {
-            assert!(matches!(request.body, RequestBody::Read { .. }));
-            assert_eq!(request.unit, 7);
+        while let Some(request) = probe.request(1) {
+            assert!(matches!(request.body(), RequestBody::Read { .. }));
+            assert_eq!(request.unit(), 7);
             probe.answer(&ResponseBody::Registers(MARKER.to_vec()));
         }
     }

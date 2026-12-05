@@ -249,12 +249,13 @@ async fn a_box_with_a_fleet_plans_against_real_prices_and_a_real_sky() {
         Planner {
             tariff_changed: Arc::default(),
             household: household.clone(),
-            array: ems_forecast::ArrayModel::new(
+            array: ems_forecast::PvPlant::single(
                 Power::from_kw(9.8),
                 Power::from_kw(8.0),
                 35.0,
                 180.0,
-            ),
+            )
+            .unwrap(),
             facade_azimuth_deg: 180.0,
             tariff: settings.tariff.clone(),
             control: settings.control.clone(),
@@ -400,12 +401,13 @@ async fn a_battery_whose_charge_nobody_reports_is_left_out_of_the_plan() {
         Planner {
             tariff_changed: Arc::default(),
             household: household.clone(),
-            array: ems_forecast::ArrayModel::new(
+            array: ems_forecast::PvPlant::single(
                 Power::from_kw(9.8),
                 Power::from_kw(8.0),
                 35.0,
                 180.0,
-            ),
+            )
+            .unwrap(),
             facade_azimuth_deg: 180.0,
             tariff: settings.tariff.clone(),
             control: settings.control.clone(),
@@ -492,12 +494,13 @@ async fn a_box_installed_this_morning_plans_from_persistence() {
         Planner {
             tariff_changed: Arc::default(),
             household: household.clone(),
-            array: ems_forecast::ArrayModel::new(
+            array: ems_forecast::PvPlant::single(
                 Power::from_kw(9.8),
                 Power::from_kw(8.0),
                 35.0,
                 180.0,
-            ),
+            )
+            .unwrap(),
             facade_azimuth_deg: 180.0,
             tariff: settings.tariff.clone(),
             control: settings.control.clone(),
@@ -635,12 +638,13 @@ async fn plan_keeping(
         Planner {
             tariff_changed: Arc::default(),
             household: household.clone(),
-            array: ems_forecast::ArrayModel::new(
+            array: ems_forecast::PvPlant::single(
                 Power::from_kw(9.8),
                 Power::from_kw(8.0),
                 35.0,
                 180.0,
-            ),
+            )
+            .unwrap(),
             facade_azimuth_deg: 180.0,
             tariff: settings.tariff.clone(),
             control: settings.control.clone(),

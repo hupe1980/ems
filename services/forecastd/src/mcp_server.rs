@@ -166,22 +166,17 @@ impl Handler {
         &self,
         Parameters(p): Parameters<ArrayParams>,
     ) -> Result<CallToolResult, McpError> {
-        if !(p.kwp.is_finite() && p.kwp > 0.0) {
-            return Err(McpError::invalid_params(
-                "kwp has to be a positive number of kilowatts peak".to_string(),
-                None,
-            ));
-        }
-        let runs = self.state.runs.read().await;
-        let Some(run) = runs.get(&p.location) else {
-            return Ok(not_found(&p.location));
-        };
-        let model = ems_forecast::ArrayModel::new(
+        let model = ems_forecast::PvPlant::single(
             Power::from_kw(p.kwp),
             Power::from_kw(p.ac_kw.unwrap_or(p.kwp * 0.8)),
             p.tilt.unwrap_or(35.0),
             p.azimuth.unwrap_or(180.0),
-        );
+        )
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        let runs = self.state.runs.read().await;
+        let Some(run) = runs.get(&p.location) else {
+            return Ok(not_found(&p.location));
+        };
         // The sun position is computed at the coordinates the **run** was
         // fetched for, never at anything a caller supplies: a household may
         // describe its own roof and may not move its own latitude, or the

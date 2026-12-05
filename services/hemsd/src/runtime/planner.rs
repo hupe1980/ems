@@ -39,7 +39,7 @@ use ems_forecast::Forecast;
 use ems_forecast::load::LoadProfile;
 use ems_forecast::quantile::Band;
 use ems_forecast::residual::ResidualModel;
-use ems_forecast::{ArrayModel, WeatherSeries};
+use ems_forecast::{PvPlant, WeatherSeries};
 use ems_optimizer::model::{BatteryModel, DhwModel, Problem};
 use ems_optimizer::solve::{AssetNames, solve};
 use ems_service::{Health, Shutdown};
@@ -250,8 +250,9 @@ impl Learned {
 pub struct Planner {
     /// The house.
     pub household: Household,
-    /// The roof, as the solar model sees it.
-    pub array: ArrayModel,
+    /// The roof, as the solar model sees it; [`PvPlant::DARK`] for a house
+    /// without one.
+    pub array: PvPlant,
     /// Which way the building's glazing mostly faces, degrees clockwise from
     /// north — the plane [`ems_core::thermal::Rc2::solar_aperture_m2`] is
     /// driven with.
@@ -1291,7 +1292,7 @@ mod tests {
         );
         let weather = crate::Weather::new(day.weather, day.cloudiness, day.outdoor_c);
         let roof = day.config.pv.as_ref().unwrap();
-        let array = ArrayModel::new(roof.kwp, roof.ac_nominal, roof.tilt_deg, roof.azimuth_deg);
+        let array = roof.plant;
         let learned = forecasting::warm_up(
             day.warm_up_days,
             &weather,

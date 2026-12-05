@@ -1,7 +1,7 @@
 use super::Unit;
-use std::future::{Ready, ready};
+use modbus_kit::server::{Handler, Served, Server};
+use modbus_kit::{Exception, MAX_ADU, Span, UnitId};
 use std::sync::{Arc, Mutex};
-use tokio_modbus::{ExceptionCode, Request, Response, SlaveRequest, server::Service};
 
 pub(super) struct Meters {
     pub grid: Option<Unit>,
@@ -27,29 +27,43 @@ impl Meters {
     }
 }
 
-/// tokio-modbus supplies the slave framing, CRC and service dispatch.
+impl Handler for Meters {
+    fn read_holding_registers(
+        &mut self,
+        unit: UnitId,
+        span: Span,
+        out: &mut [u16],
+    ) -> Result<(), Exception> {
+        let device = match unit.0 {
+            1 => self.grid.as_ref(),
+            _ => Some(&self.feeder),
+        };
+        let words = device
+            .ok_or(Exception::GatewayTargetDeviceFailedToRespond)?
+            .read(span.address(), span.count())
+            .map_err(|_| Exception::IllegalDataAddress)?;
+        out.copy_from_slice(&words);
+        Ok(())
+    }
+}
+
+/// The two meters on one RTU line: modbus-kit supplies the framing, CRC and
+/// dispatch. A meter that is gone is silent, as on a real bus.
 pub(super) struct Peer(pub Arc<Mutex<Meters>>);
 
-impl Service for Peer {
-    type Request = SlaveRequest<'static>;
-    type Response = Option<Response>;
-    type Exception = ExceptionCode;
-    type Future = Ready<Result<Self::Response, Self::Exception>>;
-
-    fn call(&self, request: Self::Request) -> Self::Future {
-        let meters = self.0.lock().expect("meter image lock");
-        let device = match request.slave {
-            1 => meters.grid.as_ref(),
-            2 => Some(&meters.feeder),
-            _ => None,
+impl Peer {
+    pub fn serve(&self, buffer: &[u8], idle: bool, out: &mut [u8; MAX_ADU]) -> Served {
+        let mut meters = self.0.lock().expect("meter image lock");
+        let units = if meters.grid.is_some() {
+            &[1, 2][..]
+        } else {
+            &[2]
         };
-        ready(match (device, request.request) {
-            (None, _) => Ok(None),
-            (Some(unit), Request::ReadHoldingRegisters(address, count)) => unit
-                .read(address, count)
-                .map(|words| Some(Response::ReadHoldingRegisters(words)))
-                .map_err(|_| ExceptionCode::IllegalDataAddress),
-            _ => Err(ExceptionCode::IllegalFunction),
-        })
+        let mut server = Server::rtu(2).expect("unit 2").units(units.iter().copied());
+        if idle {
+            server.idle(buffer, &mut *meters, out)
+        } else {
+            server.receive(buffer, &mut *meters, out)
+        }
     }
 }

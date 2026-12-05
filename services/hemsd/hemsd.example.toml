@@ -52,13 +52,14 @@ autarky_eur_per_kwh = 0.0
 #
 # Set the capacity of an absent asset to zero. A driver referring to it fails validation.
 [site]
-pv_kwp = 9.8
+# The inverter, then each plane of modules behind it (one to four). Tilt: 0° flat,
+# 90° vertical. Azimuth clockwise from north: 90° east, 180° south, 270° west.
+# An east–west roof is two planes:
+#   pv_planes = [{ kwp = 6.0, tilt_deg = 15.0, azimuth_deg = 90.0 },
+#                { kwp = 6.0, tilt_deg = 15.0, azimuth_deg = 270.0 }]
+# No planes means no roof.
 pv_ac_kw = 8.0
-
-# Tilt: 0° flat, 90° vertical. Azimuth clockwise from north: 90° east, 180° south.
-# For split arrays, enter the orientation with the larger installed capacity.
-pv_tilt_deg = 35.0
-pv_azimuth_deg = 180.0
+pv_planes = [{ kwp = 9.8, tilt_deg = 35.0, azimuth_deg = 180.0 }]
 
 battery_kwh = 10.0
 battery_kw = 5.0

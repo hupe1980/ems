@@ -28,6 +28,8 @@ time      = { workspace = true }
 eebus     = { workspace = true, optional = true }
 ems-grid = { workspace = true, optional = true }
 sunspec   = { workspace = true, optional = true }
+# Modbus framing: no_std, no allocation, no dependencies.
+modbus-kit = { workspace = true, optional = true }
 # SPINE datagrams travel as JSON inside a SHIP data frame, so the driver that
 # takes and gives them needs exactly one thing of the wire format: `serde_json`.
 serde_json = { workspace = true, optional = true }
@@ -47,7 +49,7 @@ flexibility = ["ems-core/flexibility"]
 ## EEBUS: the Controllable System of LPC/LPP — the § 14a side of a household.
 eebus = ["dep:eebus", "dep:ems-grid", "dep:serde_json"]
 ## Modbus TCP device drivers and read-only RTU meter framing.
-modbus = ["dep:sunspec"]
+modbus = ["dep:sunspec", "dep:modbus-kit"]
 ## `testing::FakeSunSpec`: a SunSpec device double behind Modbus TCP framing.
 testing = ["modbus"]
 

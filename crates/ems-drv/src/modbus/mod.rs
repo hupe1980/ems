@@ -24,7 +24,7 @@ use ems_core::prelude::{AssetId, Measurement, Power};
 use ems_core::setpoint::Command;
 use time::{Duration, OffsetDateTime};
 
-use frame::{Request, RequestBody, Response, ResponseBody};
+use frame::{Request, Response, ResponseBody};
 
 /// Whether a deadline lies further ahead of `now` than any the driver sets.
 ///
@@ -94,8 +94,9 @@ pub struct SunSpec {
     models: ModelMap,
     kind: Option<Kind>,
     link: LinkState,
-    /// Bytes that have arrived and are not yet a whole frame.
-    inbox: Vec<u8>,
+    /// Bytes that have arrived and are not yet a whole frame, and the request
+    /// they must answer.
+    wire: frame::Wire,
     /// Requests waiting to go out.
     outbox: Vec<Request>,
     /// What was asked, and when — so an answer can be matched and a silence
@@ -199,7 +200,7 @@ impl SunSpec {
             models: ModelMap::default(),
             kind: None,
             link: LinkState::Down,
-            inbox: Vec::new(),
+            wire: frame::Wire::default(),
             outbox: Vec::new(),
             pending: None,
             next_transaction: 1,
@@ -233,22 +234,40 @@ impl SunSpec {
     }
 
     /// Queue a read.
+    ///
+    /// A read the specification cannot carry — a model chain the device says
+    /// runs past address 65535 — is not sent shortened. It is answered here as
+    /// the device itself would answer it, with exception `0x02` (illegal data
+    /// address), so the walk or the poll moves on exactly as it does for a
+    /// device that refuses.
     fn read(&mut self, address: u16, count: u16, purpose: Purpose, now: OffsetDateTime) {
         let transaction = self.transaction();
-        self.outbox.push(Request {
-            transaction,
-            unit: self.unit,
-            body: RequestBody::Read {
-                space: frame::Space::Holding,
-                address,
-                count,
-            },
-        });
         self.pending = Some(Pending {
             transaction,
             at: now,
             purpose,
         });
+        match Request::read(
+            transaction,
+            self.unit,
+            frame::Space::Holding,
+            address,
+            count,
+        ) {
+            Ok(request) => self.outbox.push(request),
+            Err(_) => self.handle(
+                &Response {
+                    unit: self.unit,
+                    function: frame::function::READ_HOLDING,
+                    transaction,
+                    body: ResponseBody::Exception {
+                        function: frame::function::READ_HOLDING,
+                        code: 0x02,
+                    },
+                },
+                now,
+            ),
+        }
     }
 
     /// Take the next step of whatever the driver is in the middle of.
@@ -336,22 +355,19 @@ impl Driver for SunSpec {
     }
 
     fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
-        self.inbox.extend_from_slice(bytes);
-        loop {
-            match frame::decode(&self.inbox) {
-                Ok(None) => break,
-                Ok(Some((response, used))) => {
-                    self.inbox.drain(..used);
+        match self.wire.receive(bytes) {
+            Ok(answers) => {
+                for response in answers {
                     self.handle(&response, now);
                 }
-                Err(e) => {
-                    // A frame this driver cannot parse means the stream is no
-                    // longer aligned; keeping the rest would decode rubbish at
-                    // an offset. Dropping it is the only honest recovery.
-                    self.inbox.clear();
-                    self.on_link(LinkState::Stale, now);
-                    return Err(DriverError::Malformed(e.to_string()));
-                }
+            }
+            Err(e) => {
+                // A frame this driver cannot use means the stream is no longer
+                // aligned, or the answer broke the protocol; either way nothing
+                // after it can be trusted. Dropping it is the only honest
+                // recovery.
+                self.on_link(LinkState::Stale, now);
+                return Err(DriverError::Malformed(e.to_string()));
             }
         }
         self.advance(now);
@@ -374,7 +390,7 @@ impl Driver for SunSpec {
         if let Some(p) = self.pending.clone() {
             self.abandon_command(p.purpose, "the link went before it was answered", now);
         }
-        self.inbox.clear();
+        self.wire.reset();
         self.outbox.clear();
         self.pending = None;
         self.partial = None;
@@ -434,7 +450,7 @@ impl Driver for SunSpec {
             }
             self.kind = None;
             self.outbox.clear();
-            self.inbox.clear();
+            self.wire.reset();
         }
         self.advance(now);
     }
@@ -501,7 +517,7 @@ impl Driver for SunSpec {
         if self.outbox.is_empty() {
             None
         } else {
-            Some(self.outbox.remove(0).encode())
+            Some(self.wire.send(self.outbox.remove(0)))
         }
     }
 
@@ -524,14 +540,18 @@ impl SunSpec {
         let transaction = self.transaction();
         let address = write.address;
         let wanted = write.values[0];
-        self.outbox.push(Request {
-            transaction,
-            unit: self.unit,
-            body: RequestBody::Write {
-                address,
-                values: write.values,
-            },
-        });
+        match Request::write(transaction, self.unit, address, &write.values) {
+            Ok(request) => self.outbox.push(request),
+            Err(error) => {
+                self.events.push(DriverEvent::Command(CommandOutcome {
+                    accepted: false,
+                    confirmed: None,
+                    at: now,
+                    detail: Some(format!("not sent: {error}")),
+                }));
+                return true;
+            }
+        }
         self.pending = Some(Pending {
             transaction,
             at: now,

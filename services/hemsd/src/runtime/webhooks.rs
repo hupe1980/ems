@@ -671,7 +671,7 @@ impl Webhooks {
         let Some(kept) = self.all().await?.into_iter().find(|k| k.id == id) else {
             return Ok(None);
         };
-        let event = ems_service::envelope::Event::new(
+        let event = ems_events::envelope::Event::new(
             ems_events::TEST_PING,
             self.source.clone(),
             uuid::Uuid::new_v4().to_string(),
@@ -835,7 +835,7 @@ impl Webhooks {
         let Ok(all) = self.all().await else {
             return;
         };
-        let mut event = ems_service::envelope::Event::new(
+        let mut event = ems_events::envelope::Event::new(
             r#type,
             self.source.clone(),
             id.to_string(),

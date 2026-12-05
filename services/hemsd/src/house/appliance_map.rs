@@ -1,42 +1,45 @@
 //! A declared read window and one writable control word at address 2.
-use tokio_modbus::{ExceptionCode, Request, Response};
+use modbus_kit::Exception;
 
+/// What a client asks of a simulated appliance, as the Modbus server hands it
+/// over: a holding-register read, or a write of one or more registers (06 and
+/// 16 alike).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access<'a> {
+    /// Read `count` holding registers from `start`.
+    Read(u16, u16),
+    /// Write `values` from `address`.
+    Write(u16, &'a [u16]),
+}
+
+/// The registers read, or nothing for an accepted write, and the control word
+/// that write set.
 pub(super) fn request<const N: usize>(
-    request: &Request<'_>,
+    access: Access<'_>,
     words: [u16; N],
     accepted: std::ops::RangeInclusive<u16>,
-) -> Result<(Response, Option<u16>), ExceptionCode> {
-    match request {
-        Request::ReadHoldingRegisters(start, count) => {
-            if !(1..=125).contains(count) {
-                return Err(ExceptionCode::IllegalDataValue);
+) -> Result<(Vec<u16>, Option<u16>), Exception> {
+    match access {
+        Access::Read(start, count) => {
+            if !(1..=125).contains(&count) {
+                return Err(Exception::IllegalDataValue);
             }
-
-            let start = usize::from(*start);
+            let start = usize::from(start);
             words
-                .get(start..start + usize::from(*count))
-                .map(|s| (Response::ReadHoldingRegisters(s.to_vec()), None))
-                .ok_or(ExceptionCode::IllegalDataAddress)
+                .get(start..start + usize::from(count))
+                .map(|s| (s.to_vec(), None))
+                .ok_or(Exception::IllegalDataAddress)
         }
-        Request::WriteSingleRegister(2, value) => {
-            if !accepted.contains(value) {
-                return Err(ExceptionCode::IllegalDataValue);
+        Access::Write(_, values) if !(1..=123).contains(&values.len()) => {
+            Err(Exception::IllegalDataValue)
+        }
+        Access::Write(2, &[value]) => {
+            if !accepted.contains(&value) {
+                return Err(Exception::IllegalDataValue);
             }
-            Ok((Response::WriteSingleRegister(2, *value), Some(*value)))
+            Ok((Vec::new(), Some(value)))
         }
-        Request::WriteMultipleRegisters(_, values) if !(1..=123).contains(&values.len()) => {
-            Err(ExceptionCode::IllegalDataValue)
-        }
-        Request::WriteMultipleRegisters(2, values) if values.len() == 1 => {
-            if !accepted.contains(&values[0]) {
-                return Err(ExceptionCode::IllegalDataValue);
-            }
-            Ok((Response::WriteMultipleRegisters(2, 1), Some(values[0])))
-        }
-        Request::WriteSingleRegister(..) | Request::WriteMultipleRegisters(..) => {
-            Err(ExceptionCode::IllegalDataAddress)
-        }
-        _ => Err(ExceptionCode::IllegalFunction),
+        Access::Write(..) => Err(Exception::IllegalDataAddress),
     }
 }
 

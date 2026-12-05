@@ -1558,7 +1558,7 @@ fn a_forty_two_c_community_moves_the_day_and_the_baseline_is_in_it_too() {
     let plain = run(&lawful).unwrap();
     let mut with_community = lawful.clone();
     with_community.community = Some(hemsd::CommunityMembership::mehrfamilienhaus(
-        with_community.config.pv.map_or(Power::ZERO, |pv| pv.kwp) * 3.0,
+        with_community.config.pv.map_or(Power::ZERO, |pv| pv.kwp()) * 3.0,
     ));
     let shared = run(&with_community).unwrap();
 
@@ -1904,7 +1904,7 @@ fn a_box_closes_its_day_from_what_it_wrote_down() {
     assert_eq!(kpis.control_events, 0);
 
     // And it travels as the same signed CloudEvent the simulator's day does.
-    let event = ems_service::envelope::Event::new(
+    let event = ems_events::envelope::Event::new(
         ems_events::SITE_DAY_REPORTED,
         "ems://sites/reference-household".to_owned(),
         format!("reference-household:{day}"),
@@ -1913,7 +1913,7 @@ fn a_box_closes_its_day_from_what_it_wrote_down() {
         &kpis,
     );
     let body = event.to_bytes().expect("a day serialises");
-    let back = ems_service::envelope::Event::<ems_core::report::DayKpis>::parse(
+    let back = ems_events::envelope::Event::<ems_core::report::DayKpis>::parse(
         &body,
         ems_events::SITE_DAY_REPORTED,
     )

@@ -18,7 +18,18 @@ The planner needs next morning’s sunlight and household demand before either a
 
 ## Solar production and roof performance
 
-An inverter loses proportionally more power at low load and clips above its AC rating. Both effects matter on a small roof around dawn and on clear summer days. The gateway learns a multiplicative production correction by local hour, so regular morning shading changes the forecast for that part of the day.
+Describe the roof as its inverter and each plane of modules behind it, one to four:
+
+```toml
+[site]
+pv_ac_kw = 8.0
+pv_planes = [{ kwp = 6.0, tilt_deg = 15.0, azimuth_deg = 90.0 },
+             { kwp = 6.0, tilt_deg = 15.0, azimuth_deg = 270.0 }]
+```
+
+The orientation decides when the roof produces. An east–west roof has two shoulders where a south roof has one midday peak, and the learned correction cannot turn one shape into the other. The planes share the inverter, so the plant clips on their sum.
+
+The model is NREL's solar position algorithm with refraction, averaged over each quarter hour, the Erbs split into beam and diffuse light, Perez transposition onto each plane, Faiman cell temperature and the PVWatts losses and inverter curve, from the [renewables](https://crates.io/crates/renewables) crate. An inverter loses proportionally more power at low load and clips above its AC rating. Both effects matter on a small roof around dawn and on clear summer days. The gateway learns a multiplicative production correction by local hour, so regular morning shading changes the forecast for that part of the day.
 
 That correction describes the average day. On an overcast morning it still expects a clear afternoon. For the next few hours, the gateway also uses what the roof produced in the last hour against the model, its clear-sky index. Every re-plan weights that index fully for the next quarter hour, and its weight fades to the learned correction over about two hours. After a night or an hour without a reading, the learned correction is used alone. Readings with less than 100 W modelled, at dawn, are ignored. The index is capped at 1.5 times the model.
 

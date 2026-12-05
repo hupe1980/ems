@@ -138,9 +138,11 @@ async fn poll(
     timing: Timing,
 ) -> io::Error {
     let mut retry_at = vec![Instant::now(); meters.len()];
+    // Why each meter last failed, so a wrong baud rate is logged once, not every poll.
+    let mut reported: Vec<Option<String>> = vec![None; meters.len()];
     loop {
         let mut next = Instant::now() + Duration::from_secs(30);
-        for (meter, retry) in meters.iter().zip(&mut retry_at) {
+        for ((meter, retry), reported) in meters.iter().zip(&mut retry_at).zip(&mut reported) {
             if *retry > Instant::now() {
                 next = next.min(*retry);
                 continue;
@@ -165,9 +167,15 @@ async fn poll(
                 bytes
             };
             let Some(bytes) = bytes else { continue };
+            let mut refused = None;
             let response = match ReadRequest::from_tcp(&bytes) {
                 Ok(request) if request.unit() == meter.unit => {
-                    match timeout(meter.timeout, exchange(port, &request, timing)).await {
+                    match timeout(
+                        meter.timeout,
+                        exchange(port, &request, timing, &mut refused),
+                    )
+                    .await
+                    {
                         Ok(Ok(bytes)) => Some(bytes),
                         Ok(Err(error)) => return error,
                         Err(_) => None,
@@ -175,6 +183,18 @@ async fn poll(
                 }
                 _ => None,
             };
+            let why = response.is_none().then(|| {
+                refused.map_or_else(
+                    || "no answer".to_owned(),
+                    |e: frame::FrameError| e.to_string(),
+                )
+            });
+            if why != *reported {
+                if let Some(why) = &why {
+                    tracing::warn!(unit = meter.unit, %why, "serial meter did not answer");
+                }
+                *reported = why;
+            }
             let mut guard = registry.lock().await;
             let now = OffsetDateTime::now_utc();
             if response.is_some_and(|bytes| guard.on_bytes(id, &bytes, now).is_ok()) {
@@ -195,12 +215,20 @@ pub(super) async fn inspect(bus: &SerialBus, unit: u8) -> Option<Identity> {
     timeout(Duration::from_secs(2), async {
         let mut port = open(bus).ok()?;
         let mut probe = Probe::new(unit);
-        while let Some(request) = probe.request() {
-            let request = ReadRequest::from_tcp(&request.encode()).ok()?;
-            let bytes = exchange(&mut port, &request, Timing::for_bus(bus))
+        let mut transaction = 0_u16;
+        loop {
+            transaction = transaction.wrapping_add(1).max(1);
+            let Some(sent) = probe.request(transaction) else {
+                break;
+            };
+            let request = ReadRequest::from_tcp(sent.bytes()).ok()?;
+            let bytes = exchange(&mut port, &request, Timing::for_bus(bus), &mut None)
                 .await
                 .ok()?;
-            let (response, _) = frame::decode(&bytes).ok()??;
+            let frame::Decoded::Reply(response, _) = frame::decode(&bytes, Some(&sent)).ok()?
+            else {
+                return None;
+            };
             probe.answer(&response.body);
         }
         probe
@@ -224,10 +252,14 @@ async fn wait_for_idle(port: &mut SerialStream, gap: Duration) -> io::Result<()>
     Ok(())
 }
 
+/// One request and its answer. Bytes that arrive but are not the answer leave
+/// their reason in `refused`, for the caller to report when the deadline ends
+/// the wait.
 async fn exchange(
     port: &mut SerialStream,
     request: &ReadRequest,
     timing: Timing,
+    refused: &mut Option<frame::FrameError>,
 ) -> io::Result<Vec<u8>> {
     wait_for_idle(port, timing.frame_gap).await?;
     port.write_all(&request.encode()).await?;
@@ -256,7 +288,10 @@ async fn exchange(
                     }
                     break;
                 }
-                Err(_) => break,
+                Err(error) => {
+                    *refused = Some(error);
+                    break;
+                }
                 Ok(Some(expected)) if len > expected => break,
                 _ if len == frame.len() => break,
                 _ => {}

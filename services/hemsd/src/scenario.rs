@@ -15,7 +15,7 @@ pub mod service;
 use std::collections::BTreeMap;
 
 use ems_core::prelude::*;
-use ems_forecast::{ArrayModel, Band, Calibration};
+use ems_forecast::{Band, Calibration, PvPlant};
 use ems_grid::evidence::{EvidenceRecorder, Observation};
 use ems_grid::mispel::QuarterHour as MispelQuarterHour;
 use ems_grid::para14a::ControlMode;
@@ -719,10 +719,20 @@ impl Scenario {
                 // is why the 9,8 kWp default in this workspace barely sees it,
                 // and is worth knowing before anybody quotes a curtailment
                 // figure from it.
-                pv: config.pv.map(|p| crate::site::PvConfig {
-                    kwp: Power::from_kw(20.0),
-                    ac_nominal: Power::from_kw(20.0),
-                    ..p
+                pv: config.pv.map(|p| {
+                    let roof = p.plant.main_plane();
+                    crate::site::PvConfig {
+                        plant: PvPlant::single(
+                            Power::from_kw(20.0),
+                            Power::from_kw(20.0),
+                            roof.tilt_deg,
+                            roof.azimuth_deg,
+                        )
+                        // The geometry is the valid plant's own, so this
+                        // cannot fail; the original roof is the fallback.
+                        .unwrap_or(p.plant),
+                        ..p
+                    }
                 }),
                 ..config.clone()
             })
@@ -1447,10 +1457,7 @@ impl Reference {
         };
         Ok(Self {
             pv: config.pv.unwrap_or(crate::site::PvConfig {
-                kwp: Power::ZERO,
-                ac_nominal: Power::ZERO,
-                tilt_deg: 0.0,
-                azimuth_deg: 180.0,
+                plant: PvPlant::DARK,
                 para9: Para9Status::default(),
             }),
             battery: config.battery.ok_or_else(|| missing("battery"))?,
@@ -1598,12 +1605,7 @@ fn run_with(
     // could disagree with the one the box plans against, and the disagreement
     // would present as a forecast error the residual corrector spent the day
     // learning.
-    let array = ArrayModel::new(
-        house.pv.kwp,
-        house.pv.ac_nominal,
-        house.pv.tilt_deg,
-        house.pv.azimuth_deg,
-    );
+    let array = house.pv.plant;
     let mut building = BuildingSim {
         nominal_electrical: house.heat_pump.power,
         cooling_electrical: house.heat_pump.cooling_electrical.unwrap_or(Power::ZERO),
@@ -3282,7 +3284,7 @@ fn unmanaged_heat_pump(
 #[derive(Debug, Default)]
 struct CommunityMeter {
     membership: Option<CommunityMembership>,
-    neighbours: Option<ArrayModel>,
+    neighbours: Option<PvPlant>,
     generation: std::collections::BTreeMap<Slot, Decimal>,
     draw: std::collections::BTreeMap<Slot, Decimal>,
 }
@@ -3295,7 +3297,7 @@ impl CommunityMeter {
             membership: scenario.community,
             neighbours: scenario
                 .community
-                .map(|c| ArrayModel::new(c.kwp, c.kwp * 0.8, 35.0, 180.0)),
+                .and_then(|c| PvPlant::single(c.kwp, c.kwp * 0.8, 35.0, 180.0).ok()),
             ..Self::default()
         }
     }
@@ -3402,7 +3404,7 @@ fn settle_sharing(
 fn baseline_cost(
     scenario: &Scenario,
     weather: &Weather,
-    array: &ArrayModel,
+    array: &PvPlant,
     prices: &PriceStack,
     site: &Site,
     location: GeoPoint,

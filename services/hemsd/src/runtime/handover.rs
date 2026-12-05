@@ -912,27 +912,21 @@ async fn probe(address: std::net::SocketAddr, unit: u8) -> Option<Identity> {
     let mut stream = tokio::net::TcpStream::connect(address).await.ok()?;
     let mut probe = Probe::new(unit);
     let mut buffer = Vec::with_capacity(260);
-    while let Some(request) = probe.request() {
-        stream.write_all(&request.encode()).await.ok()?;
+    let mut transaction = 0_u16;
+    loop {
+        transaction = transaction.wrapping_add(1).max(1);
+        let Some(request) = probe.request(transaction) else {
+            break;
+        };
+        stream.write_all(request.bytes()).await.ok()?;
         buffer.clear();
         let response = loop {
-            if buffer.len() >= 7
-                && (buffer[6] != unit || buffer[..2] != request.transaction.to_be_bytes())
-            {
-                return None;
-            }
-            match frame::decode(&buffer) {
-                Ok(Some((response, _))) => break response,
-                Ok(None) => {}
-                Err(frame::FrameError::Exception { function, code }) => {
-                    break frame::Response {
-                        unit,
-                        function,
-                        transaction: request.transaction,
-                        body: frame::ResponseBody::Exception { function, code },
-                    };
-                }
-                Err(_) => return None,
+            match frame::decode(&buffer, Some(&request)) {
+                Ok(frame::Decoded::Reply(response, _)) => break response,
+                Ok(frame::Decoded::NeedMore) => {}
+                // A probe only reads, one request at a time: anything that is
+                // not the answer to it means this is not a device to trust.
+                Ok(frame::Decoded::Discarded(..)) | Err(_) => return None,
             }
             let mut chunk = [0u8; 260];
             let read = stream.read(&mut chunk).await.ok()?;
@@ -943,9 +937,6 @@ async fn probe(address: std::net::SocketAddr, unit: u8) -> Option<Identity> {
             }
             buffer.extend_from_slice(&chunk[..read]);
         };
-        if response.transaction != request.transaction {
-            return None;
-        }
         probe.answer(&response.body);
     }
     probe.found().cloned()

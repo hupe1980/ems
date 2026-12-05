@@ -660,31 +660,36 @@ fn default_request_timeout_s() -> u64 {
     10
 }
 
+/// One plane of modules, as `[[site.pv_planes]]` or an inline table.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaneSettings {
+    /// Installed peak power of this plane, kWp.
+    pub kwp: f64,
+    /// Tilt from horizontal, degrees: 0 flat, 90 a wall.
+    pub tilt_deg: f64,
+    /// Azimuth clockwise from north, degrees: 90 east, 180 south, 270 west.
+    pub azimuth_deg: f64,
+}
+
 /// The house, in the units its paperwork is written in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SiteSettings {
-    /// Installed photovoltaic power, kWp.
-    ///
-    /// **Zero means the household has no roof, and the site says so**: no PV
-    /// asset is built, the arbiter never decides for one, the S2 description
-    /// never names one, and `run --check` refuses a driver configured for one.
-    pub pv_kwp: f64,
     /// The inverter's alternating-current limit, kW.
     pub pv_ac_kw: f64,
-    /// How far the modules are tilted from horizontal, degrees — 0 flat, 90 a
-    /// wall. Roughly the pitch of the roof they are on.
-    pub pv_tilt_deg: f64,
-    /// Which way they face, degrees clockwise from north: 180 south, 90 east,
-    /// 270 west.
+    /// The planes of modules behind that inverter, one to four, each with its
+    /// own peak power, tilt and azimuth.
     ///
-    /// The single most consequential number in this section after the peak
-    /// power, and the one nobody thinks to change. It decides *when* the roof
-    /// produces, and an east–west array left on the default produces two
-    /// shoulders where the plan expects one midday peak. The residual corrector
-    /// learns a *level*; it takes it seasons to learn a shape, and it is bounded
-    /// while it does.
-    pub pv_azimuth_deg: f64,
+    /// **None means the household has no roof, and the site says so**: no PV
+    /// asset is built, the arbiter never decides for one, the S2 description
+    /// never names one, and `run --check` refuses a driver configured for one.
+    ///
+    /// The azimuth is the number nobody thinks to change after the peak power,
+    /// and it decides *when* the roof produces: an east–west roof left on the
+    /// default south produces two shoulders where the plan expects one midday
+    /// peak. Give each plane its own.
+    pub pv_planes: Vec<PlaneSettings>,
     /// The § 9 EEG facts declared about the roof.
     #[serde(default)]
     pub para9: Para9Settings,
@@ -721,7 +726,7 @@ pub struct SiteSettings {
     #[serde(default)]
     pub declared: BTreeMap<String, DeclaredSettings>,
     /// Battery capacity, kWh. Zero means the household has no battery — see
-    /// [`SiteSettings::pv_kwp`].
+    /// [`SiteSettings::pv_planes`].
     pub battery_kwh: f64,
     /// Battery power in both directions, kW.
     pub battery_kw: f64,
@@ -759,7 +764,7 @@ pub struct SiteSettings {
     /// Metres above sea level.
     pub altitude_m: f64,
     /// Electrical power of the heat pump at full output, kW. Zero means the
-    /// household has no heat pump — see [`SiteSettings::pv_kwp`].
+    /// household has no heat pump — see [`SiteSettings::pv_planes`].
     pub heat_pump_kw: f64,
     /// Installed auxiliary heating element, kW. Zero means absent.
     #[serde(default)]
@@ -786,7 +791,7 @@ pub struct SiteSettings {
     /// The top of the comfort band, °C.
     pub comfort_max_c: f64,
     /// Volume of the hot-water tank, litres. Zero means the household has no
-    /// tank — see [`SiteSettings::pv_kwp`].
+    /// tank — see [`SiteSettings::pv_planes`].
     pub dhw_litres: f64,
     /// Electrical power of the hot-water heater, kW.
     pub dhw_heater_kw: f64,
@@ -818,7 +823,7 @@ pub struct SiteSettings {
     #[serde(default = "default_dhw_t_max_c")]
     pub dhw_t_max_c: f64,
     /// The charge point's largest current per conductor, amperes. Zero means
-    /// the household has no charge point — see [`SiteSettings::pv_kwp`].
+    /// the household has no charge point — see [`SiteSettings::pv_planes`].
     ///
     /// 16 A three-phase is the ordinary "11 kW" wallbox, 32 A the "22 kW" one.
     pub evse_max_a: f64,
@@ -866,10 +871,17 @@ impl Default for SiteSettings {
             .dhw
             .expect("the reference household has a hot-water tank");
         Self {
-            pv_kwp: pv.kwp.kw(),
-            pv_ac_kw: pv.ac_nominal.kw(),
-            pv_tilt_deg: pv.tilt_deg,
-            pv_azimuth_deg: pv.azimuth_deg,
+            pv_ac_kw: pv.ac_nominal().kw(),
+            pv_planes: pv
+                .plant
+                .planes()
+                .iter()
+                .map(|plane| PlaneSettings {
+                    kwp: plane.kwp_dc.kw(),
+                    tilt_deg: plane.tilt_deg,
+                    azimuth_deg: plane.azimuth_deg,
+                })
+                .collect(),
             para9: Para9Settings::from(pv.para9),
             contract_power_kw: reference.connection.contract_power.map(Power::kw),
             malo: reference.connection.malo.map(|m| m.to_string()),
@@ -1174,6 +1186,9 @@ impl DeclaredSettings {
 /// Why a configuration does not describe a house.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum SettingsError {
+    /// The roof cannot be modelled.
+    #[error("[site] pv_ac_kw/pv_planes: {0}")]
+    Pv(ems_forecast::PlantError),
     /// A fraction was given outside 0…1.
     #[error("{field} is {value}, and a fraction is between 0 and 1")]
     NotAFraction {
@@ -1260,6 +1275,25 @@ fn market_id<T: std::str::FromStr<Err = metering::ParseError>>(
 }
 
 impl SiteSettings {
+    /// The roof as the forecast models it, or `None` for a house without one.
+    ///
+    /// # Errors
+    /// More than four planes, a plane with no peak power, a tilt or azimuth out
+    /// of range, or an inverter with no rating.
+    pub fn pv_plant(&self) -> Result<Option<ems_forecast::PvPlant>, SettingsError> {
+        if self.pv_planes.is_empty() {
+            return Ok(None);
+        }
+        let planes: Vec<ems_forecast::Plane> = self
+            .pv_planes
+            .iter()
+            .map(|p| ems_forecast::Plane::new(Power::from_kw(p.kwp), p.tilt_deg, p.azimuth_deg))
+            .collect();
+        ems_forecast::PvPlant::new(Power::from_kw(self.pv_ac_kw), &planes)
+            .map(Some)
+            .map_err(SettingsError::Pv)
+    }
+
     /// The § 14a facts declared per asset, with every key checked.
     ///
     /// # Errors
@@ -1341,13 +1375,9 @@ impl SiteSettings {
         // (see the field docs). This is the conversion where "no battery" stops
         // being a number and becomes an absence the type system carries.
         Ok(HouseholdConfig {
-            pv: (self.pv_kwp > 0.0).then(|| crate::site::PvConfig {
-                kwp: Power::from_kw(self.pv_kwp),
-                ac_nominal: Power::from_kw(self.pv_ac_kw),
-                tilt_deg: self.pv_tilt_deg,
-                azimuth_deg: self.pv_azimuth_deg,
-                para9,
-            }),
+            pv: self
+                .pv_plant()?
+                .map(|plant| crate::site::PvConfig { plant, para9 }),
             battery: (self.battery_kwh > 0.0 && self.battery_kw > 0.0)
                 .then(|| {
                     Ok::<_, SettingsError>(crate::site::BatteryConfig {
@@ -2054,8 +2084,18 @@ meter_id = "06855817"
         // was modelled as due south and left the correction to absorb a *shape*
         // error it can only take a level out of.
         let settings = SiteSettings {
-            pv_tilt_deg: 12.0,
-            pv_azimuth_deg: 95.0,
+            pv_planes: vec![
+                PlaneSettings {
+                    kwp: 6.0,
+                    tilt_deg: 12.0,
+                    azimuth_deg: 95.0,
+                },
+                PlaneSettings {
+                    kwp: 4.0,
+                    tilt_deg: 12.0,
+                    azimuth_deg: 275.0,
+                },
+            ],
             ..SiteSettings::default()
         };
         let household = crate::site::Household::build(&settings.household().expect("a household"))
@@ -2069,6 +2109,8 @@ meter_id = "06855817"
                 _ => None,
             })
             .expect("a roof");
+        // Both planes are the roof; the asset keeps the larger one's geometry.
+        assert_eq!(roof.kwp_dc, Power::from_kw(10.0));
         assert!((roof.tilt_deg - 12.0).abs() < 1e-9);
         assert!((roof.azimuth_deg - 95.0).abs() < 1e-9);
     }
@@ -2572,7 +2614,7 @@ asset = "netzanschluss"
         // description named, and `/v1/status` listed as undriven. A site model
         // is a list of what is *there*.
         let settings = SiteSettings {
-            pv_kwp: 0.0,
+            pv_planes: Vec::new(),
             battery_kwh: 0.0,
             evse_max_a: 0.0,
             heat_pump_kw: 0.0,

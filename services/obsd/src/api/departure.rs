@@ -22,7 +22,7 @@ pub(super) async fn receive(
 ) -> Result<StatusCode, StatusCode> {
     let now = OffsetDateTime::now_utc();
     let site = verify(&state, &headers, &body, now).map_err(|_| StatusCode::UNAUTHORIZED)?;
-    let event = ems_service::envelope::Event::<SimulatedDeparture>::parse(
+    let event = ems_events::envelope::Event::<SimulatedDeparture>::parse(
         &body,
         ems_events::SITE_DEPARTURE_REHEARSED,
     )

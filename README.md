@@ -66,19 +66,19 @@ Gateway-to-fleet reports use the official Standard Webhooks SDK and one Base64-e
 
 ## Workspace
 
-The [crates](crates) implement grid rules, tariffs, forecasting, scheduling, device protocols, simulation and fleet interfaces. The domain crates and the [event catalogue](crates/ems-events/README.md) are published on crates.io. The daemon shell `ems-service` is internal: versions up to 0.10.0 stay on crates.io, and later versions are not published. The seven [fleet services](https://hupe1980.github.io/ems/docs/services/) handle prices, weather, evidence, enrolment, reporting and advisory findings. The [operator desk](services/fleetd/README.md#operator-desk) shows gateway freshness and up to 90 days of quarter-hour import and export per site. The [household portal](services/portald/README.md) shows daily energy history and simulated charging receipts. Both browser interfaces support [OIDC sign-in](deploy/oidc/README.md).
+The [crates](crates) implement grid rules, tariffs, forecasting, scheduling, device protocols, simulation and fleet interfaces. The domain crates and the [event catalogue](crates/ems-events/README.md) are published on crates.io. The daemon shell [`ems-service`](crates/ems-service/README.md) is published too, with a [guide](https://hupe1980.github.io/ems/docs/service-shell/) for writing your own service on it; the [event catalogue](crates/ems-events/README.md) carries the CloudEvents envelope, so your service reads EMS events with the code that sends them. The seven [fleet services](https://hupe1980.github.io/ems/docs/services/) handle prices, weather, evidence, enrolment, reporting and advisory findings. The [operator desk](services/fleetd/README.md#operator-desk) shows gateway freshness and up to 90 days of quarter-hour import and export per site. The [household portal](services/portald/README.md) shows daily energy history and simulated charging receipts. Both browser interfaces support [OIDC sign-in](deploy/oidc/README.md).
 
 Build the site with `just site-build` (Rust via rustup, Node, Python 3.11+ and Zola). The build embeds the choices evaluated by `ems-sim` and `ems-device`, compares the Wasm exports with native results, and verifies the generated site. Preview it with `just site`.
 
 ## ✅ Quality
 
-1 591 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
+1 597 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
 check that keeps clocks and sockets out of the domain crates, the whole suite,
 the workspace guards, `cargo-deny` and the docs. Workspace guards include:
 
 - `check-citations` — 465 citations across five document families; all 465 of them against an index of primary sources resolve, or the build fails.
 - `check-wire` — the 171 quantities and instants, each of which becomes money or evidence, say how they travel.
-- `check-deps-used` — 331 declared dependencies, every one reached from source.
+- `check-deps-used` — 337 declared dependencies, every one reached from source.
 - `check-actions` — every GitHub Action pinned by commit.
 
 Regulatory citations identify a decision, annex and clause, for example `[BK6-22-300 A1 4.5.2]`. See the [threat model](THREAT_MODEL.md) for trust boundaries and deployment assumptions.

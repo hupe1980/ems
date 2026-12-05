@@ -885,7 +885,7 @@ async fn close_the_day(
                 Ok(closed) => carried.last_day = closed,
                 Err(error) => tracing::warn!(%error, %finished, "the closed day could not be kept"),
             }
-            let event = ems_service::envelope::Event::new(
+            let event = ems_events::envelope::Event::new(
                 ems_events::SITE_DAY_REPORTED,
                 format!("ems://sites/{site}"),
                 // Derived from what the report is *about*, so a box that

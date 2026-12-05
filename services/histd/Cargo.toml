@@ -15,6 +15,7 @@ meterstore = { version = "0.21", default-features = false }
 datafusion-common = "54.1"
 url = "2"
 ems-core    = { workspace = true }
+ems-events  = { workspace = true, features = ["envelope"] }
 ems-grid    = { workspace = true }
 metering     = { workspace = true }
 # The Model Context Protocol surface at `/mcp`, on the socket this daemon

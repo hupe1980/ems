@@ -10,7 +10,7 @@ pub mod departure;
 mod ev;
 pub mod fleet;
 mod grid;
-mod modbus;
+pub mod modbus;
 #[cfg(test)]
 mod reference_trials;
 pub mod registers;
@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ems_core::prelude::{GeoPoint, Power, Slot};
-use ems_forecast::ArrayModel;
+use ems_forecast::PvPlant;
 use ems_sim::{BatterySim, PvSim};
 use time::{Duration, OffsetDateTime};
 use tokio::sync::watch;
@@ -234,7 +234,7 @@ pub struct Physics {
     tank: Option<tank::Tank>,
     room: Option<room::Room>,
     ev: Option<ev::Wallbox>,
-    array: ArrayModel,
+    array: PvPlant,
     rating: Power,
     location: GeoPoint,
     weather: Weather,
@@ -267,8 +267,8 @@ impl Physics {
             tank: None,
             room: None,
             ev: None,
-            array: ArrayModel::new(pv.kwp, pv.ac_nominal, pv.tilt_deg, pv.azimuth_deg),
-            rating: pv.ac_nominal,
+            array: pv.plant,
+            rating: pv.ac_nominal(),
             location: config.location,
             weather: Weather::new(scenario.weather, scenario.cloudiness, scenario.outdoor_c),
             produced_wh: 0.0,
@@ -577,6 +577,19 @@ fn wire_site(
         .collect();
     let mut site = toml::Table::new();
     site.insert("declared".into(), toml::Value::try_from(declared)?);
+    let plant = physical
+        .pv
+        .map_or(ems_forecast::PvPlant::DARK, |pv| pv.plant);
+    let planes: Vec<crate::config::PlaneSettings> = plant
+        .planes()
+        .iter()
+        .map(|plane| crate::config::PlaneSettings {
+            kwp: plane.kwp_dc.kw(),
+            tilt_deg: plane.tilt_deg,
+            azimuth_deg: plane.azimuth_deg,
+        })
+        .collect();
+    site.insert("pv_planes".into(), toml::Value::try_from(planes)?);
     if let Some(pv) = physical.pv {
         site.insert(
             "para9".into(),
@@ -587,12 +600,9 @@ fn wire_site(
         site.insert("contract_power_kw".into(), power.kw().into());
     }
     for (name, value) in [
-        ("pv_kwp", physical.pv.map_or(0.0, |p| p.kwp.kw())),
-        ("pv_ac_kw", physical.pv.map_or(0.0, |pv| pv.ac_nominal.kw())),
-        ("pv_tilt_deg", physical.pv.map_or(0.0, |pv| pv.tilt_deg)),
         (
-            "pv_azimuth_deg",
-            physical.pv.map_or(0.0, |pv| pv.azimuth_deg),
+            "pv_ac_kw",
+            physical.pv.map_or(0.0, |pv| pv.ac_nominal().kw()),
         ),
         ("latitude", physical.location.latitude),
         ("longitude", physical.location.longitude),
@@ -718,7 +728,7 @@ fn device_configuration(
     use std::fmt::Write as _;
     let physical = appliances.site(scenario);
     let household = crate::Household::build(&physical).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let rating_kw = scenario.config.pv.map_or(0.0, |pv| pv.ac_nominal.kw());
+    let rating_kw = scenario.config.pv.map_or(0.0, |pv| pv.ac_nominal().kw());
     let mut out = String::new();
     let site = wire_site(&physical, &household)?;
     writeln!(
@@ -918,7 +928,9 @@ mod tests {
     #[tokio::test]
     async fn the_configuration_it_writes_is_one_the_box_accepts() {
         let mut scenario = Scenario::winter_with_grid_event(HouseholdConfig::default());
-        scenario.config.pv.as_mut().unwrap().tilt_deg = 22.0;
+        scenario.config.pv.as_mut().unwrap().plant =
+            ems_forecast::PvPlant::single(Power::from_kw(9.8), Power::from_kw(8.0), 22.0, 180.0)
+                .unwrap();
         scenario.config.location.altitude_m = 210.0;
         let house = start(Options {
             household: Some("127.0.0.1:4712".parse().expect("an address")),

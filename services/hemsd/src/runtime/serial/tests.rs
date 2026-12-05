@@ -1,16 +1,20 @@
 use super::*;
 use crate::drivers::{Observed, Registry};
+use crate::house::modbus::serve_connection;
 use crate::house::registers::Unit;
 use ems_core::asset::{Asset, MeterRole};
 use ems_core::prelude::{AssetId, Power};
 use ems_drv::modbus::{Cadence, Meter as MeterDriver};
 use std::sync::{Arc, Mutex};
-use tokio_modbus::server::rtu::Server;
 use tokio_serial::SerialPort;
 
 #[path = "../../../examples/serial_meter/peer.rs"]
 mod simulator;
 use simulator::{Meters, Peer};
+
+async fn serve(port: SerialStream, peer: Peer) -> std::io::Result<()> {
+    serve_connection(port, |buffer, idle, out| peer.serve(buffer, idle, out)).await
+}
 
 async fn wait_for(registry: &Shared, grid: &AssetId, test: impl Fn(&Observed) -> bool) -> Observed {
     timeout(Duration::from_secs(8), async {
@@ -75,7 +79,7 @@ async fn independent_rtu_meters_isolate_silence_and_recover() {
         stop_bits: 2,
     };
     let plants = Arc::new(Mutex::new(Meters::new()));
-    let peer = tokio::spawn(Server::new(master).serve_forever(Peer(Arc::clone(&plants))));
+    let peer = tokio::spawn(serve(master, Peer(Arc::clone(&plants))));
     let identity = inspect(&bus, 1).await.expect("commissioned over RTU");
     assert_eq!(identity.model, "virtual meter");
     assert_eq!(identity.serial, "grid-001");
@@ -139,7 +143,7 @@ async fn independent_rtu_meters_isolate_silence_and_recover() {
         .as_mut()
         .unwrap()
         .set_meter(750., 45_110., 12_050.);
-    let peer = tokio::spawn(Server::new(master).serve_forever(Peer(plants)));
+    let peer = tokio::spawn(serve(master, Peer(plants)));
     wait_for(&registry, &grid, |o| {
         o.state.grid.and_then(|m| m.power) == Some(Power::new(750.)) && !o.silent.contains(&feeder)
     })
@@ -156,15 +160,8 @@ async fn independent_rtu_meters_isolate_silence_and_recover() {
 #[tokio::test]
 async fn late_and_damaged_frames_cannot_supply_the_next_meter() {
     fn read(unit: u8) -> ReadRequest {
-        let tcp = frame::Request {
-            unit,
-            transaction: u16::from(unit),
-            body: frame::RequestBody::Read {
-                space: frame::Space::Holding,
-                address: 40_000,
-                count: 1,
-            },
-        };
+        let tcp =
+            frame::Request::read(u16::from(unit), unit, frame::Space::Holding, 40_000, 1).unwrap();
         ReadRequest::from_tcp(&tcp.encode()).unwrap()
     }
 
@@ -179,9 +176,9 @@ async fn late_and_damaged_frames_cannot_supply_the_next_meter() {
     let device = tokio::spawn(async move {
         let mut query = [0; 8];
         peer.read_exact(&mut query).await.unwrap();
-        assert_eq!(query, read(1).encode());
+        assert_eq!(query.to_vec(), read(1).encode());
         peer.read_exact(&mut query).await.unwrap();
-        assert_eq!(query, read(2).encode());
+        assert_eq!(query.to_vec(), read(2).encode());
         peer.write_all(&previous).await.unwrap();
         sleep(Duration::from_millis(25)).await;
         let mut damaged = current;
@@ -199,15 +196,25 @@ async fn late_and_damaged_frames_cannot_supply_the_next_meter() {
     assert!(
         timeout(
             Duration::from_millis(50),
-            exchange(&mut bus, &read(1), timing)
+            exchange(&mut bus, &read(1), timing, &mut None)
         )
         .await
         .is_err()
     );
-    let response = timeout(Duration::from_secs(2), exchange(&mut bus, &read(2), timing))
-        .await
-        .unwrap()
-        .unwrap();
+    let mut refused = None;
+    let response = timeout(
+        Duration::from_secs(2),
+        exchange(&mut bus, &read(2), timing, &mut refused),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(response, read(2).decode_response(&current).unwrap());
+    // The stale and the damaged frame were refused, and the reason is kept for
+    // the log when a deadline ends the wait.
+    assert!(
+        matches!(refused, Some(frame::FrameError::NotTheAnswer(_))),
+        "{refused:?}"
+    );
     drop(device.await.unwrap());
 }

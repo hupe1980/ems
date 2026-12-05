@@ -1,6 +1,6 @@
 # ems-events
 
-These are the CloudEvents types EMS sends. Each type has a name, a versioned schema URI and a data classification, and the crate includes a wildcard matcher. Use it to build your own service against EMS. It has no dependencies with default features, it is `no_std`, and its MSRV is 1.85.
+These are the CloudEvents types EMS sends. Each type has a name, a versioned schema URI and a data classification, and the crate includes a wildcard matcher. Use it to build your own service against EMS. With default features it has no dependencies and is `no_std`.
 
 ```console
 $ cargo add ems-events
@@ -33,9 +33,17 @@ Each event arrives with:
 - `dataclassification`;
 - `dataregulation` and `datacategory`, for personal data.
 
-Refuse an event that has a classification value you do not recognise. The schemas describe the whole envelope, and each one is closed against extra members. [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events) · [Events guide](https://hupe1980.github.io/ems/docs/api/#events-out)
+A receiver must refuse a classification value it does not recognise; `Event::parse` does. The schemas describe the whole envelope, and each one is closed against extra members. [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events) · [Events guide](https://hupe1980.github.io/ems/docs/api/#events-out)
 
-Enable `serde` for the typed `departure::SimulatedDeparture` payload, and `schemars` for its JSON Schema.
+Enable `envelope` to build and read events with the code EMS sends them with. `Event::new` sets every catalogue attribute from the type. `Event::parse` refuses an unknown or wrong type, a missing or unrecognised attribute, another schema and the wrong data, each with its own error:
+
+```rust,ignore
+use ems_events::{SITE_DAY_CLOSED, envelope::Event};
+
+let day = Event::<serde_json::Value>::parse(&body, SITE_DAY_CLOSED)?;
+```
+
+A type whose `data` follows a contract this catalogue does not own is a `RoleEvent`, declared by the service that sends it. Enable `serde` for the typed `departure::SimulatedDeparture` payload, and `schemars` for its JSON Schema. Without features the MSRV is 1.85; with them it is that of `time`.
 
 ## License
 

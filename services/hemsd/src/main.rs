@@ -1188,7 +1188,7 @@ async fn execute(command: Command) -> anyhow::Result<()> {
                     scenario
                         .config
                         .pv
-                        .map_or(ems_core::prelude::Power::ZERO, |pv| pv.kwp)
+                        .map_or(ems_core::prelude::Power::ZERO, |pv| pv.kwp())
                         * 3.0,
                 ));
                 // And on a day the rule reaches. § 42c Abs. 4 Nr. 1 obliges a
@@ -1402,7 +1402,7 @@ async fn report_day(
     store: Option<&std::path::Path>,
     now: time::OffsetDateTime,
 ) -> anyhow::Result<()> {
-    let event = ems_service::envelope::Event::new(
+    let event = ems_events::envelope::Event::new(
         ems_events::SITE_DAY_REPORTED,
         format!("ems://sites/{site}"),
         format!("{site}:{}", kpis.date),

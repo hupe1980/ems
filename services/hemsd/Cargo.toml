@@ -25,7 +25,7 @@ tokio-tungstenite = { version = "0.29", optional = true, default-features = fals
 futures-util = { version = "0.3", optional = true, features = ["sink"] }
 ems-core      = { workspace = true, features = ["schemars"] }
 ems-drv       = { workspace = true, features = ["eebus", "modbus", "mbus"] }
-ems-events    = { workspace = true, features = ["schemars"] }
+ems-events    = { workspace = true, features = ["envelope", "schemars"] }
 ems-flex      = { workspace = true }
 ems-forecast  = { workspace = true }
 ems-grid      = { workspace = true }
@@ -76,7 +76,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Loopback charging and metering peers for the house feature.
 ocpp-kit = { workspace = true, features = ["tokio"], optional = true }
-tokio-modbus = { workspace = true, optional = true }
+# The simulated devices' Modbus server and the trial clients (`std`: `TcpClient`).
+modbus-kit = { workspace = true, features = ["std"], optional = true }
 tempfile = { version = "3", optional = true }
 sunspec      = { workspace = true, optional = true }
 
@@ -84,11 +85,11 @@ sunspec      = { workspace = true, optional = true }
 matter = ["ems-drv/matter", "dep:tokio-tungstenite", "dep:futures-util"]
 # `hemsd house`: a simulated household on the wire — SunSpec devices over Modbus
 # TCP and a Steuerbox over SHIP — for a real `hemsd run` to manage.
-house = ["dep:flexibility", "ems-core/flexibility", "dep:ems-device", "tokio/process", "dep:futures-util", "dep:tokio-tungstenite", "dep:ocpp-kit", "ems-drv/ocpp", "dep:tokio-modbus", "dep:sunspec", "dep:tempfile"]
+house = ["dep:flexibility", "ems-core/flexibility", "dep:ems-device", "tokio/process", "dep:futures-util", "dep:tokio-tungstenite", "dep:ocpp-kit", "ems-drv/ocpp", "dep:modbus-kit", "dep:sunspec", "dep:tempfile"]
 
 [dev-dependencies]
-# Independent RTU meter for the pseudo-terminal integration test.
-tokio-modbus = { workspace = true, features = ["rtu-server"] }
+# The RTU meter peer for the pseudo-terminal integration test.
+modbus-kit = { workspace = true, features = ["std"] }
 # Exercise the inbound manager route with the S2 reference client.
 s2-kit   = { workspace = true, features = ["tokio"] }
 # The reference-day ledger test writes to a scratch directory.

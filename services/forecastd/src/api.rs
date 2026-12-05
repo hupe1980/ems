@@ -144,12 +144,13 @@ async fn production_handler(
     // for, not at anything the caller supplies. A household may describe its own
     // roof — the array is its property — and it may not move its own latitude,
     // because the irradiance it is being given is somebody else's sky otherwise.
-    let model = ems_forecast::ArrayModel::new(
+    let model = ems_forecast::PvPlant::single(
         Power::from_kw(array.kwp),
         Power::from_kw(array.ac_kw.unwrap_or(array.kwp * 0.8)),
         array.tilt,
         array.azimuth,
-    );
+    )
+    .map_err(|_| StatusCode::BAD_REQUEST)?;
     Ok(axum::Json(
         run.series
             .modelled_production(&model, run.at)

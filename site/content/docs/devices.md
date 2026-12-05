@@ -59,6 +59,8 @@ parity = "even"
 stop_bits = 1
 ```
 
+If a meter stops answering, the gateway marks it stale and logs `serial meter did not answer` once, with the reason. `no answer` means nothing came back: check the unit address and the A/B wiring. `not the answer: CRC mismatch` or `not the answer: noise on the line` means bytes arrived but were not a frame: check the baud rate, parity, stop bits and termination. `reply from unit N where M was asked` means another meter answers on the line with the same settings. The log repeats only when the reason changes.
+
 For a separately metered base load, add a second `[[drivers]]` entry to the commissioned configuration with `kind = "serial-sunspec"`, `asset = "haushalt"`, the same `bus` and its own `unit`. The gateway polls both meters through one port. Its local API exposes the readings in `GET /v1/trust`.
 
 On macOS or Linux, run `just serial-meter-trial` with Chrome or Chromium installed to rehearse commissioning, a meter replacement and a lost reading over a pseudo-terminal.

@@ -1077,16 +1077,71 @@ fn check_manifests(root: &Path) -> Result<()> {
         }
     }
 
+    missing.extend(published_leaks(root)?);
     if missing.is_empty() {
         println!("check-manifests: {checked} manifest file references, all present");
         Ok(())
     } else {
-        eprintln!("check-manifests: manifests promising files that do not exist:");
+        eprintln!("check-manifests: packaging problems:");
         for m in &missing {
             eprintln!("{m}");
         }
-        bail!("{} broken manifest reference(s)", missing.len())
+        bail!("{} packaging problem(s)", missing.len())
     }
+}
+
+/// What a published crate must not carry: a private key, or a name that only
+/// means something inside the stack. A stack role event is declared by the
+/// service that sends it, never by a published crate.
+const UNPUBLISHABLE: [(&str, &str); 2] = [
+    ("PRIVATE KEY-----", "a PEM private key"),
+    ("urn:open-utility-stack", "a stack URN"),
+];
+
+/// Files in publishable crates that carry something in [`UNPUBLISHABLE`].
+fn published_leaks(root: &Path) -> Result<Vec<String>> {
+    fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "target") {
+                    walk(&path, files)?;
+                }
+            } else {
+                files.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut leaks = Vec::new();
+    for entry in std::fs::read_dir(root.join("crates"))? {
+        let crate_dir = entry?.path();
+        let Ok(manifest) = std::fs::read_to_string(crate_dir.join("Cargo.toml")) else {
+            continue;
+        };
+        if manifest
+            .lines()
+            .any(|l| l.split_whitespace().collect::<String>() == "publish=false")
+        {
+            continue;
+        }
+        let mut files = Vec::new();
+        walk(&crate_dir, &mut files)?;
+        for file in files {
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            for (needle, what) in UNPUBLISHABLE {
+                if text.contains(needle) {
+                    leaks.push(format!(
+                        "  {}: {what} in a published crate",
+                        file.strip_prefix(root).unwrap_or(&file).display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(leaks)
 }
 
 /// The file a manifest key names, if it names one.
@@ -1121,10 +1176,6 @@ fn manifest_file(manifest: &str, key: &str, default: &str) -> Option<String> {
 fn check_events(root: &Path) -> Result<()> {
     let catalogue_dir = root.join("crates/ems-events");
     let catalogue = std::fs::read_to_string(catalogue_dir.join("src/lib.rs"))?;
-    // Stack role contracts (`erasure@1`) are typed in the service shell, not in
-    // the published catalogue (D-018); they are held to the same two rules.
-    let shell = root.join("crates/ems-service/src/envelope.rs");
-    let roles = role_events(&std::fs::read_to_string(&shell)?);
     let mut sources = Vec::new();
     for file in rust_sources(root)? {
         if file.starts_with(&catalogue_dir) {
@@ -1135,6 +1186,13 @@ fn check_events(root: &Path) -> Result<()> {
             .is_ok_and(|rel| rel.components().any(|c| c.as_os_str() == "tests"));
         sources.push((file.clone(), in_tests, std::fs::read_to_string(&file)?));
     }
+    // Types on a contract the catalogue does not own (`erasure@1`) are declared
+    // by the service that sends them, and are held to the same two rules.
+    let roles: Vec<(String, String)> = sources
+        .iter()
+        .filter(|(_, in_tests, _)| !in_tests)
+        .flat_map(|(_, _, text)| role_events(text))
+        .collect();
 
     let mut unknown: Vec<(PathBuf, String)> = Vec::new();
     let mut found = 0usize;
@@ -1169,10 +1227,12 @@ fn check_events(root: &Path) -> Result<()> {
         .collect();
     let mut unsent = unsent_types(&catalogue, &senders);
     for (constant, _) in &roles {
-        let sent = sources.iter().any(|(file, in_tests, text)| {
-            !in_tests && *file != shell && text.contains(constant.as_str())
-        });
-        if !sent {
+        // The declaration names the constant once; a sender names it again.
+        let uses: usize = senders
+            .iter()
+            .map(|text| text.matches(constant.as_str()).count())
+            .sum();
+        if uses < 2 {
             unsent.push(constant.clone());
         }
     }
@@ -1200,20 +1260,25 @@ fn check_events(root: &Path) -> Result<()> {
     )
 }
 
-/// The constant and wire name of every `RoleEvent` the service shell declares.
-fn role_events(shell: &str) -> Vec<(String, String)> {
+/// The constant and wire name of every `RoleEvent` a source declares:
+/// `const NAME: RoleEvent = RoleEvent::new("de.ems.…", …)`.
+fn role_events(source: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut constant = None;
-    for line in shell.lines().map(str::trim) {
-        if let Some(rest) = line.strip_prefix("pub const ")
-            && let Some((name, ty)) = rest.split_once(':')
-            && ty.trim_start().starts_with("RoleEvent")
-        {
+    let mut constant: Option<String> = None;
+    for line in source.lines().map(str::trim) {
+        let declared = line
+            .split_once("const ")
+            .and_then(|(_, rest)| rest.split_once(':'))
+            .filter(|(_, ty)| ty.trim_start().starts_with("RoleEvent"));
+        if let Some((name, _)) = declared {
             constant = Some(name.trim().to_owned());
-        } else if let (Some(name), Some(wire)) = (&constant, line.strip_prefix("name: \""))
-            && let Some(wire) = wire.strip_suffix("\",")
+        }
+        if let Some(name) = &constant
+            && let Some(wire) = string_literals(line)
+                .into_iter()
+                .find(|l| l.starts_with(ems_events::PREFIX))
         {
-            out.push((name.clone(), wire.to_owned()));
+            out.push((name.clone(), wire));
             constant = None;
         }
     }

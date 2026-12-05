@@ -46,6 +46,8 @@ A wall clock that steps back (NTP correcting a gateway that booted offline) does
 
 Read-only SunSpec units reject commands. Writable units rediscover their register map after reconnect and verify each inverter ceiling by readback. An explicitly managed virtual battery accepts bounded model 704 watt targets. Its register confirmation and measured AC power are separate observations.
 
+Framing is [modbus-kit](https://crates.io/crates/modbus-kit)'s, sans-I/O. A request is refused rather than shortened: a read of more than 125 registers, a write of more than 123, or a range past address 65535 is an error before anything reaches the wire. A reply is decoded against the request it answers, so a stale transaction or another unit's reply is discarded.
+
 For serial grid meters, `modbus::Meter` reads the common identity and verifies SunSpec model 203 before publishing signed power and import/export counters. The bus owner supplies one complete RTU reply at a time. `modbus::rtu::ReadRequest` verifies the unit, function, length and checksum before the driver sees the reading.
 
 A commissioned Modbus wallbox can report cable presence, charge fraction, usable capacity and cumulative outlet Wh. Declare `command = "charging_amps"` only for a whole-ampere current register. The driver rounds down fractional ceilings and checks the address and count in the write reply.

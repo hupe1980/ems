@@ -7,7 +7,7 @@ use ems_core::setpoint::Command;
 use std::collections::VecDeque;
 use time::OffsetDateTime;
 
-use super::frame::{self, Request, RequestBody, ResponseBody, Space};
+use super::frame::{self, Request, ResponseBody, Space};
 use super::probe::{Identity, Probe};
 use super::{Cadence, decode};
 
@@ -21,7 +21,7 @@ pub struct Meter {
     transaction: u16,
     pending: Option<Request>,
     outbox: Option<Vec<u8>>,
-    inbox: Vec<u8>,
+    wire: frame::Wire,
     due: Option<OffsetDateTime>,
     events: VecDeque<DriverEvent>,
 }
@@ -38,7 +38,7 @@ impl Meter {
             transaction: 0,
             pending: None,
             outbox: None,
-            inbox: Vec::new(),
+            wire: frame::Wire::default(),
             due: None,
             events: VecDeque::new(),
         }
@@ -52,22 +52,16 @@ impl Meter {
     }
 
     fn next_read(&mut self, now: OffsetDateTime) {
-        let request = self.probe.request().or_else(|| {
+        // Skips zero, as the live driver does: some gateways treat a zero
+        // transaction as uncorrelated.
+        self.transaction = self.transaction.wrapping_add(1).max(1);
+        let transaction = self.transaction;
+        let request = self.probe.request(transaction).or_else(|| {
             let (address, count) = self.probe.meter_block()?;
-            Some(Request {
-                unit: self.unit,
-                transaction: 0,
-                body: RequestBody::Read {
-                    space: Space::Holding,
-                    address,
-                    count,
-                },
-            })
+            Request::read(transaction, self.unit, Space::Holding, address, count).ok()
         });
-        if let Some(mut request) = request {
-            self.transaction = self.transaction.wrapping_add(1);
-            request.transaction = self.transaction;
-            self.outbox = Some(request.encode());
+        if let Some(request) = request {
+            self.outbox = Some(self.wire.send(request.clone()));
             self.pending = Some(request);
             self.due = Some(now + self.cadence.timeout);
         } else {
@@ -79,15 +73,12 @@ impl Meter {
         let Some(request) = &self.pending else {
             return Ok(());
         };
-        if reply.transaction != request.transaction || reply.unit != self.unit {
+        if reply.transaction != request.transaction() || reply.unit != self.unit {
             return Ok(());
         }
-        let RequestBody::Read { count, .. } = request.body else {
-            unreachable!()
-        };
-        if reply.function != frame::function::READ_HOLDING
-            || matches!(&reply.body, ResponseBody::Registers(words) if words.len() != usize::from(count))
-        {
+        // The byte count was checked against the quantity asked for when the
+        // reply was decoded; only the function is left to check.
+        if reply.function != frame::function::READ_HOLDING {
             return Err(DriverError::Malformed(
                 "unexpected SunSpec meter reply".into(),
             ));
@@ -135,7 +126,7 @@ impl Driver for Meter {
     fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
         self.pending = None;
         self.outbox = None;
-        self.inbox.clear();
+        self.wire.reset();
         self.probe = Probe::new(self.unit);
         match state {
             LinkState::Connecting | LinkState::Up => {
@@ -150,21 +141,12 @@ impl Driver for Meter {
     }
 
     fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
-        // Only one read is in flight. A TCP header and one PDU fit in 260 bytes.
-        if bytes.len() > 260 - self.inbox.len() {
-            self.on_link(LinkState::Stale, now);
-            return Err(DriverError::Malformed(
-                "oversized SunSpec meter reply".into(),
-            ));
-        }
-        self.inbox.extend_from_slice(bytes);
-        let result = match frame::decode(&self.inbox) {
-            Ok(None) => return Ok(()),
-            Ok(Some((reply, used))) if used == self.inbox.len() => {
-                self.inbox.clear();
-                self.receive(&reply, now)
-            }
-            Ok(Some(_)) => Err(DriverError::Malformed("extra SunSpec meter reply".into())),
+        // Only one read is in flight. The wire holds at most one unfinished
+        // frame (260 bytes) and drops whole frames that are not the answer.
+        let result = match self.wire.receive(bytes) {
+            Ok(replies) => replies
+                .iter()
+                .try_for_each(|reply| self.receive(reply, now)),
             Err(error) => Err(DriverError::Malformed(error.to_string())),
         };
         if result.is_err() {

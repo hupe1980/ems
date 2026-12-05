@@ -16,11 +16,22 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use ems_service::envelope::{Event, SITE_ERASED};
+use ems_events::envelope::{Event, RoleEvent};
+use ems_events::{Classification, PersonalData};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::Store;
+
+/// `erasure@1`: a household's record was erased. It names the household only by
+/// references, which are personal data. The type is EMS's, the contract the
+/// stack's, so its `dataschema` is the role's URN rather than an EMS schema.
+pub const SITE_ERASED: RoleEvent = RoleEvent::new(
+    "de.ems.site.erased",
+    "urn:open-utility-stack:erasure:1",
+    Classification::Confidential,
+    Some(PersonalData::Standard),
+);
 
 /// Why the record was erased; the `basis` of `erasure@1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

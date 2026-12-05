@@ -14,7 +14,7 @@ use ems_core::setpoint::Command;
 use time::OffsetDateTime;
 
 use super::Cadence;
-use super::frame::{self, Request, RequestBody, Response, ResponseBody, Space};
+use super::frame::{self, Request, Response, ResponseBody, Space};
 use crate::event::{CommandOutcome, VehiclePresence};
 use crate::{Driver, DriverCapabilities, DriverError, DriverEvent, LinkState};
 
@@ -212,7 +212,7 @@ pub struct Registers {
     points: Vec<Point>,
     writes: Vec<Write>,
     link: LinkState,
-    inbox: Vec<u8>,
+    wire: frame::Wire,
     outbox: Vec<Request>,
     /// Which point each outstanding transaction is for.
     pending: Option<(u16, usize, OffsetDateTime)>,
@@ -262,7 +262,7 @@ impl Registers {
             writes: Vec::new(),
             written: Vec::new(),
             link: LinkState::Down,
-            inbox: Vec::new(),
+            wire: frame::Wire::default(),
             outbox: Vec::new(),
             pending: None,
             next: 0,
@@ -303,15 +303,18 @@ impl Registers {
             return;
         };
         let transaction = self.transaction();
-        self.outbox.push(Request {
+        // A point whose words run past address 65535 cannot be read; the map
+        // is wrong, and the point is skipped as a refused one would be.
+        let Ok(request) = Request::read(
             transaction,
-            unit: self.unit,
-            body: RequestBody::Read {
-                space: point.space,
-                address: point.register,
-                count: point.word.registers(),
-            },
-        });
+            self.unit,
+            point.space,
+            point.register,
+            point.word.registers(),
+        ) else {
+            return;
+        };
+        self.outbox.push(request);
         self.pending = Some((transaction, index, now));
     }
 
@@ -435,30 +438,27 @@ impl Driver for Registers {
     }
 
     fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
-        self.inbox.extend_from_slice(bytes);
-        loop {
-            match frame::decode(&self.inbox) {
-                Ok(Some((response, consumed))) => {
-                    self.inbox.drain(..consumed);
+        match self.wire.receive(bytes) {
+            Ok(answers) => {
+                for response in answers {
                     self.absorb(&response, now);
                 }
-                Ok(None) => return Ok(()),
-                Err(error) => {
-                    // The stream is no longer trustworthy: a frame boundary that
-                    // has been lost cannot be recovered by reading further, and
-                    // every byte after it would be decoded against the wrong
-                    // offset.
-                    self.inbox.clear();
-                    self.pending = None;
-                    self.partial = None;
-                    return Err(DriverError::Malformed(error.to_string()));
-                }
+                Ok(())
+            }
+            Err(error) => {
+                // The stream is no longer trustworthy: a frame boundary that
+                // has been lost cannot be recovered by reading further, and
+                // every byte after it would be decoded against the wrong
+                // offset.
+                self.pending = None;
+                self.partial = None;
+                Err(DriverError::Malformed(error.to_string()))
             }
         }
     }
 
     fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
-        self.inbox.clear();
+        self.wire.reset();
         self.outbox.clear();
         // A write whose answer was on the socket that dropped was never
         // confirmed, and a transaction identifier means nothing across a new
@@ -524,15 +524,10 @@ impl Driver for Registers {
             )));
         };
         let transaction = self.transaction();
+        let request = Request::write(transaction, self.unit, register, &[value])
+            .map_err(|e| DriverError::Unsupported(e.to_string()))?;
         self.written.push((transaction, register));
-        self.outbox.push(Request {
-            transaction,
-            unit: self.unit,
-            body: RequestBody::Write {
-                address: register,
-                values: vec![value],
-            },
-        });
+        self.outbox.push(request);
         Ok(())
     }
 
@@ -548,7 +543,7 @@ impl Driver for Registers {
         if self.outbox.is_empty() {
             None
         } else {
-            Some(self.outbox.remove(0).encode())
+            Some(self.wire.send(self.outbox.remove(0)))
         }
     }
 

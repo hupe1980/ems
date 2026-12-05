@@ -7,6 +7,28 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-06
+
+### Breaking changes
+
+- `[site]` describes the roof as an inverter and its planes: `pv_ac_kw` and `pv_planes = [{ kwp, tilt_deg, azimuth_deg }]`, one to four planes. `pv_kwp`, `pv_tilt_deg` and `pv_azimuth_deg` are gone; no planes means no roof.
+- `ems-forecast`: `PvPlant` (one inverter, one to four `Plane`s, validated at construction) replaces `ArrayModel`. `PvPlant::ac_power(sun, ghi, ambient_c)` takes the global horizontal irradiance. `SunPosition` is renewables'. `plane_of_array`, `cos_incidence`, `erbs_diffuse_fraction`, `inverter_efficiency` and `SOLAR_CONSTANT_W_PER_M2` are removed.
+- `ems-drv`: `frame::Request::read` and `Request::write` return `Result` and refuse a read of more than 125 registers, a write of more than 123, or a range past address 65535 (`FrameError::Invalid`), where they used to clamp. `frame::decode` takes the request it answers and reports a stale or foreign reply as `Decoded::Discarded`. A write echo naming other registers is `Malformed`.
+- The CloudEvents envelope moved from `ems_service::envelope` to `ems_events::envelope` (feature `envelope`). `Event::parse` takes any `Catalogued` type, and `EnvelopeError` names the expected type by its wire name. `SITE_ERASED` moved to `histd::erasure`; `ROLE_EVENTS` is gone.
+
+### Added
+
+- `ems-service` is published again, with `examples/minimal.rs` and the guide [Writing a service on the shell](https://hupe1980.github.io/ems/docs/service-shell/).
+- `ems-events` feature `envelope`: receivers build and read EMS events with the senders' code.
+- hemsd logs why a serial meter went stale, once per change: no answer, or why the bytes that came were refused (CRC, noise, another unit). [Devices guide](https://hupe1980.github.io/ems/docs/devices/#commission-a-serial-grid-meter)
+- `cargo xtask check-manifests` fails on a PEM private key or a stack URN in a published crate.
+
+### Changed
+
+- The PV forecast runs on renewables 0.4: NREL SPA with refraction as the quarter-hour mean (the sunrise and sunset slots carry their sunlit share), Erbs, Perez, a physical incidence-angle modifier, Faiman cell temperature, PVWatts DC losses and inverter. The planes of a plant share the inverter, so an east–west roof clips on their sum. Reference-day production moves by −1.9 % to +1.4 %.
+- Modbus framing runs on modbus-kit 0.2 (sans-I/O, `no_std`): `ems-drv`'s TCP framing and RTU bridge, and hemsd's simulated devices and serial peers. tokio-modbus is no longer a dependency.
+- agentplane 0.62, flexibility 0.6. cemsd's VTN runs on openadr 0.14, which refuses a programme in OpenADR 3.0 form (`payloadDescriptors`) when read, naming the 1.1.0 keys.
+
 ## [0.14.0] — 2026-12-04
 
 ### Breaking changes
@@ -456,7 +478,8 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
-[Unreleased]: https://github.com/hupe1980/ems/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/hupe1980/ems/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/hupe1980/ems/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/hupe1980/ems/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/hupe1980/ems/compare/v0.11.0...v0.12.0

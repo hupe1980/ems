@@ -5,14 +5,13 @@ use crate::forecasting::Weather;
 use crate::month::IntervalTerms;
 use crate::{Household, HouseholdConfig, Scenario};
 use ems_core::prelude::Slot;
-use ems_forecast::ArrayModel;
 
 fn compare(scenario: &Scenario, shadow: bool) -> Comparison {
     let date = scenario.date;
     let start = ems_core::calendar::day_start_utc(date);
     let store = crate::store::Store::in_memory().unwrap();
     let roof = scenario.config.pv.unwrap();
-    let array = ArrayModel::new(roof.kwp, roof.ac_nominal, roof.tilt_deg, roof.azimuth_deg);
+    let array = roof.plant;
     let weather = Weather::new(scenario.weather, scenario.cloudiness, scenario.outdoor_c);
     let quarter = std::time::Duration::from_mins(15);
     let mut meter = PvSim::default();

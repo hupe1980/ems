@@ -248,11 +248,22 @@ ids. Besides the CloudEvents core, every event carries the attributes below. A r
 
 Each type has a closed JSON Schema that describes the whole envelope and refuses extra members. [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events). OpenAPI also includes the payload types in its `webhooks` section, along with the two types the box sends only to the fleet: `de.ems.site.day.reported` and `de.ems.site.departure.rehearsed`. The historian sends `de.ems.site.erased`, whose `data` is the stack's `erasure@1` profile and whose `dataschema` is `urn:open-utility-stack:erasure:1`.
 
-A Rust receiver can use the published catalogue, which has no dependencies:
+### Receive events in Rust
+
+Add `ems-events` with the feature `envelope`, and `ems-service` to verify the signature. Verify the exact bytes, then parse them against the type the endpoint takes. `Event::parse` refuses an unknown or wrong type, a missing attribute, an unknown classification, another schema and the wrong data, each with its own error:
+
+```rust
+use ems_events::{DEVICE_LOST, envelope::Event};
+
+ems_service::webhook::verify(&keys, &headers, &body, now)?;
+let event = Event::<serde_json::Value>::parse(&body, DEVICE_LOST)?;
+```
+
+Without features, `ems-events` has no dependencies and is `no_std`. It still names every type and matches subscription patterns:
 
 ```rust
 let kind: ems_events::EventType = event_type.parse()?;    // refuses a type EMS does not send
-if ems_events::matches("de.ems.grid.*", kind.as_str()) { /* … */ }
+assert!(ems_events::matches("de.ems.grid.*", kind.as_str()));
 ```
 
 For an episode that also triggers a browser notification, `notification.data.event_id` matches the CloudEvent `id`, including after quiet hours.

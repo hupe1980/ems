@@ -191,7 +191,7 @@ async fn compare(scenario: &Scenario) -> bool {
     );
     let site = managed(&watched.running);
     let roof = site.pv.clone().unwrap();
-    let rating = scenario.config.pv.unwrap().ac_nominal;
+    let rating = scenario.config.pv.unwrap().ac_nominal();
     let arbiter = Arbiter::new(ArbiterConfig::default());
     let mut capture = Capture::default();
     let mut observations = Vec::new();
@@ -644,14 +644,10 @@ async fn mixed_service_requires_a_complete_equivalent_day_before_pricing() {
     }
 }
 
-async fn battery_controller(
-    address: std::net::SocketAddr,
-) -> (tokio_modbus::client::Context, u16, u16) {
-    use tokio_modbus::prelude::{Reader as _, Slave};
-    let mut controller =
-        tokio_modbus::client::tcp::connect_slave(address, Slave(super::UNIT_BATTERY))
-            .await
-            .unwrap();
+async fn battery_controller(address: std::net::SocketAddr) -> (super::modbus::Client, u16, u16) {
+    let mut controller = super::modbus::Client::connect(address, super::UNIT_BATTERY)
+        .await
+        .unwrap();
     let mut header = super::registers::BASE + 2;
     loop {
         let words = controller
@@ -667,12 +663,7 @@ async fn battery_controller(
     }
 }
 
-async fn set_battery_watts(
-    controller: &mut tokio_modbus::client::Context,
-    enable: u16,
-    watts: i32,
-) {
-    use tokio_modbus::prelude::Writer as _;
+async fn set_battery_watts(controller: &mut super::modbus::Client, enable: u16, watts: i32) {
     let [a, b, c, d] = watts.to_be_bytes();
     controller
         .write_multiple_registers(
@@ -690,7 +681,6 @@ async fn set_battery_watts(
 async fn signed_battery_power_reverts_on_the_wire() {
     use sunspec::Model as _;
     use sunspec::models::model704::{Model704, WSetEna, WSetMod};
-    use tokio_modbus::prelude::{Reader as _, Writer as _};
     let scenario = Scenario::winter_with_grid_event(HouseholdConfig::default());
     let mut wire = Participant::new(&scenario, true).await;
     let (mut controller, body, length) = battery_controller(wire.socket.peer_addr().unwrap()).await;
@@ -730,7 +720,7 @@ async fn signed_battery_power_reverts_on_the_wire() {
                 .write_multiple_registers(enable, invalid)
                 .await
                 .unwrap();
-            assert_eq!(refused, Err(tokio_modbus::ExceptionCode::IllegalDataValue));
+            assert_eq!(refused, Err(modbus_kit::Exception::IllegalDataValue));
         }
         assert_eq!(
             controller

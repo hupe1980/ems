@@ -181,21 +181,21 @@ Add `--cold-start` to rehearse the first day after installation. The report show
 ```text
   2026-01-15 — with a § 14a reduction
 
-  produced                                  7.4 kWh
+  produced                                  7.5 kWh
   household consumption                    11.0 kWh
   charged into the car                     21.7 kWh
-  heat pump                                21.7 kWh
-  battery throughput                       15.0 kWh
-  imported                                 51.5 kWh
+  heat pump                                21.6 kWh
+  battery throughput                       14.9 kWh
+  imported                                 51.2 kWh
   self-sufficiency                             12 %
 
-  electricity bill                          20.12 €
-  battery life spent                         0.60 €
-  comfort given up                           0.26 €
-  cost of the day                           21.56 €
-  without optimisation                      22.68 €
-  saved                                      1.12 €
-  …of it on the bill                         1.19 €
+  electricity bill                          20.00 €
+  battery life spent                         0.59 €
+  comfort given up                           0.28 €
+  cost of the day                           21.49 €
+  without optimisation                      22.60 €
+  saved                                      1.11 €
+  …of it on the bill                         1.23 €
 
   § 14a limit in force                       90 min
   …against a minimum of                     10.5 kW
@@ -203,8 +203,8 @@ Add `--cold-start` to rehearse the first day after installation. The report show
   § 14a limit respected                         yes
   § 9 EEG ceiling respected                     yes
 
-  production forecast, CRPS  173 W (83 % of 30 lit)
-  load forecast, CRPS           18 W (84 % covered)
+  production forecast, CRPS          177 W (83 % of 30 lit)
+  load forecast, CRPS                18 W (84 % covered)
 ```
 
 ## Replay a benchmark scenario

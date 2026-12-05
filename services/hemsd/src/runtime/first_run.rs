@@ -279,10 +279,20 @@ impl FirstMeter {
             )
             .expect("writing a String");
         }
-        let (pv_kwp, pv_ac_kw) = self
-            .roof
-            .as_ref()
-            .map_or((0.0, 0.0), |r| (r.size, r.power_kw));
+        let (pv_planes, pv_ac_kw) = self.roof.as_ref().map_or_else(
+            || ("[]".to_owned(), 0.0),
+            // The wizard asks for the size; the geometry starts as the common
+            // German roof and the comment says where to change it.
+            |r| {
+                (
+                    format!(
+                        "[{{ kwp = {:?}, tilt_deg = 35.0, azimuth_deg = 180.0 }}]",
+                        r.size
+                    ),
+                    r.power_kw,
+                )
+            },
+        );
         let (battery_kwh, battery_kw) = self
             .storage
             .as_ref()
@@ -305,8 +315,9 @@ tls = true
 
 [site]
 fuse_a = {}
-pv_kwp = {pv_kwp:?}
 pv_ac_kw = {pv_ac_kw:?}
+# One entry per plane: azimuth 90 east, 180 south, 270 west; tilt 0 flat.
+pv_planes = {pv_planes}
 battery_kwh = {battery_kwh:?}
 battery_kw = {battery_kw:?}
 evse_max_a = 0.0

@@ -1465,7 +1465,10 @@ async fn start_planner(
     tokio::spawn(planner::run(
         planner::Planner {
             household: running.household.clone(),
-            array: array_of(&running.household.site, &settings.site),
+            array: settings
+                .site
+                .pv_plant()?
+                .unwrap_or(ems_forecast::PvPlant::DARK),
             facade_azimuth_deg: settings.site.building.facade_azimuth_deg,
             tariff: settings.tariff.clone(),
             control: settings.control.clone(),
@@ -1500,36 +1503,6 @@ async fn start_planner(
         shutdown.clone(),
     ));
     Ok((plan, prices, published, learned))
-}
-
-/// The roof as the solar model sees it.
-///
-/// The tilt and the azimuth are the array's own and live on the asset; the
-/// nameplate figures are the household's configuration. Reading the asset rather
-/// than the settings for the geometry keeps one source of truth for what the
-/// planner and the S2 description both describe.
-///
-/// A site with no roof cannot reach here — the planner is only built where there
-/// is one — so the fallback is a flat, south-facing plane rather than a second
-/// copy of the reference household's pitch. A constant that is *also* the
-/// default is the one that hides a broken chain: it was 35°/180° here, and for
-/// as long as the asset carried the same pair it was impossible to tell whether
-/// this line was reading the configuration or ignoring it.
-fn array_of(site: &Site, settings: &crate::config::SiteSettings) -> ems_forecast::ArrayModel {
-    let (tilt, azimuth) = site
-        .assets
-        .iter()
-        .find_map(|a| match a {
-            ems_core::prelude::Asset::Pv(pv) => Some((pv.tilt_deg, pv.azimuth_deg)),
-            _ => None,
-        })
-        .unwrap_or((0.0, 180.0));
-    ems_forecast::ArrayModel::new(
-        Power::from_kw(settings.pv_kwp),
-        Power::from_kw(settings.pv_ac_kw),
-        tilt,
-        azimuth,
-    )
 }
 
 /// What every asset was last commanded, for the API.

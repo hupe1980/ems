@@ -70,7 +70,7 @@ pub enum WeatherError {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WeatherPoint {
     /// Global horizontal irradiance, W/m² — the input
-    /// [`crate::ArrayModel::plane_of_array`] wants.
+    /// [`crate::PvPlant::ac_power`] wants.
     pub ghi_w_per_m2: f64,
     /// Air temperature at two metres, °C. Drives the heat loss, the coefficient
     /// of performance and the cell temperature.
@@ -130,15 +130,14 @@ impl WeatherSeries {
     #[must_use]
     pub fn modelled_production(
         &self,
-        array: &crate::ArrayModel,
+        array: &crate::PvPlant,
         location: ems_core::prelude::GeoPoint,
     ) -> Vec<(Slot, f64)> {
         self.slots
             .iter()
             .map(|(slot, point)| {
                 let sun = crate::solar::sun_position(location, *slot);
-                let poa = array.plane_of_array(sun, point.ghi_w_per_m2);
-                let power = array.ac_power(poa, point.temperature_c);
+                let power = array.ac_power(sun, point.ghi_w_per_m2, point.temperature_c);
                 (*slot, power.outflow().get())
             })
             .collect()
@@ -493,7 +492,8 @@ mod tests {
         // through this workspace's own array model.
         use ems_core::prelude::{GeoPoint, Power};
         let series = open_meteo(&minutely(&[(850.0, 25.0), (0.0, 12.0)])).unwrap();
-        let array = crate::ArrayModel::new(Power::from_kw(9.8), Power::from_kw(8.0), 35.0, 180.0);
+        let array =
+            crate::PvPlant::single(Power::from_kw(9.8), Power::from_kw(8.0), 35.0, 180.0).unwrap();
         let berlin = GeoPoint {
             latitude: 52.5,
             longitude: 13.4,
@@ -569,8 +569,8 @@ mod modelled_production_tests {
         altitude_m: 34.0,
     };
 
-    fn array() -> crate::ArrayModel {
-        crate::ArrayModel::new(Power::from_kw(10.0), Power::from_kw(10.0), 35.0, 180.0)
+    fn array() -> crate::PvPlant {
+        crate::PvPlant::single(Power::from_kw(10.0), Power::from_kw(10.0), 35.0, 180.0).unwrap()
     }
 
     fn series(day: time::Date, factor: f64) -> WeatherSeries {
@@ -595,7 +595,7 @@ mod modelled_production_tests {
     }
 
     /// A day's alternating-current production through the path a box runs, kWh.
-    fn produced(array: &crate::ArrayModel, series: &WeatherSeries) -> f64 {
+    fn produced(array: &crate::PvPlant, series: &WeatherSeries) -> f64 {
         series
             .modelled_production(array, BERLIN)
             .iter()
@@ -607,11 +607,8 @@ mod modelled_production_tests {
     /// The same array with its modules horizontal — the reference a tilt gain is
     /// measured against, and identical in every other respect so that nothing
     /// but the pitch can move the ratio.
-    fn laid_flat(array: &crate::ArrayModel) -> crate::ArrayModel {
-        crate::ArrayModel {
-            tilt_deg: 0.0,
-            ..*array
-        }
+    fn laid_flat(array: &crate::PvPlant) -> crate::PvPlant {
+        crate::PvPlant::single(array.kwp_dc(), array.ac_nominal(), 0.0, 180.0).unwrap()
     }
 
     /// **The path a box on a wall runs, scored rather than merely exercised.**
@@ -634,7 +631,7 @@ mod modelled_production_tests {
     /// The reference is **this same array laid flat** rather than a
     /// direct-current quantity, so what the ratio measures is the transposition
     /// and only that. A flat plane sees exactly the global horizontal value —
-    /// HDKR collapses to it at a tilt of zero — so the comparison is the roof's
+    /// every transposition collapses to it at a tilt of zero — so the comparison is the roof's
     /// pitch against no pitch, with the same cell temperature, the same system
     /// losses and the same inverter on both sides. Reading it off a
     /// direct-current reference made it a test of the transposition *and* the
@@ -650,7 +647,7 @@ mod modelled_production_tests {
         // Under a solid overcast there is almost no beam to project, so the
         // plane is worth about what the horizontal is worth: the sky-view
         // fraction of the diffuse (0,91 at 35°), plus a little off the ground,
-        // plus the percent or two of beam Erbs still allows at `kt = 0,1`
+        // plus the percent or two of beam the split still allows at `kt = 0,1`
         // magnified by a low winter sun. The constant this replaced put it at
         // **2,7 times**.
         let ratio = modelled / horizontal;
@@ -667,18 +664,19 @@ mod modelled_production_tests {
     /// beat the horizontal, and by a factor the geometry decides rather than one
     /// a constant does.
     #[test]
-    fn a_clear_winter_day_beats_the_horizontal_by_the_tilt_and_not_by_three() {
+    fn a_clear_winter_day_beats_the_horizontal_by_the_tilt() {
         let array = array();
         let series = series(time::macros::date!(2026 - 12 - 21), 1.0);
         let modelled = produced(&array, &series);
         let horizontal = produced(&laid_flat(&array), &series);
-        // Two to three times, which is the well-known midwinter tilt gain for a
-        // 30–40° south plane at 52° north, and is higher than the *noon* ratio
-        // (about 2,2) because the low-sun slots either side of it have the
-        // largest transposition of all.
+        // A clear December sky is mostly beam, and the beam on a 35° south
+        // plane at 52° north is 3,1 times the horizontal at noon and more in the
+        // low-sun slots either side; the sky and the ground gain less. So the
+        // day's gain sits below the noon beam ratio's neighbourhood and well
+        // above the overcast day's.
         let gain = modelled / horizontal;
         assert!(
-            (1.8..3.2).contains(&gain),
+            (2.0..4.0).contains(&gain),
             "a 35° south plane in December is worth {gain:.2}× the horizontal"
         );
     }

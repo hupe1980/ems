@@ -220,7 +220,7 @@ mod tests {
         assert!(enter(&managed, Some(&store), 1000, true).unwrap());
         assert!(enter(&managed, Some(&store), 1000, false).is_err());
         assert!(enter(&managed, Some(&store), 4601, true).is_err());
-        managed.site.pv_kwp += 1.;
+        managed.site.pv_ac_kw += 1.;
         assert!(enter(&managed, Some(&store), 1000, true).is_err());
         approval.approve = false;
         assert!(pending.review(&approval, 1000));

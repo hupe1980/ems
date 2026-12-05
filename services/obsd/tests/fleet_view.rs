@@ -184,7 +184,7 @@ fn signed_report(
     secret: &ems_service::webhook::Webhook,
     at: time::OffsetDateTime,
 ) -> (String, Vec<(&'static str, String)>) {
-    let event = ems_service::envelope::Event::new(
+    let event = ems_events::envelope::Event::new(
         ems_events::SITE_DAY_REPORTED,
         format!("ems://sites/{}", day.site),
         format!("{}:{}", day.site, day.date),
@@ -403,7 +403,7 @@ async fn an_event_of_another_type_does_not_become_a_day() {
     // independent and both have to hold.
     let (address, trigger) = start().await;
     let at = time::OffsetDateTime::now_utc();
-    let event = ems_service::envelope::Event::new(
+    let event = ems_events::envelope::Event::new(
         ems_events::SITE_DAY_CLOSED,
         "ems://sites/site-1",
         "site-1:plan",
@@ -795,7 +795,7 @@ async fn customer_receipt_requires_own_evidence_and_preserves_the_close() {
             rejoin_wh: 1600,
             closing_wh,
         };
-        let event = ems_service::envelope::Event::new(
+        let event = ems_events::envelope::Event::new(
             ems_events::SITE_DEPARTURE_REHEARSED,
             format!("ems://sites/{site}"),
             "receipt",

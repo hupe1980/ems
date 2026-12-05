@@ -1,7 +1,7 @@
 //! Commissioned model 704 watt-mode profile used by the virtual house.
 use super::{
     Command, CommandOutcome, DriverError, DriverEvent, Kind, LinkState, Pending, Power, Purpose,
-    Request, RequestBody, Response, ResponseBody, SunSpec,
+    Request, Response, ResponseBody, SunSpec,
 };
 use sunspec::models::model704::{
     Model704 as M, PfwAbs, PfwAbsRvrt, PfwInj, PfwInjRvrt, WSetEna, WSetEnaRvrt, WSetMod,
@@ -142,7 +142,7 @@ impl SunSpec {
             && self
                 .outbox
                 .last()
-                .is_some_and(|r| r.transaction == p.transaction)
+                .is_some_and(|r| r.transaction() == p.transaction)
         {
             self.outbox.pop();
             self.pending = None;
@@ -166,14 +166,14 @@ impl SunSpec {
                 vec![1, 1, u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])]
             },
         );
-        state.confirmed = None;
-        state.release_needed = true;
         let transaction = self.transaction();
-        self.outbox.push(Request {
-            transaction,
-            unit: self.unit,
-            body: RequestBody::Write { address, values },
-        });
+        let request = Request::write(transaction, self.unit, address, &values)
+            .map_err(|e| DriverError::Unsupported(e.to_string()))?;
+        if let Some(state) = self.storage.as_mut() {
+            state.confirmed = None;
+            state.release_needed = true;
+        }
+        self.outbox.push(request);
         self.pending = Some(Pending {
             transaction,
             at: now,

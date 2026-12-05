@@ -17,34 +17,13 @@ use time::OffsetDateTime;
 /// The roof, where the household has one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PvConfig {
-    /// Installed photovoltaic power.
-    pub kwp: Power,
-    /// The inverter's alternating-current limit.
-    pub ac_nominal: Power,
-    /// How far the modules are tilted from horizontal, degrees.
+    /// The inverter and its planes, each with its own rating, tilt and azimuth.
     ///
-    /// Zero is flat, 90 a wall. It and [`PvConfig::azimuth_deg`] are the whole
-    /// of the geometry the clear-sky model has, and they are what decides *when*
-    /// the roof produces rather than how much.
-    pub tilt_deg: f64,
-    /// Which way the modules face, degrees clockwise from north — 180 is due
-    /// south, 90 east, 270 west.
-    ///
-    /// # Why this is not a constant
-    ///
-    /// It was one, for every household, at due south: the box modelled an ideal
-    /// roof and let the residual corrector absorb the difference. That works
-    /// for a *level* error and not for a **shape** one. An east–west array
-    /// produces two shoulders where the model predicts one midday peak, and the
-    /// corrector — a multiplicative ratio per hour of the day, bounded at 3 —
-    /// has to learn a factor near its own bound in the morning and near its
-    /// floor at noon, separately for every season, before it can say so. Until
-    /// it has, the plan charges the battery from a sun that is not there and
-    /// leaves the evening short.
-    ///
-    /// A number an installer reads off the roof in ten seconds is not a thing to
-    /// learn from a fortnight of meter readings.
-    pub azimuth_deg: f64,
+    /// The geometry decides *when* the roof produces. An east–west roof has two
+    /// shoulders where a south one has a midday peak, and the residual corrector
+    /// learns a level, not a shape: describing the planes is what lets the
+    /// first day's plan be right.
+    pub plant: ems_forecast::PvPlant,
     /// The § 9 EEG facts declared about the roof.
     ///
     /// The default is the realistic pair rather than the tidy one: an
@@ -304,6 +283,20 @@ pub struct HouseholdConfig {
     pub dishwasher: Option<Programme>,
 }
 
+impl PvConfig {
+    /// Installed DC power over all planes.
+    #[must_use]
+    pub fn kwp(&self) -> Power {
+        self.plant.kwp_dc()
+    }
+
+    /// The inverter's AC limit.
+    #[must_use]
+    pub fn ac_nominal(&self) -> Power {
+        self.plant.ac_nominal()
+    }
+}
+
 impl Default for HouseholdConfig {
     /// A common German single-family house in 2026: 9,8 kWp on the roof behind
     /// an 8 kW inverter, a 10 kWh battery, an 11 kW wallbox, a modulating heat
@@ -311,14 +304,16 @@ impl Default for HouseholdConfig {
     fn default() -> Self {
         Self {
             pv: Some(PvConfig {
-                kwp: Power::from_kw(9.8),
-                ac_nominal: Power::from_kw(8.0),
-                // The German default roof: 35° pitch, due south. It is what
-                // every figure in this workspace is measured on, and it is the
-                // one thing an installer must not leave alone if the array
-                // faces anywhere else.
-                tilt_deg: 35.0,
-                azimuth_deg: 180.0,
+                // The German default roof: 9,8 kWp at a 35° pitch, due south,
+                // behind an 8 kW inverter. Every figure in this workspace is
+                // measured on it.
+                plant: ems_forecast::PvPlant::single(
+                    Power::from_kw(9.8),
+                    Power::from_kw(8.0),
+                    35.0,
+                    180.0,
+                )
+                .expect("the reference roof is a valid plant"),
                 // The ordinary German § 14a household of 2026, and the two
                 // halves are deliberately different answers. An intelligent
                 // metering system has been in since 2024 — every § 14a
@@ -613,12 +608,15 @@ fn assets_of(
     let driven = Capabilities::LIMIT_CONSUMPTION | Capabilities::SET_POWER;
     let mut assets = Vec::new();
     if let Some(pv) = &config.pv {
+        // The asset keeps one geometry, the largest plane's; the plant itself
+        // stays with the forecast.
+        let main_plane = pv.plant.main_plane();
         assets.push(Asset::Pv(PvArray {
-            meta: meta("pv", pv.kwp.kw(), main, Capabilities::LIMIT_PRODUCTION)?,
-            kwp_dc: pv.kwp,
-            ac_nominal: pv.ac_nominal,
-            tilt_deg: pv.tilt_deg,
-            azimuth_deg: pv.azimuth_deg,
+            meta: meta("pv", pv.kwp().kw(), main, Capabilities::LIMIT_PRODUCTION)?,
+            kwp_dc: pv.kwp(),
+            ac_nominal: pv.ac_nominal(),
+            tilt_deg: main_plane.tilt_deg,
+            azimuth_deg: main_plane.azimuth_deg,
             para9: pv.para9,
         }));
     }

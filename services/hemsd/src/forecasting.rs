@@ -37,7 +37,7 @@
 
 use ems_core::prelude::{Energy, GeoPoint, Horizon, Power, Slot};
 use ems_forecast::{
-    ArrayModel, Band, Calibration, Forecast, HouseholdProfile, LoadProfile, Prior, ResidualModel,
+    Band, Calibration, Forecast, HouseholdProfile, LoadProfile, Prior, PvPlant, ResidualModel,
     Session, SessionForecast, SessionHistory,
 };
 use ems_sim::Realisation;
@@ -277,12 +277,7 @@ impl Weather {
     /// The realised cloud, the realised temperature *and* the soiling the
     /// forecast model has never been told about.
     #[must_use]
-    pub fn production_at(
-        &self,
-        array: &ArrayModel,
-        location: GeoPoint,
-        at: OffsetDateTime,
-    ) -> Power {
+    pub fn production_at(&self, array: &PvPlant, location: GeoPoint, at: OffsetDateTime) -> Power {
         let slot = Slot::containing(at);
         let clear = array
             .clear_sky_power(location, slot, self.outdoor_at(at))
@@ -293,7 +288,7 @@ impl Weather {
     /// What the geometric model *says* the roof will produce, as a positive
     /// magnitude — the input the residual corrector corrects.
     #[must_use]
-    pub fn modelled_production(&self, array: &ArrayModel, location: GeoPoint, slot: Slot) -> Power {
+    pub fn modelled_production(&self, array: &PvPlant, location: GeoPoint, slot: Slot) -> Power {
         if self.spec.oracle_forecast {
             // The soiling included: an oracle is not merely told the cloud, it
             // is told what the roof will make — which is what leaves
@@ -371,7 +366,7 @@ pub const WARM_UP_DAYS: usize = 42;
 pub fn warm_up(
     days: usize,
     weather: &Weather,
-    array: &ArrayModel,
+    array: &PvPlant,
     location: GeoPoint,
     start: OffsetDateTime,
     usual_load: impl Fn(Slot) -> Power,
@@ -439,7 +434,7 @@ pub fn warm_up(
 pub fn pv_forecast(
     learned: &Learned,
     weather: &Weather,
-    array: &ArrayModel,
+    array: &PvPlant,
     location: GeoPoint,
     horizon: Horizon,
 ) -> Forecast {

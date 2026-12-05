@@ -1,6 +1,6 @@
 //! The box against a house it did not write.
 //!
-//! `hemsd house` on one side — SunSpec devices behind `tokio-modbus`'s server, a
+//! `hemsd house` on one side — SunSpec devices behind modbus-kit's server, a
 //! Steuerbox on `eebus`'s Energy Guard — and an ordinary `hemsd run` on the
 //! other, started from the configuration the house wrote for it. Everything
 //! between them is a socket.
@@ -231,10 +231,9 @@ async fn grid_curtailment_limits_a_boosted_room() {
         battery: None,
         ..Default::default()
     });
-    use tokio_modbus::prelude::{Reader, Slave};
     let limit = scenario.grid_event.unwrap().2;
     let (house, running, _, stop) = pair(scenario, Duration::hours(17), false, true, false).await;
-    let mut peer = tokio_modbus::client::tcp::connect_slave(house.modbus, Slave(5))
+    let mut peer = hemsd::house::modbus::Client::connect(house.modbus, 5)
         .await
         .unwrap();
     let id = running.household.heat_pump.clone().unwrap();
@@ -353,7 +352,7 @@ async fn every_device_is_discovered_read_and_obeyed_over_modbus() {
     // feed in, so a reading and a curtailment both mean something.
     let mut scenario = Scenario::summer_surplus(HouseholdConfig::default());
     scenario.cloudiness = 0.0;
-    let rating = scenario.config.pv.expect("the reference roof").ac_nominal;
+    let rating = scenario.config.pv.expect("the reference roof").ac_nominal();
     let (house, running, _, trigger) =
         pair(scenario, Duration::hours(12), false, false, false).await;
     let pv = running.household.pv.clone().expect("the reference roof");
