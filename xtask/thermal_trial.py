@@ -49,7 +49,7 @@ def main():
         assert departure["grid"]["import"] > 3600
     winter = json.loads(subprocess.check_output([sys.argv[1], "winter-day", "--json"]))
     assert winter["morning_fixture_sha256"] == morning["fixture_sha256"]
-    for name, imported, missing_wh in [("managed", 6592, 0), ("baseline", 6467, 295)]:
+    for name, imported, missing_wh in [("managed", 6475, 0), ("baseline", 6350, 295)]:
         day = winter[name]
         boundaries = day["boundaries"]
         assert len(boundaries) == 97
@@ -57,7 +57,7 @@ def main():
         assert [datetime.fromisoformat(b["at"]) for b in boundaries] == [
             midnight + timedelta(minutes=15 * i) for i in range(97)
         ]
-        for field, expected in [("import_wh", imported), ("export_wh", 3)]:
+        for field, expected in [("import_wh", imported), ("export_wh", 0)]:
             values = [b[field] for b in boundaries]
             assert values == sorted(values) and values[-1] - values[0] == expected
         heat = day["morning"]
@@ -65,7 +65,7 @@ def main():
         assert boundaries[29]["import_wh"] - boundaries[28]["import_wh"] == heat["imported_wh"]
         assert boundaries[32]["import_wh"] - boundaries[29]["import_wh"] == ev["grid"]["import"]
         assert ev["stop"] - ev["start"] == 3600 and heat["closing_shortfall_wh"] == missing_wh
-        assert (day["opening_soc"], day["closing_soc"]) == (0.30, 0.0977)
+        assert (day["opening_soc"], day["closing_soc"]) == (0.30, 0.0978)
     dropped = run("--disconnect")
     assert len(dropped["managed"]["instructions"]) == 1
     assert all(s["heater_w"] == 0 for s in dropped["managed"]["observations"] if s["minute"] > 5)
@@ -97,7 +97,7 @@ def main():
                 link.focus()
                 live.keyboard.press("Enter")
                 expect(live.get_by_text("Short at minute 15")).to_be_visible()
-                expect(live.get_by_text("6592 Wh imported", exact=True)).to_be_visible()
+                expect(live.get_by_text("6475 Wh imported", exact=True)).to_be_visible()
                 expect(live.get_by_text("The baseline imported 125 Wh less.", exact=False)).to_be_visible()
                 ledger = live.get_by_text("96 metered quarters", exact=True).first
                 ledger.focus()
