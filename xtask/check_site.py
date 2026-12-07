@@ -25,6 +25,10 @@ class Page(HTMLParser):
         attrs = dict(attrs)
         if "id" in attrs:
             self.ids.add(attrs["id"])
+        # A sibling project on the same Pages origin is marked rel="external";
+        # every other same-origin link must stay inside this project.
+        if "external" in (attrs.get("rel") or "").split():
+            return
         for key in ("href", "src", "poster", "data-library", "data-index"):
             if attrs.get(key):
                 self.links.append(attrs[key])
