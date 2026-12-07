@@ -83,6 +83,18 @@ the workspace guards, `cargo-deny` and the docs. Workspace guards include:
 
 Regulatory citations identify a decision, annex and clause, for example `[BK6-22-300 A1 4.5.2]`. See the [threat model](THREAT_MODEL.md) for trust boundaries and deployment assumptions.
 
+## Part of the Open Utility Stack
+
+ems is the platform for energy management behind the meter in the [Open Utility
+Stack](https://hupe1980.github.io/open-utility-stack/), open source for energy, e-mobility
+and telco. Its services are a reference implementation: run them as they are, or build
+your own on `ems-events`, `ems-service` and the domain crates. It speaks the stack's role
+contracts (today its event
+conventions; the role contracts follow), so any system that speaks them
+can work beside it or take its place. See the
+[platforms](https://hupe1980.github.io/open-utility-stack/docs/platforms/) and the
+[contracts](https://hupe1980.github.io/open-utility-stack/docs/contracts/).
+
 ## 📄 Licence
 
 MIT OR Apache-2.0, at your option.
