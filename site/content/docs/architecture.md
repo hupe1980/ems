@@ -1,6 +1,6 @@
 +++
 title = "Edge architecture"
-description = "How the guard, arbiter and planner share control on the gateway and work offline."
+description = "How the guard, arbiter and planner share control on the gateway, and why it keeps working offline."
 weight = 4
 
 [extra]

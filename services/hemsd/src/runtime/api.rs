@@ -221,6 +221,10 @@ impl Local {
         let mut document = crate::home::live(
             &crate::home::Live {
                 site,
+                own_para19: self
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.tariff.levies.paragraph_19_strom_nev.is_some()),
                 status: &status,
                 plan: plan.as_ref(),
                 prices: prices.as_ref(),
@@ -757,6 +761,7 @@ async fn read_history<T: Send + 'static>(
 
 /// What the household is asking for, and until when.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct OverrideBody {
     /// `boost`, `pause` or `away`.
     #[schemars(schema_with = "crate::openapi::user_override")]
@@ -927,7 +932,9 @@ fn hooks_of(local: &Local) -> Result<&crate::runtime::webhooks::Webhooks, (Statu
 fn hooks_refused(why: crate::runtime::webhooks::Refused) -> (StatusCode, String) {
     use crate::runtime::webhooks::Refused;
     let status = match &why {
-        Refused::Destination(_) | Refused::UnknownType(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        Refused::Destination(_) | Refused::Filter(_) | Refused::UnknownType { .. } => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
         Refused::Full => StatusCode::CONFLICT,
         Refused::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -1062,6 +1069,7 @@ async fn push_subscribe(
 
 /// Which browser a push request is about.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PushEndpoint {
     /// Its push endpoint, as `GET /v1/push` lists it.
     pub endpoint: String,
@@ -1618,6 +1626,7 @@ pub struct PairingBody {
 
 /// A SKI an installer has read off a Steuerbox.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Approval {
     /// Forty hexadecimal characters, as printed on the peer.
     pub ski: String,
@@ -1965,22 +1974,14 @@ async fn discover(
             .collect(),
         silent: local.status.lock().await.silent.iter().cloned().collect(),
     };
-    let unit = ask.unit.unwrap_or(1);
-    let port = ask.port.unwrap_or(handover::MODBUS_PORTS[0]);
-    let mut found = handover::discover(&local.commissioning, &known, &hosts, unit, port).await;
+    let mut found =
+        handover::discover(&local.commissioning, &known, &hosts, ask.unit, ask.port).await;
     if let Some(settings) = local.settings.as_ref() {
         for device in &mut found.modbus {
-            if let Some(identity) = device
-                .identity
-                .as_ref()
-                .filter(|id| id.supports_pv_driver())
-                && let Ok(ip) = device.host.parse()
+            if let Some(identity) = device.identity.as_ref().filter(|id| id.can_limit)
+                && let (Some(address), Some(unit)) = (device.address, device.unit)
             {
-                let mut review = handover::InverterReview::new(
-                    settings,
-                    std::net::SocketAddr::new(ip, port),
-                    unit,
-                );
+                let mut review = handover::InverterReview::new(settings, address, unit);
                 if let Some((installer, _)) = &local.installer {
                     review.proposal = installer.offer(&mut review, identity);
                 }

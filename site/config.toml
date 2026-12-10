@@ -1,6 +1,6 @@
 base_url = "https://hupe1980.github.io/ems"
 title = "ems"
-description = "Energy management for the German grid. Run a household gateway, replay building charging limits or reconcile industrial meter readings."
+description = "Open-source energy management for homes, buildings and industry in Germany. Applies § 14a EnWG limits, plans EV charging and storage, and runs locally."
 default_language = "en"
 compile_sass = false
 build_search_index = true
@@ -29,11 +29,11 @@ include_path = true
 repository = "https://github.com/hupe1980/ems"
 author     = "hupe1980"
 doc_groups = ["Start", "Control and metering", "Integration and operations"]
-tagline    = "open-source energy management for the German grid"
+tagline    = "open-source energy manager (HEMS) for the German grid"
 
 # check-stats verifies the citation, test and domain-crate counts.
-stat_rules   = "465"
-stat_tests   = "1597"
+stat_rules   = "466"
+stat_tests   = "1695"
 stat_crates  = "10"
 stat_days    = "7"
 stat_horizon = "192"

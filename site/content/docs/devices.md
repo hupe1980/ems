@@ -1,9 +1,10 @@
 +++
 title = "Devices and drivers"
-description = "Commission industrial OPC UA meters and household SunSpec, Modbus and EEBUS devices. Diagnose missing readings and inspect meter evidence."
+description = "Connect hybrid inverters, SunSpec and Modbus meters, M-Bus heat meters, EEBUS devices and OPC UA meters, and find out why a reading is missing."
 weight = 11
 
 [extra]
+meta_title = "Connect SunSpec, Modbus and EEBUS devices"
 group = "Control and metering"
 +++
 
@@ -14,12 +15,46 @@ Choose a driver for the measurements and commands the installed device actually 
 | SunSpec over Modbus TCP | Unit, model list, role, rating and the sign and direction of measured power |
 | Wired M-Bus heat meter | Dedicated level converter, primary address, manufacturer and eight-digit meter ID |
 | SunSpec over Modbus RTU | Named RS-485 bus, unit address, model 203 and meter serial number |
+| [Device profile](#read-a-hybrid-inverter-through-a-profile) | Model, sensor position where the profile asks, and each value against the device's display |
 | Vendor Modbus map | Register space and address, width, word order, scale and field from the device’s register manual |
 | EEBUS Steuerbox | Peer identity, accepted reduction and time since the last heartbeat |
 | EEBUS appliance | Supported use case, whether it measures or commands, and the commissioned peer |
 | Matter appliance | Commissioned endpoint and fabric in the local Matter Server. The pilot reads active power. [Setup and reading states](@/docs/household.md#matter-appliance-power). |
 
 The household OCPP simulator uses an outlet energy register to check one charging transaction across reconnect. Run the [departure rehearsal](@/docs/simulation.md#check-an-ev-departure).
+
+## Read a hybrid inverter through a profile
+
+Many hybrid inverters measure the roof, the battery and the grid connection, and publish most of it in registers of their own. A device profile says which register means what, so the configuration names the device and no registers.
+
+| Profile | Devices | Reads | Evidence |
+|---|---|---|---|
+| `kostal-plenticore` | Inverters that name themselves KOSTAL PLENTICORE | Grid connection, PV, battery | Manual |
+| `sungrow-sh` | Sungrow SH and MG residential hybrid inverters | Grid connection, PV, battery | Manual |
+
+**Manual** means the registers come from the manufacturer's document and no real device has been recorded yet. **Recorded** means the profile also reproduces the values of a real device. Compare the first readings with the inverter's display either way.
+
+```sh
+hemsd device list
+hemsd device read 192.168.1.50
+```
+
+`device read` finds the port and the unit, prints the model and serial number, and shows what each asset measures in words: `2500 W bought`, `800 W discharging · 55 % charged`. Stop the gateway first if the inverter accepts one Modbus client at a time. `--record FILE` writes the registers behind the reading, without the serial number or the address. [Send one in](https://github.com/hupe1980/ems/tree/main/crates/ems-drv/profiles/recordings) to turn a profile's evidence into a recording.
+
+Setup recognises these devices by their address. In a configuration, write one entry per asset:
+
+```toml
+[[drivers]]
+kind = "profile"
+profile = "kostal-plenticore"
+asset = "netzanschluss-zaehler"
+address = "192.168.1.50"
+confirmed = true
+```
+
+The role follows the asset. The port and unit are the profile's unless the address or `unit` says otherwise. Entries with the same address share one connection. `confirmed` answers a question the registers cannot: a KOSTAL meter register is the grid's power only with the sensor at the grid connection (position 2). `hemsd run --check` prints the question when the answer is missing.
+
+A profile only reads. Use it for PV and a battery in [observation mode](@/docs/household.md#observe-a-household), and for the connection meter in any mode. The driver checks the model after every connect and reports nothing until it matches. A missing battery or meter is named in the log instead of read as 0 W.
 
 ## Read a wired heat meter
 
@@ -79,11 +114,11 @@ Polled devices need timely responses. A subscription that publishes only changes
 
 ## SunSpec and vendor registers
 
-The gateway walks the SunSpec model chain on the configured unit. Common supported roles include inverter models 101–103 or 701, meter models 201–204 and battery model 802. A battery that publishes only the older storage model 124 reports its state of charge from `ChaState`. A hybrid inverter that publishes 124 beside 103 stays an inverter and reports the battery's state of charge. Verify the discovered operating model before applying the configuration in Setup. The virtual battery reports AC power on model 701 and state of charge on model 802. It runs on self-consumption by default. Start the virtual house with `--manage-storage` to let the gateway request signed watts on model 704. Use a control tick of 1–3 seconds for this profile. The battery returns to self-consumption when its 30-second control period expires.
+The gateway walks the SunSpec model chain on the configured unit. Common supported roles include inverter models 101–103 or 701, meter models 201–204 and battery model 802. A battery that publishes only the older storage model 124 reports its state of charge from `ChaState`. A hybrid inverter that publishes 124 beside 103 stays an inverter. Each entry reads only what belongs to its asset. Over SunSpec such an inverter states one power for the roof less what the battery takes, so the gateway refuses to read a roof and a battery from it. Use a device profile for both, or leave one out. A point the device marks as not implemented, or whose scale factor is missing or out of range, reads as absent and never as a number. Verify the discovered operating model before applying the configuration in Setup. The virtual battery reports AC power on model 701 and state of charge on model 802. It runs on self-consumption by default. Start the virtual house with `--manage-storage` to let the gateway request signed watts on model 704. Use a control tick of 1–3 seconds for this profile. The battery returns to self-consumption when its 30-second control period expires.
 
-Set `listens_only = true` for a read-only SunSpec unit. On reconnect the driver rediscovers the unit before accepting a ceiling. For supported inverter controls, a Modbus write acknowledgement confirms receipt of a request. The driver reads back the active limit and enable state. Compare the resulting command outcome with measured production and available sunlight. A roof producing below a ceiling on a cloudy day gives no evidence that curtailment is active.
+Set `listens_only = true` for a read-only SunSpec unit. On reconnect the driver rediscovers the unit before accepting a ceiling. For supported inverter controls, a Modbus write acknowledgement confirms receipt of a request. The driver reads back the active limit and enable state. If the inverter does not say how its limit is scaled (`WMaxLimPct_SF`), the gateway sends no ceiling, and the command outcome in Setup says why. Compare the resulting command outcome with measured production and available sunlight. A roof producing below a ceiling on a cloudy day gives no evidence that curtailment is active.
 
-Vendor register maps are read-only by default. Each permitted write must declare its register, command and allowed raw values. A heat pump with a documented heat/cool mode register can therefore support a mode change without permitting arbitrary writes. Use the exact register table for the installed firmware.
+Vendor register maps are read-only by default. Each permitted write must declare its register, command and allowed raw values. A heat pump with a documented heat/cool mode register can therefore support a mode change without permitting arbitrary writes. Use the exact register table for the installed firmware. Word formats are `u16`, `s16`, `u32`, `s32` and `f32`, with `order = "little"` for devices that send the low word first. A register that holds the manufacturer's marker for “not available” reads as absent. A misspelt key is refused.
 
 For a fixed three-phase wallbox, `charging_amps` writes a whole-ampere limit per conductor. The gateway rounds down and checks the echoed register address and count. A planner session needs fresh cable presence, charge fraction, usable capacity and a household departure goal. The virtual house generates a working register map and goal with `--with-ev`. [Run the simulation](@/docs/simulation.md).
 

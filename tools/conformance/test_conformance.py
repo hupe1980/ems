@@ -22,7 +22,7 @@ class ReleaseChecks(unittest.TestCase):
         secret = "whsec_" + base64.b64encode(key).decode()
         stamp = str(int(time.time()))
         event = {"specversion": "1.0", "id": "fixture", "type": PING, "source": "ems://sites/house",
-                 "dataschema": f"https://hupe1980.github.io/ems/contracts/events/v1/{PING}.json#/properties/data",
+                 "dataschema": f"https://hupe1980.github.io/ems/contracts/events/v1/{PING}.json",
                  "time": datetime.datetime.now(datetime.timezone.utc).isoformat(), "data": {"test": True}}
         body = json.dumps(event).encode()
         headers = Message()

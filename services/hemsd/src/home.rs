@@ -1016,6 +1016,40 @@ pub struct Home {
     /// version of the box, and every price it shows is on last year's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub levies_year: Option<i32>,
+    /// A levy in today's or tomorrow's prices that its publisher may still
+    /// change, **only** while the box prices on the published figure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub levy_reserved: Option<ReservedLevy>,
+}
+
+/// The Aufschlag für besondere Netznutzung (§ 19 StromNEV) as published under
+/// reservation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct ReservedLevy {
+    /// The year it applies to.
+    pub year: i32,
+    /// The published figure, net ct/kWh.
+    #[serde(with = "rust_decimal::serde::str")]
+    #[schemars(with = "String")]
+    pub ct_per_kwh: rust_decimal::Decimal,
+}
+
+/// The reserved levy in a price from `now` on. A signed price sheet brings its
+/// own figures, so what it prices uses none.
+fn reserved_levy(
+    prices: Option<&ems_tariff::PriceStack>,
+    now: time::OffsetDateTime,
+) -> Option<ReservedLevy> {
+    let first = Slot::containing(now);
+    prices?
+        .slots
+        .iter()
+        .filter(|price| price.slot >= first && price.contract.is_none())
+        .find_map(|price| {
+            let year = price.slot.local_date().year();
+            let ct_per_kwh = ems_tariff::Levies::reserved_para19(year)?;
+            Some(ReservedLevy { year, ct_per_kwh })
+        })
 }
 
 /// The year of the published levies in use on `now`, where it is not `now`'s.
@@ -1030,6 +1064,8 @@ pub fn stale_levies_year(now: time::OffsetDateTime) -> Option<i32> {
 pub struct Live<'a> {
     /// The house.
     pub site: &'a Site,
+    /// Whether the configuration states its own § 19 surcharge.
+    pub own_para19: bool,
     /// What the last tick decided and saw.
     pub status: &'a crate::runtime::control::Status,
     /// The plan in force.
@@ -1184,6 +1220,11 @@ pub fn live(input: &Live<'_>, now: time::OffsetDateTime) -> Home {
         https_fingerprint: input.https_fingerprint.clone(),
         roof: status.roof_health.as_ref().map(roof_word),
         levies_year: stale_levies_year(now),
+        levy_reserved: if input.own_para19 {
+            None
+        } else {
+            reserved_levy(input.prices, now)
+        },
     }
 }
 
@@ -1475,6 +1516,44 @@ mod tests {
             out.push(Reason::Fallback(c));
         }
         out
+    }
+
+    #[test]
+    fn a_levy_published_under_reservation_is_named_while_a_price_uses_it() {
+        use time::macros::datetime;
+        let priced = |from: time::OffsetDateTime| {
+            let horizon = ems_core::prelude::Horizon {
+                first: Slot::containing(from),
+                len: 96,
+            };
+            let house = crate::HouseholdConfig::default();
+            let site = crate::site::Household::build(&house).unwrap().site;
+            ems_tariff::PriceStack::build(
+                &crate::site::tariff_for(&site, &[80; 24], horizon),
+                horizon,
+            )
+        };
+        let year = |prices: &ems_tariff::PriceStack, now| {
+            reserved_levy(Some(prices), now).map(|levy| (levy.year, levy.ct_per_kwh.to_string()))
+        };
+        let reserved = Some((2027, "2.027".to_owned()));
+
+        let before = datetime!(2026-12-30 12:00 UTC);
+        assert_eq!(year(&priced(before), before), None);
+        let eve = datetime!(2026-12-31 12:00 UTC);
+        assert_eq!(year(&priced(eve), eve), reserved);
+        // The last day it prices, and the first it does not.
+        let last = datetime!(2027-12-31 12:00 UTC);
+        assert_eq!(year(&priced(last), last), reserved);
+        let after = datetime!(2028-01-01 12:00 UTC);
+        assert_eq!(year(&priced(after), after), None);
+
+        let mut sold = priced(eve);
+        for price in &mut sold.slots {
+            price.contract = Some("a seller's sheet".into());
+        }
+        assert_eq!(year(&sold, eve), None);
+        assert_eq!(reserved_levy(None, eve), None);
     }
 
     #[test]

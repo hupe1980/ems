@@ -1,4 +1,4 @@
-//! Commissioned SunSpec model 203 meter. A device qualifies after its common
+//! Commissioned SunSpec three-phase meter, model 203 or its float form 213. A device qualifies after its common
 //! identity, model chain and first complete measurement have been read.
 
 use crate::{Driver, DriverCapabilities, DriverError, DriverEvent, LinkState};
@@ -23,6 +23,8 @@ pub struct Meter {
     outbox: Option<Vec<u8>>,
     wire: frame::Wire,
     due: Option<OffsetDateTime>,
+    /// The request in flight already got a fresh deadline after a clock step.
+    rebased: bool,
     events: VecDeque<DriverEvent>,
 }
 
@@ -40,6 +42,7 @@ impl Meter {
             outbox: None,
             wire: frame::Wire::default(),
             due: None,
+            rebased: false,
             events: VecDeque::new(),
         }
     }
@@ -57,13 +60,14 @@ impl Meter {
         self.transaction = self.transaction.wrapping_add(1).max(1);
         let transaction = self.transaction;
         let request = self.probe.request(transaction).or_else(|| {
-            let (address, count) = self.probe.meter_block()?;
+            let (_, address, count) = self.probe.meter_block()?;
             Request::read(transaction, self.unit, Space::Holding, address, count).ok()
         });
         if let Some(request) = request {
             self.outbox = Some(self.wire.send(request.clone()));
             self.pending = Some(request);
             self.due = Some(now + self.cadence.timeout);
+            self.rebased = false;
         } else {
             self.on_link(LinkState::Stale, now);
         }
@@ -84,13 +88,10 @@ impl Meter {
             ));
         }
         self.pending = None;
-        if self.probe.meter_block().is_none() {
-            self.probe.answer(&reply.body);
-            self.next_read(now);
-        } else {
+        if let Some((model, ..)) = self.probe.meter_block() {
             let mut reading = Measurement::at(now);
             if let ResponseBody::Registers(words) = &reply.body {
-                decode::fold(203, words, &mut reading);
+                decode::fold(model, words, &mut reading);
             }
             if reading.power.is_none()
                 || reading.energy_in.is_none()
@@ -103,6 +104,9 @@ impl Meter {
             self.set_link(LinkState::Up);
             self.events.push_back(DriverEvent::Measured(reading));
             self.due = Some(now + self.cadence.poll);
+        } else {
+            self.probe.answer(&reply.body);
+            self.next_read(now);
         }
         Ok(())
     }
@@ -164,6 +168,15 @@ impl Driver for Meter {
             .is_some_and(|at| super::stepped_back(at, now, interval))
         {
             self.due = Some(now);
+        }
+        if self.pending.is_some()
+            && !self.rebased
+            && self.due.is_some_and(|due| {
+                super::leapt_forward(due - self.cadence.timeout, now, self.cadence.timeout)
+            })
+        {
+            self.due = Some(now + self.cadence.timeout);
+            self.rebased = true;
         }
         if self.due.is_some_and(|at| at <= now) {
             if self.pending.is_some() {

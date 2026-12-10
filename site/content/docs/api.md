@@ -1,9 +1,10 @@
 +++
 title = "Edge API reference"
-description = "Household HTTP routes, credentials and OpenAPI, plus the read-only building and industrial demo endpoints."
+description = "Household HTTP routes, credentials, CloudEvents webhooks and OpenAPI, plus the read-only building and industrial demo endpoints."
 weight = 16
 
 [extra]
+meta_title = "Energy gateway HTTP API and webhooks"
 group = "Integration and operations"
 +++
 
@@ -29,7 +30,7 @@ The EMS household profile targets level L4. Each release measures four ports on 
 | Standard Webhooks | `hemsd` | The receiver verifies the exact delivered bytes with the one-time subscription key. Revocation stops subsequent test deliveries. |
 | MCP over HTTP | `tariffd` | An authenticated MCP 2026-07-28 client discovers the server, lists the tools, checks that each one declares the `read` level, and calls `get_coverage` for four quarter-hours. An empty cache is a valid answer. |
 
-Each published JSON Schema describes a complete envelope. Its `#/properties/data` fragment describes the payload and is the URI carried in `dataschema`. Schemas include their transitive definitions for offline use. [Test ping schema](../../contracts/events/v1/de.ems.test.ping.json) · [All gateway event contracts](https://github.com/hupe1980/ems/tree/main/schemas/events)
+Each published JSON Schema describes the event's `data`, and its `$id` is the URI the event carries in `dataschema`. Schemas include their transitive definitions for offline use. [Test ping schema](../../contracts/events/v1/de.ems.test.ping.json) · [All gateway event contracts](https://github.com/hupe1980/ems/tree/main/schemas/events)
 
 **Rehearse both images.** Run `just interfaces` with Docker Buildx, a running Docker Engine and Python 3.11+. The kit runs a shadow gateway, tariff service and private callback receiver on an isolated bridge. It records the four outcomes and both OCI manifest and configuration digests in `target/interfaces/evidence.json`.
 
@@ -93,7 +94,7 @@ which is the sentence the household page shows:
 | <span id="conflict"></span>`#conflict` | 409 | The box is not in a state to do that — a token set in the file, too many subscriptions |
 | <span id="too-large"></span>`#too-large` | 413 | The answer would be too large — a completion code beyond what a phone can scan |
 | <span id="unsupported-media-type"></span>`#unsupported-media-type` | 415 | The body is not JSON |
-| <span id="unprocessable"></span>`#unprocessable` | 422 | Readable, and not something this box can do — the wrong goal for a device |
+| <span id="unprocessable"></span>`#unprocessable` | 422 | Readable, and not something this box can do: the wrong goal for a device, or a field it does not know |
 | <span id="too-many"></span>`#too-many` | 429 | Too many at once |
 | <span id="server-error"></span>`#server-error` | 500 | The box failed to do it, usually to keep it |
 | <span id="bad-gateway"></span>`#bad-gateway` | 502 | A device or service the box asked did not answer |
@@ -173,13 +174,20 @@ assessment. The second tuple element is null while the necessary device
 telemetry is missing. The first element still contains the saved settings.
 
 On an empty gateway, `POST /v1/commissioning/first-meter` validates the
-three-phase meter, fixed tariff and support contact. Optional `roof` and
-`storage` entries require separate verified units and an
-`external_limit_controller` for shadow mode. The response contains the exact
-initial TOML and a confirmation id for the installation endpoint.
+three-phase meter, fixed tariff and support contact. Give the meter's `host`,
+and `port` (502 or 1502) or `unit` only where they are not the usual ones.
+Optional `roof` and `storage` entries require an `external_limit_controller`
+for shadow mode; without a `host` they are the meter's device. The response
+contains the exact initial TOML, a confirmation id for the installation
+endpoint, `readings` with what each device measures right now (`power_w` is
+null where it reported none) and `questions` with what the household has to
+check itself. A device that is not recognised, or does not publish the asset,
+answers 422 with the reason.
 
-For `POST /v1/discover`, supply `hosts`, optional `unit` (default 1) and
-`port` (502 or 1502). A newly found SunSpec inverter with one of models 101–103
+For `POST /v1/discover`, supply `hosts`, and `unit` or `port` (502 or 1502)
+where they are not the usual ones. A found device carries its `address`, `unit`
+and `identity`: `reads` lists the assets it can be read as, and `profile` with
+`evidence` (`manual` or `recorded`) the device profile that knows it. A newly found SunSpec inverter with one of models 101–103
 and 123 can include `review`. It contains the proposed driver TOML, address,
 unit and a nullable configuration refusal. Where Apply is available, send only
 the issued `proposal` as `{"id":"…"}` to `POST /v1/commissioning/change`.
@@ -218,7 +226,7 @@ the subscription is made. Every webhook library verifies it as it is.
 
 ```console
 $ curl --cacert hems.pem -H "Authorization: Bearer $HEMS_TOKEN" -H 'Content-Type: application/json' \
-    -d '{"name":"Home Assistant","url":"http://homeassistant.local:8123/api/webhook/replace-with-your-random-webhook-id","types":["de.ems.grid.*"]}' \
+    -d '{"name":"Home Assistant","url":"http://homeassistant.local:8123/api/webhook/replace-with-your-random-webhook-id","filters":[{"prefix":{"type":"de.ems.grid."}}]}' \
     https://hems.local:8080/v1/subscriptions
 ```
 
@@ -235,22 +243,32 @@ $ curl --cacert hems.pem -H "Authorization: Bearer $HEMS_TOKEN" -H 'Content-Type
 | `de.ems.site.day.closed` | a day closes | the receipt: whole cents, Wh, the § 14a lines |
 | `de.ems.test.ping` | `POST /v1/subscriptions/{id}/test` | `test` |
 
-`types` takes a trailing `*` (`de.ems.grid.*`); `subjects` narrows to asset
-ids. Besides the CloudEvents core, every event carries the attributes below. A receiver must refuse an event with a classification value it does not recognise.
+`filters` is the filter list of the [CloudEvents Subscriptions API](https://github.com/cloudevents/spec/blob/main/subscriptions/spec.md#324-filters), and every entry must match. Leave it out to receive everything.
+
+```json
+[
+  { "prefix": { "type": "de.ems.device." } },
+  { "any": [{ "exact": { "subject": "wallbox" } }, { "exact": { "subject": "battery" } }] }
+]
+```
+
+The dialects are `exact`, `prefix`, `suffix`, `all`, `any`, `not` and `sql` ([CloudEvents SQL](https://github.com/cloudevents/spec/blob/main/cesql/spec.md), for example `type LIKE 'de.ems.grid.%' AND subject <> 'battery'`). An invalid filter is answered `422` with a JSON Pointer to the fault, and so is a `type` the box never sends: ``filter at `/0/exact/type`: the box sends no event of type `de.ems.device.lots` ``. A list holds up to 64 expressions, nested up to eight deep.
+
+Besides the CloudEvents core, every event carries the attributes below. A receiver must refuse an event with a classification value it does not recognise.
 
 | Attribute | Value |
 |---|---|
-| `dataschema` | The type's versioned schema, for example `https://hupe1980.github.io/ems/contracts/events/v1/de.ems.device.lost.json#/properties/data` |
-| `partitionkey` | The site the event is about. Events with the same key are ordered. |
+| `dataschema` | The type's versioned schema, for example `https://hupe1980.github.io/ems/contracts/events/v1/de.ems.device.lost.json` |
+| `partitionkey` | The site the event is about, `[site] id`. Events with the same key are ordered. |
 | `dataclassification` | `confidential` for everything about a household, its devices or its meter; `internal` for `de.ems.test.ping` |
 | `dataregulation`, `datacategory` | `GDPR` and `standard` on every `confidential` event |
 | `time` | UTC, ending in `Z` |
 
-Each type has a closed JSON Schema that describes the whole envelope and refuses extra members. [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events). OpenAPI also includes the payload types in its `webhooks` section, along with the two types the box sends only to the fleet: `de.ems.site.day.reported` and `de.ems.site.departure.rehearsed`. The historian sends `de.ems.site.erased`, whose `data` is the stack's `erasure@1` profile and whose `dataschema` is `urn:open-utility-stack:erasure:1`.
+Fetch `dataschema` to validate `data`. [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events). OpenAPI describes the whole envelope of each type in its `webhooks` section, along with the two types the box sends only to the fleet: `de.ems.site.day.reported` and `de.ems.site.departure.rehearsed`. The historian sends `de.ems.site.erased`, whose `data` is the stack's `erasure@1` profile and whose `dataschema` is `urn:open-utility-stack:erasure:1`.
 
 ### Receive events in Rust
 
-Add `ems-events` with the feature `envelope`, and `ems-service` to verify the signature. Verify the exact bytes, then parse them against the type the endpoint takes. `Event::parse` refuses an unknown or wrong type, a missing attribute, an unknown classification, another schema and the wrong data, each with its own error:
+Add `ems-events` with the feature `envelope`, and `ems-service` to verify the signature. Verify the exact bytes, then parse them against the type the endpoint takes. `Event::parse` refuses an invalid CloudEvent, an unknown or wrong type, a missing attribute, an unknown classification, another schema and the wrong data. `Refusal::code` is a stable label for a metric:
 
 ```rust
 use ems_events::{DEVICE_LOST, envelope::Event};
@@ -259,11 +277,11 @@ ems_service::webhook::verify(&keys, &headers, &body, now)?;
 let event = Event::<serde_json::Value>::parse(&body, DEVICE_LOST)?;
 ```
 
-Without features, `ems-events` has no dependencies and is `no_std`. It still names every type and matches subscription patterns:
+Without features, `ems-events` has no dependencies and is `no_std`. It still names every type:
 
 ```rust
 let kind: ems_events::EventType = event_type.parse()?;    // refuses a type EMS does not send
-assert!(ems_events::matches("de.ems.grid.*", kind.as_str()));
+assert!(kind.as_str().starts_with("de.ems.grid."));        // a family is a prefix
 ```
 
 For an episode that also triggers a browser notification, `notification.data.event_id` matches the CloudEvent `id`, including after quiet hours.

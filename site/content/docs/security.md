@@ -65,4 +65,19 @@ Use `cargo audit bin hemsd` on an extracted binary to inspect its embedded Rust 
 
 ## Decommissioning
 
-Forward queued evidence before a factory reset. The gateway refuses ordinary reset while evidence is still owed. Reset removes local credentials, trusted peers, household history and subscriptions. Records already forwarded remain subject to the fleet’s separate retention policy. [Security controls and residual risks](https://github.com/hupe1980/ems/blob/main/THREAT_MODEL.md).
+Erase the household before a box changes hands. Stop the gateway, then look at what it holds:
+
+```sh
+hemsd erase --config house.toml
+```
+
+Add `--yes` to erase it. The command removes the records, credentials, trusted peers, goals and subscriptions, every measurement series in both resolutions, the installation journal and the configuration before the last change, and prints a receipt that counts them and names no one. Keep the receipt with the handover papers.
+
+- **Evidence the fleet has not taken stops the erasure**, because it exists nowhere else. Start the gateway and let it forward. `--discard-owed-evidence` destroys it, and the receipt says how much.
+- **A running gateway is refused.** Erasing under it would drop the network operator's § 14a session.
+- **An interrupted erasure continues** when you run the command again.
+- **The configuration file stays.** It still describes the household, so replace it before the next start.
+
+The command deletes the data and gives the space back to the file system. It cannot reach blocks that flash storage has retired. For a disk that leaves your control, use the device's own secure erase as well.
+
+Records already forwarded remain subject to the fleet’s separate retention policy. [Security controls and residual risks](https://github.com/hupe1980/ems/blob/main/THREAT_MODEL.md).

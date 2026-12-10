@@ -123,7 +123,7 @@ def verify_delivery(delivery, secret, site):
     event = json.loads(body)
     require(message_id and event["id"] == message_id and event["specversion"] == "1.0"
             and event["type"] == PING and event["data"]["test"] is True
-            and event.get("dataschema") == f"https://hupe1980.github.io/ems/contracts/events/v1/{PING}.json#/properties/data"
+            and event.get("dataschema") == f"https://hupe1980.github.io/ems/contracts/events/v1/{PING}.json"
             and event["source"] == f"ems://sites/{site}"
             and event.get("datacontenttype", "application/json") == "application/json",
             "Incorrect ping envelope, site or payload")
@@ -151,7 +151,7 @@ def gateway(args, token):
         prefix = "/v1/subscriptions"
         try:
             created = json.loads(request(args.gateway, prefix, token=token, method="POST", expected=201,
-                                         body={"name": "EMS conformance", "types": [PING],
+                                         body={"name": "EMS conformance", "filters": [{"exact": {"type": PING}}],
                                                "url": args.callback.rstrip("/") + path})[1])
             sub_id = created["id"]
             require(isinstance(sub_id, str) and re.fullmatch(r"[A-Za-z0-9_-]+", sub_id), "Missing subscription identity")

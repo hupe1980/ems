@@ -13,17 +13,29 @@
 #[cfg(test)]
 use super::frame::RequestBody;
 use super::frame::{Request, ResponseBody, Space};
-use super::scan::{BASES, Discovery, MARKER, ModelMap};
-use sunspec::Group;
-use sunspec::models::{
-    model103::Model103, model123::Model123, model203::Model203, model802::Model802,
-};
+use super::map::text;
+use super::scan::{ASK_AGAIN, BASES, Discovery, ILLEGAL_DATA_ADDRESS, INVERTERS, MARKER, ModelMap};
+
+/// Whether a model is long enough to hold every fixed point of its definition.
+///
+/// Longer is fine: manufacturers append registers, and the points keep their
+/// places. Shorter is a device this box cannot vouch for at commissioning.
+fn whole(id: u16, len: u16) -> bool {
+    body_len(id).is_some_and(|fixed| len >= fixed)
+}
+
+/// The registers of a model's fixed points, without `ID` and `L`.
+fn body_len(id: u16) -> Option<u16> {
+    sunspec_kit::model(id)?.fixed_len().checked_sub(2)
+}
 
 /// The common model's header and the fixed part of its body: `ID`, `L`, then
 /// `Mn` (16 registers), `Md` (16), `Opt` (8), `Vr` (8) and `SN` (16).
 const COMMON_REGISTERS: u16 = 2 + 16 + 16 + 8 + 8 + 16;
 
 /// What a SunSpec device says about itself in its common model.
+///
+/// A hybrid inverter can serve several roles at once, and each is stated.
 ///
 /// Everything here came off the wire from a device nobody has authenticated —
 /// Modbus has no way to — so it is a claim to show an installer, never a fact to
@@ -37,7 +49,7 @@ pub struct Identity {
     pub inverter_model: Option<u16>,
     /// The driver can express a production ceiling with model 123.
     pub has_immediate_controls: bool,
-    /// The live driver supports the three-phase model 203 meter.
+    /// The live driver supports the three-phase meter, model 203 or 213.
     pub connection_meter: bool,
     /// A supported model 802 battery measurement block.
     pub storage_meter: bool,
@@ -78,7 +90,13 @@ pub struct Probe {
     found: Option<Identity>,
     chain: Discovery,
     models: ModelMap,
+    /// How often the header being read was refused.
+    refusals: u8,
 }
+
+/// How often a header is asked for before a refusal counts as the chain's end.
+/// The specification's answer there is 0x02, and devices give others.
+const REFUSALS: u8 = 3;
 
 impl Probe {
     /// A probe of Modbus unit `unit` that has not started.
@@ -90,6 +108,7 @@ impl Probe {
             found: None,
             chain: Discovery::new(),
             models: ModelMap::default(),
+            refusals: 0,
         }
     }
 
@@ -139,46 +158,43 @@ impl Probe {
                 let Some((address, _, purpose)) = self.chain.next_step(&self.models) else {
                     return;
                 };
-                let complete = match body {
+                match body {
                     ResponseBody::Registers(regs) => {
+                        self.refusals = 0;
                         self.chain.saw_header(address, regs, &mut self.models);
-                        regs.as_slice() == [0xffff, 0]
                     }
-                    ResponseBody::Exception {
-                        function: 3,
-                        code: 2,
-                    } => {
-                        self.chain.refused(purpose, &mut self.models);
-                        true
+                    ResponseBody::Exception { function: 3, code } => {
+                        self.refusals += 1;
+                        if *code != ILLEGAL_DATA_ADDRESS && self.refusals < REFUSALS {
+                            return;
+                        }
+                        if ASK_AGAIN.contains(code) {
+                            self.state = State::Done;
+                            return;
+                        }
+                        self.chain
+                            .refused(purpose, ILLEGAL_DATA_ADDRESS, &mut self.models);
                     }
                     _ => {
                         self.state = State::Done;
                         return;
                     }
-                };
-                if complete && let Some(identity) = &mut self.found {
-                    identity.storage_meter = self.models.kind() == super::Kind::Battery
-                        && self
-                            .models
-                            .iter()
-                            .any(|(id, _, len)| id == 802 && len >= Model802::LEN);
-                    identity.connection_meter = self.models.kind() == super::Kind::Meter
-                        && self
-                            .models
-                            .iter()
-                            .any(|(id, _, len)| id == 203 && len == Model203::LEN);
                 }
-                if complete
-                    && self.models.kind() == super::Kind::Inverter
-                    && let Some(identity) = &mut self.found
-                {
-                    identity.has_immediate_controls = self
-                        .models
-                        .iter()
-                        .any(|(id, _, len)| id == 123 && len == Model123::LEN);
-                    identity.inverter_model = self.models.iter().find_map(|(id, _, len)| {
-                        ((101..=103).contains(&id) && len == Model103::LEN).then_some(id)
-                    });
+                let complete = self.chain.next_step(&self.models).is_none();
+                if complete && let Some(identity) = &mut self.found {
+                    let first = |wanted: &dyn Fn(u16) -> bool| {
+                        self.models
+                            .iter()
+                            .find_map(|(id, _, len)| (wanted(id) && whole(id, len)).then_some(id))
+                    };
+                    identity.storage_meter = first(&|id| id == 802).is_some();
+                    identity.connection_meter = first(&|id| matches!(id, 203 | 213)).is_some();
+                    // A battery inverter publishes an inverter model too, and
+                    // what it feeds in is not a roof's.
+                    if !self.models.is_battery_only() {
+                        identity.has_immediate_controls = first(&|id| id == 123).is_some();
+                        identity.inverter_model = first(&|id| INVERTERS.contains(&id));
+                    }
                 }
                 State::Headers
             }
@@ -186,14 +202,17 @@ impl Probe {
         };
     }
 
-    /// Body of the confirmed three-phase meter model.
-    pub(super) fn meter_block(&self) -> Option<(u16, u16)> {
+    /// The confirmed three-phase meter model: id, body address and the length
+    /// of its defined points. The float form is read where the integer one is
+    /// not published.
+    pub(super) fn meter_block(&self) -> Option<(u16, u16, u16)> {
         self.found
             .as_ref()
             .filter(|identity| identity.connection_meter)?;
         self.models
             .iter()
-            .find_map(|(id, address, len)| (id == 203).then_some((address, len)))
+            .filter(|(id, _, len)| matches!(id, 203 | 213) && whole(*id, *len))
+            .find_map(|(id, address, _)| Some((id, address, body_len(id)?)))
     }
 
     /// What was found, once [`request`](Self::request) has nothing left to ask.
@@ -221,21 +240,6 @@ fn common(base: u16, regs: &[u16]) -> Option<Identity> {
         version: text(&regs[42..50]),
         serial: text(&regs[50..66]),
     })
-}
-
-/// A SunSpec string: two bytes a register, NUL-padded.
-///
-/// Printable ASCII only, and the rest dropped: this text is shown to an
-/// installer and written to a log, and it was chosen by whatever answered.
-fn text(regs: &[u16]) -> String {
-    regs.iter()
-        .flat_map(|r| r.to_be_bytes())
-        .take_while(|b| *b != 0)
-        .filter(|b| b.is_ascii_graphic() || *b == b' ')
-        .map(char::from)
-        .collect::<String>()
-        .trim()
-        .to_owned()
 }
 
 #[cfg(test)]
@@ -281,7 +285,7 @@ mod tests {
         assert_eq!(address(&probe.request(1).unwrap()), 50_002);
         probe.answer(&ResponseBody::Registers(common_model()));
         assert_eq!(address(&probe.request(1).unwrap()), 50_070);
-        probe.answer(&ResponseBody::Registers(vec![103, Model103::LEN]));
+        probe.answer(&ResponseBody::Registers(vec![103, 50]));
         probe.answer(&ResponseBody::Registers(vec![0xffff, 0]));
         assert!(probe.request(1).is_none());
         assert!(!probe.found().unwrap().supports_pv_driver());
@@ -299,6 +303,55 @@ mod tests {
                 serial: "29210000123".into(),
             })
         );
+    }
+
+    /// A hybrid inverter is a roof, a meter and a battery; a battery inverter
+    /// publishes an inverter model too and is no roof.
+    #[test]
+    fn a_unit_states_every_role_it_can_serve() {
+        let identity = |models: &[u16]| {
+            let mut probe = Probe::new(1);
+            probe.answer(&ResponseBody::Registers(MARKER.to_vec()));
+            probe.answer(&ResponseBody::Registers(common_model()));
+            for id in models {
+                let len = body_len(*id).unwrap();
+                probe.answer(&ResponseBody::Registers(vec![*id, len]));
+            }
+            probe.answer(&ResponseBody::Registers(vec![0xffff, 0]));
+            probe.found().unwrap().clone()
+        };
+        let hybrid = identity(&[103, 123, 160, 203, 802]);
+        assert!(hybrid.supports_pv_driver());
+        assert!(hybrid.connection_meter && hybrid.storage_meter);
+        let battery = identity(&[103, 123, 802]);
+        assert!(battery.storage_meter);
+        assert_eq!(battery.inverter_model, None);
+    }
+
+    /// Devices and gateways answer past the end of the chain with other codes
+    /// than the specification's, or with a sentinel of another length. The
+    /// driver reads them, so the probe has to recognise them.
+    #[test]
+    fn a_chain_that_ends_untidily_is_still_recognised() {
+        let probed = |end: ResponseBody| {
+            let mut probe = Probe::new(1);
+            probe.answer(&ResponseBody::Registers(MARKER.to_vec()));
+            probe.answer(&ResponseBody::Registers(common_model()));
+            probe.answer(&ResponseBody::Registers(vec![203, body_len(203).unwrap()]));
+            let mut asked = 0;
+            while probe.request(1).is_some() {
+                probe.answer(&end);
+                asked += 1;
+                assert!(asked <= 3, "it ends");
+            }
+            probe.found().unwrap().connection_meter
+        };
+        let refusal = |code| ResponseBody::Exception { function: 3, code };
+        for code in [0x01, 0x02, 0x03, 0x04, 0x0B] {
+            assert!(probed(refusal(code)), "{code:#04x}");
+        }
+        assert!(probed(ResponseBody::Registers(vec![0xffff, 4])));
+        assert!(!probed(refusal(0x06)), "busy says nothing about the chain");
     }
 
     #[test]

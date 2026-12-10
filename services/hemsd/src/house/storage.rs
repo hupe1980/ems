@@ -1,13 +1,15 @@
 //! Virtual model 704 participant. The four-register watt-mode request is atomic.
 use ems_core::prelude::Power;
-use sunspec::Group;
-use sunspec::models::model704::{Model704 as M, PfwAbs, PfwAbsRvrt, PfwInj, PfwInjRvrt};
+use ems_drv::testing::offset;
 use time::Duration;
 
 use super::registers::Refusal;
 
-pub(super) const LEN: u16 = M::LEN + PfwAbs::LEN + PfwAbsRvrt::LEN + PfwInj::LEN + PfwInjRvrt::LEN;
 const REVERSION_SECONDS: u16 = 30;
+
+fn point(name: &str) -> u16 {
+    offset(704, name)
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct Storage {
@@ -21,28 +23,27 @@ impl Storage {
         // Unsupported optional enum, unsigned and signed points carry their SunSpec sentinels.
         body.fill(u16::MAX);
         for p in [
-            M::W_SET_PCT,
-            M::W_SET_PCT_RVRT,
-            M::VAR_SET_PCT,
-            M::VAR_SET_PCT_RVRT,
-            M::PF_SF,
-            M::W_MAX_LIM_PCT_SF,
-            M::W_SET_PCT_SF,
-            M::VAR_SET_SF,
-            M::VAR_SET_PCT_SF,
+            "WSetPct",
+            "WSetPctRvrt",
+            "VarSetPct",
+            "VarSetPctRvrt",
+            "PF_SF",
+            "WMaxLimPct_SF",
+            "WSetPct_SF",
+            "VarSet_SF",
+            "VarSetPct_SF",
         ] {
-            body[usize::from(p.offset)] = i16::MIN.cast_unsigned();
+            body[usize::from(point(p))] = i16::MIN.cast_unsigned();
         }
-        for p in [M::VAR_SET, M::VAR_SET_RVRT] {
-            let at = usize::from(p.offset);
+        for p in ["VarSet", "VarSetRvrt"] {
+            let at = usize::from(point(p));
             body[at..at + 2].copy_from_slice(&[0x8000, 0]);
         }
-        body[usize::from(M::W_SET_ENA.offset)..usize::from(M::W_SET_PCT.offset)].fill(0);
-        body[usize::from(M::W_SET_MOD.offset)] = 1;
-        body[usize::from(M::W_SET_SF.offset)] = 0;
-        body[usize::from(M::W_SET_ENA_RVRT.offset)..=usize::from(M::W_SET_RVRT_REM.offset + 1)]
-            .fill(0);
-        body[usize::from(M::W_SET_RVRT_TMS.offset + 1)] = REVERSION_SECONDS;
+        body[usize::from(point("WSetEna"))..usize::from(point("WSetPct"))].fill(0);
+        body[usize::from(point("WSetMod"))] = 1;
+        body[usize::from(point("WSet_SF"))] = 0;
+        body[usize::from(point("WSetEnaRvrt"))..=usize::from(point("WSetRvrtRem") + 1)].fill(0);
+        body[usize::from(point("WSetRvrtTms") + 1)] = REVERSION_SECONDS;
         Self {
             rating,
             remaining: Duration::ZERO,
@@ -56,7 +57,7 @@ impl Storage {
         offset: usize,
         values: &[u16],
     ) -> Result<(), Refusal> {
-        let enable = usize::from(M::W_SET_ENA.offset);
+        let enable = usize::from(point("WSetEna"));
         if offset != enable {
             return Err(Refusal::Address);
         }
@@ -78,8 +79,8 @@ impl Storage {
     }
 
     fn release(&mut self, body: &mut [u16]) {
-        body[usize::from(M::W_SET_ENA.offset)] = 0;
-        let at = usize::from(M::W_SET.offset);
+        body[usize::from(point("WSetEna"))] = 0;
+        let at = usize::from(point("WSet"));
         body[at..at + 2].fill(0);
         self.target = None;
         self.remaining = Duration::ZERO;
@@ -89,7 +90,7 @@ impl Storage {
     fn update_timer(&self, body: &mut [u16]) {
         let seconds =
             self.remaining.whole_seconds() + i64::from(self.remaining.subsec_nanoseconds() > 0);
-        body[usize::from(M::W_SET_RVRT_REM.offset + 1)] =
+        body[usize::from(point("WSetRvrtRem") + 1)] =
             u16::try_from(seconds).expect("at most 30 seconds");
     }
 

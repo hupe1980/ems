@@ -23,7 +23,7 @@
 //!    four quarter hours that were really one hour are not four observations.
 //!
 //! Rule 1 is the one that matters and it is the one "last write wins" gets
-//! wrong: a Tibber curve that arrives after an ENTSO-E one is not a correction
+//! wrong: an aWATTar curve that arrives after an ENTSO-E one is not a correction
 //! of it, it is a different number computed for a different purpose, and letting
 //! it overwrite makes the plan follow whichever source answered most recently.
 //!
@@ -42,7 +42,7 @@ use ems_core::prelude::{Horizon, Slot};
 use rust_decimal::Decimal;
 use time::OffsetDateTime;
 
-use crate::source::{PriceBasis, PriceSeries, Source};
+use crate::source::{PriceSeries, Source};
 
 /// How long a cached price is worth keeping.
 ///
@@ -56,19 +56,15 @@ pub const RETENTION: time::Duration = time::Duration::days(2);
 /// Not a preference — a statement about what each one *is*. ENTSO-E is the
 /// auction operator's own publication and is the record; SMARD is the
 /// Bundesnetzagentur restating it, half an hour later and to the same cent;
-/// aWATTar and Tibber are resellers publishing a curve they have already shaped
-/// for their own product, and Energy-Charts is a research portal that publishes
-/// carbon rather than price.
-///
-/// A household on a Tibber tariff should still take ENTSO-E's number for the
-/// *auction*, because that is what its own contract is indexed to.
+/// aWATTar is a reseller publishing a curve it has already shaped for its own
+/// product, and Energy-Charts is a research portal that publishes carbon rather
+/// than price.
 #[must_use]
 pub const fn trust(source: Source) -> u8 {
     match source {
-        Source::Entsoe => 4,
-        Source::Smard => 3,
-        Source::Awattar => 2,
-        Source::Tibber => 1,
+        Source::Entsoe => 3,
+        Source::Smard => 2,
+        Source::Awattar => 1,
         Source::EnergyCharts => 0,
     }
 }
@@ -166,16 +162,8 @@ impl PriceCache {
     }
 
     /// Take in what a source published, observed at `at`.
-    ///
-    /// A **gross consumer** series is refused rather than merged: adding a
-    /// markup and the whole levy stack to a price that already contains them
-    /// prices a kilowatt-hour at about twice what it costs, and the cache is
-    /// where that mistake would become permanent.
     pub fn merge(&mut self, series: &PriceSeries, at: OffsetDateTime) -> Merged {
         let mut merged = Merged::default();
-        if series.basis != PriceBasis::Wholesale {
-            return merged;
-        }
         for (slot, price_ct) in &series.points {
             let candidate = Observed {
                 price_ct: *price_ct,
@@ -294,7 +282,6 @@ mod tests {
                 .map(|i| (first.offset(i64::try_from(i).unwrap()), Decimal::new(ct, 0)))
                 .collect(),
             source,
-            basis: PriceBasis::Wholesale,
             published_minutes: minutes,
         }
     }
@@ -309,13 +296,13 @@ mod tests {
 
     #[test]
     fn a_more_trusted_source_replaces_a_less_trusted_one_whenever_it_arrives() {
-        // The rule "last write wins" gets wrong. A Tibber curve arriving after
+        // The rule "last write wins" gets wrong. An aWATTar curve arriving after
         // an ENTSO-E one is not a correction of it; it is a different number
         // computed for a different purpose.
         let mut cache = PriceCache::new();
         cache.merge(&series(Source::Entsoe, 8, 4, 15), NOON);
         let later = NOON + time::Duration::hours(1);
-        let merged = cache.merge(&series(Source::Tibber, 30, 4, 15), later);
+        let merged = cache.merge(&series(Source::Awattar, 30, 4, 15), later);
         assert_eq!(merged.replaced, 0);
         assert_eq!(merged.kept, 4);
         assert_eq!(
@@ -329,11 +316,11 @@ mod tests {
         // Trust decides who *wins*, not who may speak: a box with no ENTSO-E
         // token still has to be able to plan.
         let mut cache = PriceCache::new();
-        cache.merge(&series(Source::Tibber, 30, 4, 60), NOON);
+        cache.merge(&series(Source::Awattar, 30, 4, 60), NOON);
         assert_eq!(cache.len(), 4);
         assert_eq!(
             cache.at(Slot::containing(NOON)).unwrap().source,
-            Source::Tibber
+            Source::Awattar
         );
     }
 
@@ -384,16 +371,6 @@ mod tests {
         let later = NOON + time::Duration::hours(2);
         let merged = cache.merge(&series(Source::Smard, 7, 4, 60), later);
         assert_eq!(merged.kept, 4);
-    }
-
-    #[test]
-    fn a_gross_consumer_series_is_refused_rather_than_cached() {
-        // It would be priced through the whole levy stack a second time.
-        let mut cache = PriceCache::new();
-        let mut gross = series(Source::Tibber, 30, 4, 60);
-        gross.basis = PriceBasis::GrossConsumer;
-        assert!(cache.merge(&gross, NOON).is_empty());
-        assert!(cache.is_empty());
     }
 
     #[test]

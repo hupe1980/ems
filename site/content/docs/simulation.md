@@ -1,6 +1,6 @@
 +++
 title = "Simulation and meter replay"
-description = "Test a household gateway with virtual devices, replay OCPP charging limits and community shares, and check an industrial dispatch against its meter and OpenADR request."
+description = "Test a household gateway with virtual devices, replay OCPP charging limits and community shares, and check an industrial dispatch against its meter."
 weight = 12
 
 [extra]

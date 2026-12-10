@@ -31,32 +31,6 @@
       ],
       "type": "object"
     },
-    "GoalAtRisk": {
-      "description": "`de.ems.site.goal.at-risk`: a goal turned tight or impossible.",
-      "properties": {
-        "goal": {
-          "$ref": "#/$defs/HouseholdGoal",
-          "description": "Target and local deadline set by the household."
-        },
-        "reachable": {
-          "description": "Reachable state of charge (fraction) or water temperature (°C).",
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "verdict": {
-          "description": "`tight` or `impossible`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "verdict",
-        "goal"
-      ],
-      "type": "object"
-    },
     "HouseholdGoal": {
       "anyOf": [
         {
@@ -96,67 +70,28 @@
   },
   "$id": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.goal.at-risk.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
   "description": "A goal turned tight or impossible",
   "properties": {
-    "data": {
-      "$ref": "#/$defs/GoalAtRisk"
+    "goal": {
+      "$ref": "#/$defs/HouseholdGoal",
+      "description": "Target and local deadline set by the household."
     },
-    "datacategory": {
-      "const": "standard"
+    "reachable": {
+      "description": "Reachable state of charge (fraction) or water temperature (°C).",
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
     },
-    "dataclassification": {
-      "const": "confidential"
-    },
-    "datacontenttype": {
-      "const": "application/json"
-    },
-    "dataregulation": {
-      "const": "GDPR"
-    },
-    "dataschema": {
-      "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.goal.at-risk.json#/properties/data"
-    },
-    "id": {
-      "description": "Unique per `source`; a receiver deduplicates on the pair.",
+    "verdict": {
+      "description": "`tight` or `impossible`.",
       "type": "string"
-    },
-    "partitionkey": {
-      "description": "The site the event is about; events with one key are ordered.",
-      "type": "string"
-    },
-    "source": {
-      "description": "`ems://sites/<site>`",
-      "type": "string"
-    },
-    "specversion": {
-      "const": "1.0"
-    },
-    "subject": {
-      "type": "string"
-    },
-    "time": {
-      "format": "date-time",
-      "pattern": "Z$",
-      "type": "string"
-    },
-    "type": {
-      "const": "de.ems.site.goal.at-risk"
     }
   },
   "required": [
-    "specversion",
-    "id",
-    "source",
-    "type",
-    "time",
-    "datacontenttype",
-    "dataschema",
-    "partitionkey",
-    "dataclassification",
-    "data",
-    "dataregulation",
-    "datacategory"
+    "verdict",
+    "goal"
   ],
   "title": "de.ems.site.goal.at-risk",
   "type": "object"

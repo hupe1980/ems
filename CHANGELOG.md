@@ -7,6 +7,55 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-11
+
+### Breaking changes
+
+- `[site] id` names the household. It is the site in every event, API answer, day report and `histd` submission, and replaces `[histd] site`. A gateway with `[histd]` or `[obsd]` configured does not start without it. `ems_core::SiteId` is a validated name (`SiteId::named`) and no longer a UUID.
+- Webhook subscriptions take `filters`, the filter list of the CloudEvents Subscriptions API, in place of `types` and `subjects`.
+- The box's API refuses a request body with a field it does not know. Only the browser's own push subscription may carry more.
+- `dataschema` is the address of the schema of `data`, without a fragment, and `schemas/events/<type>.json` is that schema. OpenAPI describes the envelope.
+- `ems-events`: the envelope runs on `cloudevents-kit`. `EnvelopeError::Refused` carries its `Refusal`; `NotJson`, `WrongSpecVersion`, `MissingAttribute` and `UnknownValue` are gone, as are `matches` and the `Event` fields the type decides. `Event::cloudevent` gives the event for filters and other bindings.
+- `ems-grid`: `negative_prices` replaces `para51_applies_from`; `ems-tariff`: `FeedIn::para51` is a `Para51` (`Paid`, `ZeroedFrom`, `Unknown`).
+- `ems-tariff`: the Tibber parser and `PriceBasis` are removed. `Source::requests` builds each publisher's requests.
+- `POST /v1/commissioning/first-meter` takes `host` with an optional `port` and `unit` in place of `address`, and its review returns `readings` and `questions` in place of `device`. In `POST /v1/discover` the unit is found where it is left out; a device's `identity` lists what it `reads`.
+- `[[drivers]] kind = "registers"`: `order = "little"` replaces the word formats `u32_swapped` and `s32_swapped`, and an unknown key is refused.
+- `tariffd`: a source is `[sources.<name>]` with an optional `url` and `token`; `headers` is gone.
+
+### Added
+
+- Device profiles for KOSTAL PLENTICORE and Sungrow SH: one hybrid inverter is read as the grid connection, the roof and the battery without naming a register. Both rest on the manufacturer's document; neither has been recorded on a real device yet. They only read. [Devices guide](https://hupe1980.github.io/ems/docs/devices/#read-a-hybrid-inverter-through-a-profile)
+- `hemsd device list` and `hemsd device read <IP>` name the known devices and print what one measures. `--record` writes the registers for a test, without the serial number or the address.
+- First-run Setup needs an address and nothing else to recognise a device, accepts one hybrid inverter for meter, roof and battery, and shows live readings before anything is installed.
+- Register maps read `f32` values and energy counters in both directions.
+- `hemsd erase`: lists what a stopped box holds and, with `--yes`, erases the records, both measurement tiers, the installation journal and the previous configuration, and prints a receipt. It refuses while the gateway runs or the fleet is owed evidence. [Decommissioning](https://hupe1980.github.io/ems/docs/security/#decommissioning)
+- `tariffd check` asks every configured source once and prints what it covers, or the publisher's reason and what to change.
+- `hemsd run --check` and `hemsd doctor` name the date that is missing to price feed-in at negative spot prices.
+- The household page says when a price uses the 2027 Aufschlag für besondere Netznutzung, which the grid operators published under reservation.
+- SunSpec float models 111–113 and 211–214.
+
+### Fixed
+
+- A gateway reported its closed days under an identity it made up at each start, and `obsd` refused every one of them.
+- A SunSpec point marked as not implemented, or with a missing or out-of-range scale factor, was read as a number. It is absent now, and no ceiling is sent to an inverter that does not state its scale.
+- A hybrid SunSpec inverter configured for its roof reported the battery's state of charge as the roof's, and configured for its battery reported the inverter's power. Both at once are refused over SunSpec, where the two share one power.
+- A vendor register driver that missed one answer never asked again until the connection dropped.
+- A register holding the manufacturer's marker for "not available" was read as a number.
+- Drivers of one device opened a connection each, which inverters that serve one client refuse. They share one.
+- In dark mode the household page wrote white on light green buttons, and a disabled button looked like an enabled one.
+- A misspelt field in a request was dropped and its default used: `minuts` gave an override the default length. `cargo xtask check-api` fails on a request body that would do so.
+- A clock that steps forward no longer makes a healthy Modbus device stale.
+- `tariffd` fetched no prices with the documented configuration. The ENTSO-E query names its document, zone and period; only the day-ahead auction is read; positions the publisher leaves out repeat the one before (curve type A03); prices are exact decimals.
+- `ems-events`: an event with personal data and no `dataregulation` was accepted. The attribute is read as a list that has to name GDPR.
+- Carbon intensity reaches into the planning horizon: the forecast continues the measurement.
+- § 51 EEG follows the version of the plant's commissioning date (§ 100 EEG). Roofs commissioned before 25.02.2025 lost their tariff at negative prices once they had an intelligent metering system.
+
+### Changed
+
+- `ems-drv` and the simulated house take every SunSpec register map from `sunspec-kit`; the `sunspec` dependency is gone.
+- `tariffd` answers from its cache while a publisher takes its time.
+- metering 0.36, meterstore 0.22, modbus-kit 0.3, standardwebhooks 1.4, chronix 0.12.
+
 ## [0.15.0] — 2026-12-06
 
 ### Breaking changes
@@ -478,7 +527,8 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
-[Unreleased]: https://github.com/hupe1980/ems/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/hupe1980/ems/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/hupe1980/ems/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/hupe1980/ems/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/hupe1980/ems/compare/v0.12.0...v0.13.0

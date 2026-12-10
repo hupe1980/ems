@@ -1,131 +1,27 @@
 //! Modbus driver for a vendor-specified register map.
 //!
 //! A [`Point`] declares the register space (holding or input), address,
-//! word width and order, scale and destination measurement field. Use the
+//! number format, word order, scale and destination measurement field. Use the
 //! manufacturer’s map for the exact model. The same numerical address can
 //! identify different values in the two register spaces.
+//!
+//! With a [`Check`] the driver first asks the device what it is, after every
+//! connect and every silence, and reports nothing while the answer is wrong.
 //!
 //! Maps are read-only by default. A separate [`Write`] declaration can
 //! drive a thermal-mode register, using explicit 16-bit raw values for
 //! heating and cooling. Measurement scales never apply to those values.
 
-use ems_core::prelude::{AssetId, Measurement, Power, Soc};
+use ems_core::prelude::{AssetId, Soc};
 use ems_core::setpoint::Command;
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 use super::Cadence;
-use super::frame::{self, Request, Response, ResponseBody, Space};
+use super::frame::{self, Request, Response, ResponseBody};
+use super::map::{Answers, Reading};
+pub use super::map::{Check, Direction, Field, Map, Order, Point, Read, Word};
 use crate::event::{CommandOutcome, VehiclePresence};
 use crate::{Driver, DriverCapabilities, DriverError, DriverEvent, LinkState};
-
-/// How wide a value is, and in which order its registers arrive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
-pub enum Word {
-    /// One register, unsigned.
-    #[default]
-    U16,
-    /// One register, two's complement.
-    S16,
-    /// Two registers, unsigned, most significant first.
-    U32,
-    /// Two registers, two's complement, most significant first.
-    S32,
-    /// Two registers, unsigned, **least** significant first.
-    ///
-    /// The word-swapped order a good many gateways and inverters use. It is a
-    /// separate variant rather than a flag because it is the single most common
-    /// way a register map is read wrongly and still looks plausible.
-    U32Swapped,
-    /// The same, two's complement.
-    S32Swapped,
-}
-
-impl Word {
-    /// How many registers it occupies.
-    #[must_use]
-    pub const fn registers(self) -> u16 {
-        match self {
-            Self::U16 | Self::S16 => 1,
-            _ => 2,
-        }
-    }
-
-    /// The raw value in `words`, or `None` where there are not enough of them.
-    #[must_use]
-    pub fn read(self, words: &[u16]) -> Option<f64> {
-        let (&first, rest) = words.split_first()?;
-        // `cast_signed` rather than `as`: the wrap is the point — a register
-        // holding `0xFFFF` *is* −1 where the vendor declared it signed — and
-        // saying so explicitly is what tells it apart from an `as` somebody
-        // wrote without thinking about the top bit.
-        let wide = |high: u16, low: u16| (u32::from(high) << 16) | u32::from(low);
-        Some(match self {
-            Self::U16 => f64::from(first),
-            Self::S16 => f64::from(first.cast_signed()),
-            Self::U32 => f64::from(wide(first, *rest.first()?)),
-            Self::S32 => f64::from(wide(first, *rest.first()?).cast_signed()),
-            Self::U32Swapped => f64::from(wide(*rest.first()?, first)),
-            Self::S32Swapped => f64::from(wide(*rest.first()?, first).cast_signed()),
-        })
-    }
-}
-
-/// Which part of a [`Measurement`] a point becomes.
-///
-/// Deliberately a short list. Every entry is a field some driver in this
-/// workspace already fills from a standard, so a register map can only ever say
-/// a thing the rest of the box already knows how to use — rather than becoming a
-/// second, parallel device model that only this driver understands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
-pub enum Field {
-    /// Active power in watts, **load convention** — positive into the asset.
-    ///
-    /// A vendor that publishes generation as positive is corrected with a
-    /// negative scale, which is the whole of what the scale is for.
-    Power,
-    /// A temperature in degrees Celsius.
-    ///
-    /// For a heat pump this is the **indoor** temperature: the one state the
-    /// planner's thermal model is integrated from, and the reason this driver
-    /// exists.
-    TemperatureC,
-    /// A state of charge, as a fraction — so a register in per cent has a scale
-    /// of `0.01`.
-    Soc,
-    /// Cumulative imported energy in Wh.
-    EnergyIn,
-    /// Cable presence, 0 disconnected or 1 connected.
-    VehicleConnected,
-    /// Vehicle-reported usable capacity in Wh.
-    VehicleCapacityWh,
-}
-
-/// One value in a vendor's map.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Point {
-    /// Which register space it lives in.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub space: Space,
-    /// The first register.
-    pub register: u16,
-    /// How wide it is, and in which word order.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub word: Word,
-    /// What to multiply the raw value by to reach the field's own unit.
-    #[cfg_attr(feature = "serde", serde(default = "one"))]
-    pub scale: f64,
-    /// Which field of a measurement it becomes.
-    pub field: Field,
-}
-
-fn one() -> f64 {
-    1.0
-}
 
 /// A register a declared command may write, and the only values it may take.
 ///
@@ -134,12 +30,57 @@ fn one() -> f64 {
 /// writing from a hand-typed file safe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "Written"))]
 pub struct Write {
     /// The holding register to write.
     pub register: u16,
     /// Which command it serves, and the raw values it may take.
     #[cfg_attr(feature = "serde", serde(flatten))]
     pub kind: WriteKind,
+}
+
+/// [`Write`] as a file spells it. A flattened enum cannot refuse a key it does
+/// not know, and a misspelt `cool` must not leave a register half declared.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    register: u16,
+    command: String,
+    heat: Option<u16>,
+    cool: Option<u16>,
+    on: Option<u16>,
+    off: Option<u16>,
+    modes: Option<Vec<u16>>,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<Written> for Write {
+    type Error = String;
+
+    fn try_from(w: Written) -> Result<Self, String> {
+        let kind = match (w.command.as_str(), w.heat, w.cool, w.on, w.off, w.modes) {
+            ("thermal_mode", Some(heat), Some(cool), None, None, None) => {
+                WriteKind::ThermalMode { heat, cool }
+            }
+            ("on_off", None, None, Some(on), Some(off), None) => WriteKind::OnOff { on, off },
+            ("charging_amps", None, None, None, None, None) => WriteKind::ChargingAmps,
+            ("operation_mode", None, None, None, None, Some(modes)) => {
+                WriteKind::OperationMode { modes }
+            }
+            (other, ..) => {
+                return Err(format!(
+                    "`{other}` at register {}: thermal_mode takes heat and cool, on_off takes \
+                     on and off, operation_mode takes modes, charging_amps takes nothing else",
+                    w.register
+                ));
+            }
+        };
+        Ok(Self {
+            register: w.register,
+            kind,
+        })
+    }
 }
 
 /// What a writable register means, and its whole value set.
@@ -209,13 +150,19 @@ pub struct Registers {
     asset: AssetId,
     unit: u8,
     cadence: Cadence,
-    points: Vec<Point>,
+    map: Map,
+    /// What the device has to state before its registers are read.
+    check: Option<Check>,
+    /// It has, since the link last came up or the device last went quiet.
+    checked: bool,
     writes: Vec<Write>,
     link: LinkState,
     wire: frame::Wire,
     outbox: Vec<Request>,
-    /// Which point each outstanding transaction is for.
-    pending: Option<(u16, usize, OffsetDateTime)>,
+    /// The outstanding read and when it was asked.
+    pending: Option<(u16, OffsetDateTime)>,
+    /// That request already got a fresh deadline after a clock step.
+    rebased: bool,
     /// Transactions of writes still waiting for their answer.
     ///
     /// Kept so that a device **refusing** a write is reported rather than
@@ -223,56 +170,78 @@ pub struct Registers {
     /// otherwise be dropped on the floor, and everything above would go on
     /// believing a compressor had been turned round.
     written: Vec<(u16, u16)>,
-    /// The next point to read this round.
-    next: usize,
+    /// The reads of this round that were answered or are still to ask.
+    round: Option<Round>,
+    /// The last round held no value, and that has been said.
+    empty: bool,
     next_transaction: u16,
-    /// The measurement being assembled from this round's points.
-    partial: Option<Measurement>,
-    connected: Option<bool>,
-    vehicle_capacity_wh: Option<f64>,
     events: Vec<DriverEvent>,
     due: Option<OffsetDateTime>,
 }
+
+/// One pass over the device.
+#[derive(Debug)]
+struct Round {
+    at: OffsetDateTime,
+    reads: Vec<Read>,
+    /// How many of `reads` are done.
+    done: usize,
+    answers: Answers,
+}
+
+/// How long a device that is not the right one is left alone.
+///
+/// Whoever is there may be somebody else's, and nothing gets better by asking
+/// it every second. A minute is soon enough to notice the cable was moved back.
+const ASK_AGAIN: Duration = Duration::minutes(1);
 
 impl Registers {
     /// A device on `unit` behind a Modbus TCP gateway, read as `points`.
     ///
     /// # Errors
-    /// [`DriverError::Unsupported`] where `points` is empty — a driver with no
-    /// points would connect, poll nothing and report a device that is perfectly
-    /// reachable and says nothing, which is the one failure this workspace keeps
-    /// finding in itself.
+    /// [`DriverError::Unsupported`] where the points are not a map: see
+    /// [`Map::new`].
     pub fn new(
         asset: AssetId,
         unit: u8,
         cadence: Cadence,
         points: Vec<Point>,
     ) -> Result<Self, DriverError> {
-        if points.is_empty() {
-            return Err(DriverError::Unsupported(format!(
-                "the register map for `{asset}` names no points, so this driver \
-                 would poll nothing and report a device that says nothing"
-            )));
-        }
-        Ok(Self {
+        let map = Map::new(points)
+            .map_err(|why| DriverError::Unsupported(format!("`{asset}`: {why}")))?;
+        Ok(Self::reading(asset, unit, cadence, map))
+    }
+
+    /// A device read through a finished `map`.
+    #[must_use]
+    pub fn reading(asset: AssetId, unit: u8, cadence: Cadence, map: Map) -> Self {
+        Self {
             asset,
             unit,
             cadence,
-            points,
+            map,
+            check: None,
+            checked: false,
             writes: Vec::new(),
             written: Vec::new(),
             link: LinkState::Down,
             wire: frame::Wire::default(),
             outbox: Vec::new(),
             pending: None,
-            next: 0,
+            rebased: false,
+            round: None,
+            empty: false,
             next_transaction: 1,
-            partial: None,
-            connected: None,
-            vehicle_capacity_wh: None,
             events: Vec::new(),
             due: None,
-        })
+        }
+    }
+
+    /// The same device, believed only once it has stated what `check` asks.
+    #[must_use]
+    pub fn checking(mut self, check: Check) -> Self {
+        self.check = Some(check);
+        self
     }
 
     /// The same device, with the registers a command may write.
@@ -290,7 +259,7 @@ impl Registers {
         t
     }
 
-    /// Ask for the point at `index`.
+    /// Ask for the round's next read. `false` where none is left.
     ///
     /// One point per request rather than one read spanning several. Coalescing
     /// is the obvious optimisation and it is wrong here: a vendor map is sparse
@@ -298,41 +267,121 @@ impl Registers {
     /// crosses an unimplemented register with an exception, and the reply
     /// carries no way to say which register was the problem, so one bad number
     /// in the file would silently cost every point that shares its block.
-    fn ask(&mut self, index: usize, now: OffsetDateTime) {
-        let Some(point) = self.points.get(index).copied() else {
-            return;
-        };
-        let transaction = self.transaction();
-        // A point whose words run past address 65535 cannot be read; the map
-        // is wrong, and the point is skipped as a refused one would be.
-        let Ok(request) = Request::read(
-            transaction,
-            self.unit,
-            point.space,
-            point.register,
-            point.word.registers(),
-        ) else {
-            return;
-        };
-        self.outbox.push(request);
-        self.pending = Some((transaction, index, now));
+    fn ask(&mut self, now: OffsetDateTime) -> bool {
+        while let Some(read) = self
+            .round
+            .as_ref()
+            .and_then(|r| r.reads.get(r.done).copied())
+        {
+            let transaction = self.transaction();
+            if let Ok(request) =
+                Request::read(transaction, self.unit, read.space, read.address, read.count)
+            {
+                self.outbox.push(request);
+                self.pending = Some((transaction, now));
+                self.rebased = false;
+                return true;
+            }
+            // A read the protocol cannot carry is one the device never answers.
+            if let Some(round) = &mut self.round {
+                round.done += 1;
+            }
+        }
+        false
     }
 
-    /// Start a fresh round.
+    /// Start a fresh round: what the device is, where that is still to be
+    /// settled, and its values otherwise.
     fn poll(&mut self, now: OffsetDateTime) {
-        self.next = 0;
-        self.partial = Some(Measurement::at(now));
-        self.connected = None;
-        self.vehicle_capacity_wh = None;
-        self.ask(0, now);
+        let reads = match &self.check {
+            Some(check) if !self.checked => check.reads(),
+            _ => self.map.reads(),
+        };
+        self.round = Some(Round {
+            at: now,
+            reads,
+            done: 0,
+            answers: Answers::new(),
+        });
+        self.due = None;
+        let _ = self.ask(now);
     }
 
-    /// Fold one answer in and ask for the next point, or publish the round.
-    fn absorb(&mut self, response: &Response, now: OffsetDateTime) {
+    /// Say the link changed, once.
+    fn set_link(&mut self, state: LinkState) {
+        if self.link != state {
+            self.link = state;
+            self.events.push(DriverEvent::Link(state));
+        }
+    }
+
+    /// Every read of the round is answered.
+    fn finish(&mut self, now: OffsetDateTime) -> Result<(), DriverError> {
+        let Some(round) = self.round.take() else {
+            return Ok(());
+        };
+        if let Some(check) = &self.check
+            && !self.checked
+        {
+            if let Err(why) = check.judge(&round.answers) {
+                let stated = check.stated(&round.answers);
+                self.set_link(LinkState::Stale);
+                if stated {
+                    self.due = Some(now + ASK_AGAIN);
+                    return Err(DriverError::Refused(why));
+                }
+                // Asked again like any other poll, and said once.
+                self.due = Some(now + self.cadence.poll);
+                let news = !self.empty;
+                self.empty = true;
+                return if news {
+                    Err(DriverError::Refused(why))
+                } else {
+                    Ok(())
+                };
+            }
+            self.checked = true;
+            self.poll(now);
+            return Ok(());
+        }
+        self.due = Some(now + self.cadence.poll);
+        let reading = self.map.fold(&round.answers, round.at);
+        // A device that answers and says nothing has not been heard. Reported
+        // as a measurement it would look alive on every screen.
+        let empty = reading.is_empty();
+        let news = empty && !self.empty;
+        self.empty = empty;
+        if news {
+            return Err(DriverError::Refused(
+                "none of the registers read holds a value".into(),
+            ));
+        }
+        if !empty {
+            self.set_link(LinkState::Up);
+            self.report(&reading);
+        }
+        Ok(())
+    }
+
+    fn report(&mut self, reading: &Reading) {
+        let measurement = reading.measurement;
+        if let Some(connected) = reading.connected {
+            self.events.push(DriverEvent::Vehicle(VehiclePresence {
+                connected,
+                soc: measurement.soc.filter(|_| connected).map(Soc::fraction),
+                capacity_wh: reading.capacity_wh.filter(|_| connected),
+                at: measurement.at,
+            }));
+        }
+        self.events.push(DriverEvent::Measured(measurement));
+    }
+
+    /// Take one answer and ask for the next point, or publish the round.
+    fn absorb(&mut self, response: &Response, now: OffsetDateTime) -> Result<(), DriverError> {
         // A write's answer first, because it is the one that arrives with no
         // read outstanding and would otherwise fall through every branch below.
         if response.unit != self.unit {
-            return;
+            return Ok(());
         }
         if let Some(i) = self
             .written
@@ -362,60 +411,29 @@ impl Registers {
                 at: now,
                 detail,
             }));
-            return;
+            return Ok(());
         }
-        let Some((transaction, index, _)) = self.pending else {
-            return;
+        let Some((transaction, _)) = self.pending else {
+            return Ok(());
         };
         if response.transaction != transaction {
-            return;
+            return Ok(());
         }
         self.pending = None;
-        if let ResponseBody::Registers(words) = &response.body {
-            // A point the device refuses is left absent rather than defaulted:
-            // every field is an `Option` precisely so a driver can say "this one
-            // did not arrive" instead of saying nought.
-            if let (Some(point), Some(into)) = (self.points.get(index), self.partial.as_mut())
-                && let Some(raw) = point.word.read(words)
+        if let Some(round) = &mut self.round {
+            // A read the device refuses is left out: "this one did not arrive"
+            // is not nought.
+            if let (ResponseBody::Registers(words), Some(read)) =
+                (&response.body, round.reads.get(round.done))
             {
-                let value = raw * point.scale;
-                match point.field {
-                    Field::VehicleConnected => {
-                        self.connected = match value {
-                            0.0 => Some(false),
-                            1.0 => Some(true),
-                            _ => None,
-                        };
-                    }
-                    Field::VehicleCapacityWh => {
-                        self.vehicle_capacity_wh =
-                            (value.is_finite() && value > 0.0).then_some(value);
-                    }
-                    Field::EnergyIn => {
-                        into.energy_in = (value.is_finite() && value >= 0.0)
-                            .then(|| ems_core::prelude::Energy::new(value));
-                    }
-                    Field::Power => into.power = Some(Power::new(value)),
-                    Field::TemperatureC => into.temperature_c = Some(value),
-                    Field::Soc => into.soc = Soc::new(value).ok(),
-                }
+                round.answers.insert(*read, words.clone());
             }
+            round.done += 1;
         }
-        let next = index + 1;
-        if next < self.points.len() {
-            self.next = next;
-            self.ask(next, now);
-        } else if let Some(measurement) = self.partial.take() {
-            if let Some(connected) = self.connected {
-                self.events.push(DriverEvent::Vehicle(VehiclePresence {
-                    connected,
-                    soc: measurement.soc.filter(|_| connected).map(Soc::fraction),
-                    capacity_wh: self.vehicle_capacity_wh.filter(|_| connected),
-                    at: measurement.at,
-                }));
-            }
-            self.events.push(DriverEvent::Measured(measurement));
-            self.due = Some(now + self.cadence.poll);
+        if self.ask(now) {
+            Ok(())
+        } else {
+            self.finish(now)
         }
     }
 }
@@ -440,10 +458,11 @@ impl Driver for Registers {
     fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
         match self.wire.receive(bytes) {
             Ok(answers) => {
+                let mut result = Ok(());
                 for response in answers {
-                    self.absorb(&response, now);
+                    result = result.and(self.absorb(&response, now));
                 }
-                Ok(())
+                result
             }
             Err(error) => {
                 // The stream is no longer trustworthy: a frame boundary that
@@ -451,7 +470,8 @@ impl Driver for Registers {
                 // every byte after it would be decoded against the wrong
                 // offset.
                 self.pending = None;
-                self.partial = None;
+                self.round = None;
+                self.due = Some(now + self.cadence.poll);
                 Err(DriverError::Malformed(error.to_string()))
             }
         }
@@ -466,11 +486,11 @@ impl Driver for Registers {
         // reports a write that never happened.
         self.written.clear();
         self.pending = None;
-        self.partial = None;
-        if self.link != state {
-            self.link = state;
-            self.events.push(DriverEvent::Link(state));
-        }
+        self.round = None;
+        // Another device may be at the address by now.
+        self.checked = false;
+        self.empty = false;
+        self.set_link(state);
         if state == LinkState::Up {
             self.poll(now);
         } else {
@@ -485,24 +505,40 @@ impl Driver for Registers {
         // reporting the third, which is a different fault from a slow one.
         // See `stepped_back`: a step back must not leave a request that never
         // expires or a poll that is an hour away.
+        let interval = if self.check.is_some() && !self.checked {
+            self.cadence.poll.max(ASK_AGAIN)
+        } else {
+            self.cadence.poll
+        };
         if self
             .due
-            .is_some_and(|due| super::stepped_back(due, now, self.cadence.poll))
+            .is_some_and(|due| super::stepped_back(due, now, interval))
         {
             self.due = Some(now);
         }
-        if let Some((_, _, sent)) = self.pending
+        if let Some((_, sent)) = &mut self.pending
+            && !self.rebased
+            && super::leapt_forward(*sent, now, self.cadence.timeout)
+        {
+            *sent = now;
+            self.rebased = true;
+        }
+        if let Some((_, sent)) = self.pending
             && (now - sent >= self.cadence.timeout || sent > now)
         {
             self.pending = None;
-            self.partial = None;
+            self.round = None;
+            self.checked = false;
             if self.link == LinkState::Up {
-                self.link = LinkState::Stale;
-                self.events.push(DriverEvent::Link(LinkState::Stale));
+                self.set_link(LinkState::Stale);
             }
             self.due = Some(now + self.cadence.poll);
         }
-        if self.pending.is_none() && self.due.is_some_and(|due| now >= due) && self.link.is_usable()
+        // Stale is a device to ask again, not one to give up: the connection is
+        // still there, and nothing but the next answer ends the silence.
+        if self.pending.is_none()
+            && self.due.is_some_and(|due| now >= due)
+            && matches!(self.link, LinkState::Up | LinkState::Stale)
         {
             self.poll(now);
         }
@@ -549,7 +585,7 @@ impl Driver for Registers {
 
     fn poll_deadline(&self) -> Option<OffsetDateTime> {
         match self.pending {
-            Some((_, _, sent)) => Some(sent + self.cadence.timeout),
+            Some((_, sent)) => Some(sent + self.cadence.timeout),
             None => self.due,
         }
     }
@@ -557,8 +593,10 @@ impl Driver for Registers {
 
 #[cfg(test)]
 mod tests {
+    use super::super::frame::Space;
     use super::*;
-    use ems_core::prelude::ThermalMode;
+    use crate::Measurement;
+    use ems_core::prelude::{Power, ThermalMode};
     use time::macros::datetime;
 
     const START: OffsetDateTime = datetime!(2026-01-15 08:00:00 UTC);
@@ -579,15 +617,19 @@ mod tests {
                 space: Space::Input,
                 register: 507,
                 word: Word::S16,
+                order: Order::Big,
                 scale: 0.1,
                 field: Field::TemperatureC,
+                direction: None,
             },
             Point {
                 space: Space::Holding,
                 register: 2_240,
                 word: Word::U32,
+                order: Order::Big,
                 scale: 1.0,
                 field: Field::Power,
+                direction: None,
             },
         ]
     }
@@ -674,6 +716,19 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_that_steps_forward_gives_a_request_one_fresh_deadline() {
+        let mut d = driver();
+        d.on_link(LinkState::Up, at(0));
+        assert!(d.poll_transmit().is_some(), "the first read went out");
+        d.on_timeout(at(3600));
+        assert_eq!(d.link, LinkState::Up, "not silent: the clock moved");
+        let deadline = d.poll_deadline().expect("a fresh deadline");
+        assert_eq!(deadline, at(3600) + Cadence::default().timeout);
+        d.on_timeout(deadline);
+        assert_eq!(d.link, LinkState::Stale);
+    }
+
+    #[test]
     fn each_point_is_read_from_the_space_it_was_declared_in() {
         // Holding and input registers are separately addressed, so a device that
         // implements both keeps different values at the same number in each.
@@ -706,32 +761,6 @@ mod tests {
         out.push(1);
         out.extend_from_slice(&pdu);
         out
-    }
-
-    #[test]
-    fn the_word_order_of_a_thirty_two_bit_value_is_declared_and_not_assumed() {
-        // The single most common way a register map is read wrongly and still
-        // looks plausible. 1,8 kW read the other way round is 117 964 800 W —
-        // which a guard would treat as a household drawing a hundred megawatts,
-        // and which no bounds check would call impossible in the way a negative
-        // temperature is impossible.
-        assert_eq!(Word::U32.read(&[0, 1_800]), Some(1_800.0));
-        assert_eq!(Word::U32Swapped.read(&[1_800, 0]), Some(1_800.0));
-        assert_eq!(Word::U32.read(&[1_800, 0]), Some(117_964_800.0));
-
-        // And a negative one, which is how a vendor reports export.
-        assert_eq!(Word::S16.read(&[0xFFFF]), Some(-1.0));
-        assert_eq!(Word::S32.read(&[0xFFFF, 0xF8F8]), Some(-1_800.0));
-        assert_eq!(Word::S32Swapped.read(&[0xF8F8, 0xFFFF]), Some(-1_800.0));
-    }
-
-    #[test]
-    fn a_value_whose_registers_did_not_all_arrive_is_absent_rather_than_half_read() {
-        // A short answer to a 32-bit read. Taking the one register that came is
-        // a number three orders of magnitude out; every field is an `Option`
-        // precisely so a driver can say "this did not arrive".
-        assert_eq!(Word::U32.read(&[7]), None);
-        assert_eq!(Word::U32.read(&[]), None);
     }
 
     #[test]
@@ -769,7 +798,7 @@ mod tests {
         d.on_bytes(&reply, at(0)).expect("a frame");
         let _ = d.poll_transmit();
 
-        d.on_timeout(at(30));
+        d.on_timeout(at(0) + Cadence::default().timeout);
         assert!(
             measurements(&mut d).is_empty(),
             "half a round is not a measurement"
@@ -780,6 +809,120 @@ mod tests {
             "and a device that stopped answering mid-round is one the guard has \
              to stop believing"
         );
+    }
+
+    /// One lost answer must not end a device's readings for as long as its
+    /// socket stays open.
+    #[test]
+    fn a_device_that_went_quiet_is_asked_again_and_comes_back() {
+        let mut d = driver();
+        d.on_link(LinkState::Up, at(0));
+        let _ = d.poll_transmit();
+        d.on_timeout(at(5));
+        assert_eq!(d.link, LinkState::Stale);
+        d.on_timeout(at(6));
+        for words in [&[213][..], &[0, 1_800]] {
+            let reply = answer(&mut d, words);
+            d.on_bytes(&reply, at(6)).expect("a frame");
+        }
+        assert_eq!(d.link, LinkState::Up);
+        assert_eq!(measurements(&mut d).len(), 1);
+    }
+
+    #[test]
+    fn a_round_without_a_single_value_is_not_a_measurement_and_is_said_once() {
+        let mut d = driver();
+        d.on_link(LinkState::Up, at(0));
+        let mut said = 0;
+        for round in 0..3 {
+            for words in [&[0x8000][..], &[0xFFFF, 0xFFFF]] {
+                let reply = answer(&mut d, words);
+                said += usize::from(d.on_bytes(&reply, at(round)).is_err());
+            }
+            d.on_timeout(at(round + 1));
+        }
+        assert_eq!(said, 1);
+        assert_eq!(measurements(&mut d), []);
+    }
+
+    fn checked() -> Registers {
+        driver().checking(Check {
+            expected: "a WP 12".into(),
+            model: super::super::map::ModelRule::Code {
+                read: Read {
+                    space: Space::Input,
+                    address: 1,
+                    count: 1,
+                },
+                known: [(12, "WP 12".to_owned())].into(),
+            },
+            presence: None,
+        })
+    }
+
+    #[test]
+    fn nothing_is_measured_before_the_device_has_said_what_it_is() {
+        let mut d = checked();
+        d.on_link(LinkState::Up, at(0));
+        let reply = answer(&mut d, &[99]);
+        let refused = d.on_bytes(&reply, at(0)).expect_err("another device");
+        assert!(refused.to_string().contains("WP 12"), "{refused}");
+        assert_eq!(d.link, LinkState::Stale);
+        d.on_timeout(at(30));
+        assert!(d.poll_transmit().is_none(), "it is left alone for a minute");
+
+        d.on_timeout(at(60));
+        for words in [&[12][..], &[213], &[0, 1_800]] {
+            let reply = answer(&mut d, words);
+            d.on_bytes(&reply, at(60)).expect("the right one");
+        }
+        assert_eq!(measurements(&mut d).len(), 1);
+        assert_eq!(d.link, LinkState::Up);
+
+        // The same after a reconnect: who is there is asked anew.
+        d.on_link(LinkState::Down, at(61));
+        d.on_link(LinkState::Up, at(62));
+        let reply = answer(&mut d, &[99]);
+        assert!(d.on_bytes(&reply, at(62)).is_err());
+        assert_eq!(measurements(&mut d), []);
+    }
+
+    /// A busy device has not said it is another one, and a minute without its
+    /// meter is longer than the guard waits for a reading.
+    #[test]
+    fn a_device_too_busy_to_say_what_it_is_is_asked_at_the_next_poll() {
+        let mut d = checked();
+        d.on_link(LinkState::Up, at(0));
+        for (round, errors) in [(0, 1), (1, 0)] {
+            d.on_timeout(at(round));
+            let sent = d.poll_transmit().expect("asked again");
+            let busy = [sent[0], sent[1], 0, 0, 0, 3, sent[6], sent[7] | 0x80, 0x06];
+            let said = usize::from(d.on_bytes(&busy, at(round)).is_err());
+            assert_eq!(said, errors, "said once");
+        }
+        d.on_timeout(at(2));
+        for words in [&[12][..], &[213], &[0, 1_800]] {
+            let reply = answer(&mut d, words);
+            d.on_bytes(&reply, at(2)).expect("the right one");
+        }
+        assert_eq!(measurements(&mut d).len(), 1);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_misspelt_key_is_refused_and_named() {
+        let point = |text: &str| serde_json::from_str::<Point>(text).map_err(|e| e.to_string());
+        assert!(point(r#"{"register":1,"field":"power","scale":0.1}"#).is_ok());
+        let refused = point(r#"{"register":1,"field":"power","scael":0.1}"#).unwrap_err();
+        assert!(refused.contains("scael"), "{refused}");
+        let write = |text: &str| serde_json::from_str::<Write>(text).map_err(|e| e.to_string());
+        let mode = write(r#"{"register":1,"command":"thermal_mode","heat":1,"cool":2}"#);
+        let back = serde_json::to_string(&mode.unwrap()).unwrap();
+        assert!(write(&back).is_ok(), "{back}");
+        let refused = write(r#"{"register":1,"command":"thermal_mode","heat":1,"kool":2}"#);
+        assert!(refused.unwrap_err().contains("kool"));
+        let refused = write(r#"{"register":1,"command":"on_off","on":1}"#);
+        assert!(refused.unwrap_err().contains("on and off"));
     }
 
     /// The same map, able to turn a reversible unit round.
@@ -874,7 +1017,8 @@ mod tests {
                     body: ResponseBody::WriteAccepted { address, count },
                 },
                 at(1),
-            );
+            )
+            .unwrap();
             assert!(
                 matches!(d.poll_event(), Some(DriverEvent::Command(outcome)) if outcome.accepted == accepted)
             );

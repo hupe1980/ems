@@ -38,8 +38,6 @@ pub struct HistdSettings {
     /// forwarding nothing, which is a household with no fleet rather than a
     /// fault.
     pub url: Option<String>,
-    /// Which site the fleet knows this household as.
-    pub site: Option<String>,
     /// The bearer token, or an `env:`/`file:` reference to it.
     ///
     /// A credential in a configuration file is one in an image, in a backup and
@@ -75,7 +73,7 @@ impl HistdSettings {
     /// Whether anything is configured to forward to.
     #[must_use]
     pub fn is_configured(&self) -> bool {
-        self.url.is_some() && self.site.is_some()
+        self.url.is_some()
     }
 }
 
@@ -224,9 +222,10 @@ impl Outbox {
     /// carries the record a network operator asks about (D85).
     pub fn new(
         settings: &HistdSettings,
+        site: &ems_core::prelude::SiteId,
         http: &ems_service::HttpSettings,
     ) -> anyhow::Result<Option<Self>> {
-        let (Some(url), Some(site)) = (&settings.url, &settings.site) else {
+        let Some(url) = &settings.url else {
             return Ok(None);
         };
         let token = match &settings.token {
@@ -239,7 +238,7 @@ impl Outbox {
         Ok(Some(Self {
             client: ems_service::http::client(ems_service::identity!(), http)?,
             url: url.trim_end_matches('/').to_string(),
-            site: site.clone(),
+            site: site.to_string(),
             token,
             batch: settings.batch.max(1),
         }))

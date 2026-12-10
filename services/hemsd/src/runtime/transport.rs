@@ -1,24 +1,28 @@
-//! One socket, one driver, for as long as the process lives.
+//! One socket and the drivers behind it, for as long as the process lives.
 //!
 //! The drivers are sans-I/O: bytes and a clock in, events and bytes out. This is
-//! the other half — the task that owns a socket, gives its driver the bytes that
-//! arrived, wakes it when nothing did, writes back whatever it produced, and
-//! reconnects when the connection goes.
+//! the other half — the task that owns a socket, gives each driver the bytes
+//! that arrived for it, wakes it when nothing did, writes back whatever it
+//! produced, and reconnects when the connection goes.
+//!
+//! Drivers at the same address share the socket, because a hybrid inverter is
+//! several assets and its communication module takes few connections. What keeps
+//! their requests apart is [`ems_drv::modbus::line::Line`].
 //!
 //! # The loop, and the two things that are easy to get wrong
 //!
 //! ```text
 //! loop {
 //!     socket = connect().await   // backing off, for ever
-//!     registry.on_link(asset, Up, now)
+//!     for each asset: registry.on_link(asset, Up, now)
 //!     loop {
-//!         flush(registry.poll_transmit_of(asset))
+//!         line.push(registry.poll_transmit_of(asset)); socket.write(line.transmit())
 //!         select {
-//!             n = socket.read()             => registry.on_bytes(asset, .., now)
-//!             _ = sleep_until(deadline)     => registry.on_timeout_of(asset, now)
+//!             n = socket.read()         => registry.on_bytes(line.receive(..), now)
+//!             _ = sleep_until(deadline) => registry.on_timeout_of(asset, now)
 //!         }
 //!     }
-//!     registry.on_link(asset, Down, now)
+//!     for each asset: registry.on_link(asset, Down, now)
 //! }
 //! ```
 //!
@@ -44,8 +48,8 @@
 
 use std::sync::Arc;
 
-use ems_core::prelude::AssetId;
 use ems_drv::LinkState;
+use ems_drv::modbus::line::Line;
 use ems_service::Shutdown;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -90,23 +94,28 @@ const MAX_SLEEP: std::time::Duration = std::time::Duration::from_secs(1);
 /// rather than a protocol limit.
 const READ_BUFFER: usize = 8 * 1024;
 
-/// Connect to `address`, run `asset`'s driver against it, and keep doing so.
+/// Connect to the Modbus device at `address`, run its drivers against it, and
+/// keep doing so.
 ///
 /// Returns when `shutdown` is triggered, and not before — there is no error
 /// path, and that is the design rather than an omission: see the module note on
 /// why a household gateway box is not a request that can fail.
-pub async fn tcp(registry: Shared, on: Attached, address: String, shutdown: Shutdown) {
+pub async fn modbus_tcp(registry: Shared, on: Vec<Attached>, address: String, shutdown: Shutdown) {
     reconnecting(registry, on, address, shutdown, BACKOFF).await;
 }
 
 async fn reconnecting(
     registry: Shared,
-    on: Attached,
+    on: Vec<Attached>,
     address: String,
     shutdown: Shutdown,
     schedule: Backoff,
 ) {
-    let Attached { driver, asset } = on;
+    let assets = on
+        .iter()
+        .map(|a| a.asset.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut backoff = schedule.min;
     loop {
         if shutdown.is_triggered() {
@@ -124,11 +133,11 @@ async fn reconnecting(
                 // a request whose answer the driver is timing, so the delay
                 // lands directly on the control loop's latency.
                 let _ = stream.set_nodelay(true);
-                tracing::info!(%asset, %address, "connected");
+                tracing::info!(%assets, %address, "connected");
                 stream
             }
             Err(error) => {
-                tracing::warn!(%asset, %address, %error, retry_in_s = backoff.as_secs(), "could not connect");
+                tracing::warn!(%assets, %address, %error, retry_in_s = backoff.as_secs(), "could not connect");
                 tokio::select! {
                     () = shutdown.clone().wait() => return,
                     () = tokio::time::sleep(backoff) => {}
@@ -138,17 +147,14 @@ async fn reconnecting(
             }
         };
 
-        if session(&registry, driver, &asset, stream, &shutdown).await {
+        if session(&registry, &on, &assets, stream, &shutdown).await {
             backoff = schedule.min;
         }
-        registry
-            .lock()
-            .await
-            .on_link(driver, LinkState::Down, now());
+        link(&registry, &on, LinkState::Down).await;
         if shutdown.is_triggered() {
             return;
         }
-        tracing::warn!(%asset, %address, "the link went down");
+        tracing::warn!(%assets, %address, "the link went down");
         tokio::select! {
             () = shutdown.clone().wait() => return,
             () = tokio::time::sleep(backoff) => {}
@@ -196,79 +202,108 @@ pub async fn clock_only(registry: Shared, driver: DriverId, shutdown: Shutdown) 
     }
 }
 
+/// Tell every driver on a connection what became of it.
+async fn link(registry: &Shared, on: &[Attached], state: LinkState) {
+    let mut registry = registry.lock().await;
+    for attached in on {
+        registry.on_link(attached.driver, state, now());
+    }
+}
+
 /// One connection, from the handshake to whatever ends it.
 ///
 /// Returns whether the device sent anything, which is what tells a working
 /// device that dropped from one that only accepts and closes.
 async fn session(
     registry: &Shared,
-    driver: DriverId,
-    asset: &AssetId,
+    on: &[Attached],
+    assets: &str,
     mut stream: TcpStream,
     shutdown: &Shutdown,
 ) -> bool {
-    registry.lock().await.on_link(driver, LinkState::Up, now());
+    link(registry, on, LinkState::Up).await;
+    let mut line: Line<DriverId> = Line::new();
     let mut buffer = vec![0_u8; READ_BUFFER];
     let mut heard = false;
 
     loop {
-        // Everything the driver wants to say goes out first, so a driver that
+        // Everything the drivers want to say goes out first, so a driver that
         // has just been woken does not have to wait for the next read to be
         // heard. A write that fails ends the session: the socket is gone and the
-        // bytes the driver produced are lost, which the reconnect will notice
-        // because the driver is told the link dropped.
-        loop {
-            let outgoing = registry.lock().await.poll_transmit_of(driver);
-            let Some(bytes) = outgoing else { break };
+        // bytes the drivers produced are lost, which the reconnect will notice
+        // because they are told the link dropped.
+        let mut deadline = None;
+        {
+            let mut registry = registry.lock().await;
+            for attached in on {
+                while let Some(bytes) = registry.poll_transmit_of(attached.driver) {
+                    line.push(attached.driver, bytes);
+                }
+                deadline = earlier(deadline, registry.deadline_of(attached.driver));
+            }
+        }
+        while let Some(bytes) = line.transmit(now()) {
             if let Err(error) = stream.write_all(&bytes).await {
-                tracing::warn!(%asset, %error, "the write failed");
+                tracing::warn!(%assets, %error, "the write failed");
                 return heard;
             }
         }
-
-        let deadline = registry.lock().await.deadline_of(driver);
-        let wait = Some(wake_in(deadline, now()));
+        let wait = wake_in(earlier(deadline, line.deadline()), now());
 
         tokio::select! {
             biased;
             () = shutdown.clone().wait() => return heard,
             read = stream.read(&mut buffer) => match read {
                 Ok(0) => {
-                    tracing::info!(%asset, "the peer closed the connection");
+                    tracing::info!(%assets, "the peer closed the connection");
                     return heard;
                 }
                 Ok(n) => {
                     heard = true;
-                    let mut guard = registry.lock().await;
-                    if let Err(error) = guard.on_bytes(driver, &buffer[..n], now()) {
-                        // A malformed frame is a device, not an outage: the
-                        // driver has already resynchronised as best it can, and
-                        // dropping the connection for one would turn a noisy
-                        // gateway into a device that is never read at all.
-                        tracing::warn!(%asset, %error, "a frame could not be read");
+                    let answers = match line.receive(&buffer[..n]) {
+                        Ok(answers) => answers,
+                        Err(error) => {
+                            // Where one frame ends and the next begins is lost,
+                            // and only a new connection starts at a boundary.
+                            tracing::warn!(%assets, %error, "the stream is not Modbus TCP any more");
+                            return heard;
+                        }
+                    };
+                    let mut registry = registry.lock().await;
+                    for (driver, frame) in answers {
+                        if let Err(error) = registry.on_bytes(driver, &frame, now()) {
+                            // An answer a driver cannot use is a device, not an
+                            // outage, and dropping the connection for one would
+                            // turn a noisy gateway into a device that is never
+                            // read at all.
+                            let asset = on.iter().find(|a| a.driver == driver).map(|a| &a.asset);
+                            tracing::warn!(asset = asset.map(tracing::field::display), %error, "the answer could not be used");
+                        }
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(%asset, %error, "the read failed");
+                    tracing::warn!(%assets, %error, "the read failed");
                     return heard;
                 }
             },
-            () = sleep_for(wait) => {
-                registry.lock().await.on_timeout_of(driver, now());
+            () = tokio::time::sleep(wait) => {
+                let mut registry = registry.lock().await;
+                for attached in on {
+                    registry.on_timeout_of(attached.driver, now());
+                }
             }
         }
     }
 }
 
-/// Sleep for `wait`, or for ever where a driver has no deadline.
-///
-/// `None` means "only when bytes arrive", which is a legitimate answer for a
-/// device that is purely reactive — and pending for ever is exactly right inside
-/// a `select!` that has a read and a shutdown in its other arms.
-async fn sleep_for(wait: Option<std::time::Duration>) {
-    match wait {
-        Some(d) => tokio::time::sleep(d).await,
-        None => std::future::pending().await,
+/// The earlier of two deadlines, either of which may be missing.
+fn earlier(
+    a: Option<time::OffsetDateTime>,
+    b: Option<time::OffsetDateTime>,
+) -> Option<time::OffsetDateTime> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -302,6 +337,7 @@ fn now() -> time::OffsetDateTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ems_core::prelude::AssetId;
 
     const T: time::OffsetDateTime = time::macros::datetime!(2026-05-15 12:00:00 UTC);
 
@@ -398,7 +434,7 @@ mod tests {
         let (shutdown, trigger) = Shutdown::channel();
         let task = tokio::spawn(reconnecting(
             Arc::new(Mutex::new(registry)),
-            Attached { driver, asset },
+            vec![Attached { driver, asset }],
             address,
             shutdown,
             schedule,
@@ -467,5 +503,76 @@ mod tests {
 
         // Without the reset the fifth wait would be 320 ms.
         assert!(gaps.iter().all(|gap| *gap < ms(250)), "{gaps:?}");
+    }
+
+    /// SR-222: two units behind one address, one of them dead. They share one
+    /// connection, and the living one is never reported silent for the other.
+    #[tokio::test]
+    async fn a_dead_unit_does_not_silence_its_neighbour_on_one_connection() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let address = listener.local_addr().expect("bound");
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&connections);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    // Answers as unit 1 and says nothing to any other.
+                    let mut device = ems_drv::testing::FakeRegisters::sungrow_sh();
+                    let mut request = [0u8; 12];
+                    while socket.read_exact(&mut request).await.is_ok() {
+                        let _ = socket.write_all(&device.respond(&request)).await;
+                    }
+                });
+            }
+        });
+        let driver = |asset: &str, unit: u8| {
+            format!(
+                "[[drivers]]\nkind = \"profile\"\nprofile = \"sungrow-sh\"\nasset = \"{asset}\"\n\
+                 address = \"{address}\"\nunit = {unit}\npoll_ms = 100\ntimeout_ms = 1000\n"
+            )
+        };
+        let settings: crate::Settings = toml::from_str(&format!(
+            "mode = \"shadow\"\nexternal_limit_controller = \"Steuerbox\"\n\
+             store_path = \"shadow.redb\"\n{}{}",
+            driver("netzanschluss-zaehler", 1),
+            driver("battery", 9)
+        ))
+        .expect("a configuration");
+        let running = crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())
+            .expect("a household");
+        let (shutdown, trigger) = Shutdown::channel();
+        let mut tasks =
+            crate::runtime::start_modbus(&settings, &running, &shutdown).expect("transports");
+        let (meter, battery) = (
+            AssetId::new("netzanschluss-zaehler").expect("an id"),
+            AssetId::new("battery").expect("an id"),
+        );
+        let power = async |asset: &AssetId| {
+            let observed = running
+                .registry
+                .lock()
+                .await
+                .observe(None, time::OffsetDateTime::now_utc());
+            observed.state.asset(asset).and_then(|m| m.power)
+        };
+        let begun = tokio::time::Instant::now();
+        while power(&meter).await.is_none() {
+            assert!(begun.elapsed().as_secs() < 10, "the living unit never read");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // Several rounds of the dead one's silence.
+        for _ in 0..60 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(power(&meter).await.is_some(), "silenced by its neighbour");
+        }
+        assert!(power(&battery).await.is_none());
+        assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
+        trigger.trigger();
+        while tasks.join_next().await.is_some() {}
     }
 }

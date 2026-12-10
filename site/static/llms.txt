@@ -1,0 +1,44 @@
+# ems
+
+> Open-source energy management for homes, buildings and industry in Germany. Applies § 14a EnWG limits, plans EV charging and storage, and runs locally.
+
+ems is experimental (pre-1.0), written in Rust and licensed MIT OR Apache-2.0. The order of authority is fixed: guard (grid limits, fuses), arbiter, planner. No AI model sets a device, a limit or a schedule. EEBUS is tested with simulated peers and is not certified.
+
+- [Home page and FAQ](https://hupe1980.github.io/ems/): What ems does, with browser simulators
+- [All guides](https://hupe1980.github.io/ems/docs/): Guides to ems, the open-source energy manager for Germany: run a gateway, connect inverters and meters, and apply § 14a EnWG and § 9 EEG.
+
+## Start
+
+- [Getting started](https://hupe1980.github.io/ems/docs/getting-started/): Run the home, building or industrial demo, validate a configuration and check a gateway.
+- [Using the household gateway](https://hupe1980.github.io/ems/docs/household/): Read live power, set EV charging and hot-water goals, inspect receipts, and commission the household gateway with a meter or hybrid inverter.
+- [German grid fundamentals](https://hupe1980.github.io/ems/docs/background/): What § 14a EnWG, the Steuerbox, Modul 1 to 3, § 9 and § 51 EEG, dynamic tariffs and MiSpeL mean for a home with solar, a battery or a wallbox.
+
+## Control and metering
+
+- [Edge architecture](https://hupe1980.github.io/ems/docs/architecture/): How the guard, arbiter and planner share control on the gateway, and why it keeps working offline.
+- [Energy units and site model](https://hupe1980.github.io/ems/docs/domain-model/): Read power signs, quarter-hour intervals, electrical topology and device limits.
+- [German grid rules](https://hupe1980.github.io/ems/docs/grid-rules/): How the gateway applies § 14a EnWG and § 9 EEG limits, prices feed-in under § 51 EEG, records reductions and accounts for MiSpeL and shared energy.
+- [Tariffs and prices](https://hupe1980.github.io/ems/docs/tariffs/): How dynamic tariffs, network charges with § 14a Modul 3, levies and feed-in prices make up the price the planner and the settlement use.
+- [Household energy planner](https://hupe1980.github.io/ems/docs/optimizer/): How the planner schedules EV charging, battery storage and heat pumps within household goals and grid limits.
+- [Household energy forecasts](https://hupe1980.github.io/ems/docs/forecasting/): How the gateway forecasts PV output and household demand, and how to read its forecast scores.
+- [S2 flexibility and external managers](https://hupe1980.github.io/ems/docs/flexibility/): Connect a manager, inspect an asset’s flexibility and follow an instruction through execution.
+- [Devices and drivers](https://hupe1980.github.io/ems/docs/devices/): Connect hybrid inverters, SunSpec and Modbus meters, M-Bus heat meters, EEBUS devices and OPC UA meters, and find out why a reading is missing.
+
+## Integration and operations
+
+- [Simulation and meter replay](https://hupe1980.github.io/ems/docs/simulation/): Test a household gateway with virtual devices, replay OCPP charging limits and community shares, and check an industrial dispatch against its meter.
+- [Fleet services](https://hupe1980.github.io/ems/docs/services/): Choose the service for prices, weather, site records, gateway enrolment or fleet monitoring.
+- [Agents and MCP](https://hupe1980.github.io/ems/docs/agents/): Connect read-only MCP clients to fleet services and review advisory proposals with scoped credentials.
+- [Gateway and fleet security](https://hupe1980.github.io/ems/docs/security/): Verify device identity, configure TLS and access tokens, and check release provenance.
+- [Edge API reference](https://hupe1980.github.io/ems/docs/api/): Household HTTP routes, credentials, CloudEvents webhooks and OpenAPI, plus the read-only building and industrial demo endpoints.
+- [Writing a service on the shell](https://hupe1980.github.io/ems/docs/service-shell/): Build your own daemon on ems-service: configuration, health, metrics, background tasks, MCP and shutdown on one port.
+
+## Simulators
+
+- [Solar charging at home](https://hupe1980.github.io/ems/solar-charging/): Move the solar surplus and compare one-phase and three-phase EV charging with the household gateway’s wallbox model.
+- [Peak challenge](https://hupe1980.github.io/ems/peak-challenge/): Choose when a 120 kW battery starts in a simulated industrial shift. Compare its projected quarter-hour demand with the original meter close.
+
+## Source
+
+- [Repository](https://github.com/hupe1980/ems): Code, example configurations and changelog
+- [Event schemas](https://github.com/hupe1980/ems/tree/main/schemas/events): JSON Schema of every CloudEvents type

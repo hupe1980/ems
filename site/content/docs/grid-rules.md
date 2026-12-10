@@ -1,9 +1,10 @@
 +++
 title = "German grid rules"
-description = "How the gateway applies import and export limits, records reductions and accounts for shared energy."
+description = "How the gateway applies § 14a EnWG and § 9 EEG limits, prices feed-in under § 51 EEG, records reductions and accounts for MiSpeL and shared energy."
 weight = 6
 
 [extra]
+meta_title = "§ 14a EnWG and § 9 EEG in an energy manager"
 group = "Control and metering"
 +++
 
@@ -53,9 +54,20 @@ An export limit applies at the connection point. For installations subject to th
 
 The applicable statutory rule depends on equipment, commissioning and remuneration. For plants subject to the transitional cap under § 9(2), installation of metering and control equipment and the network operator’s first successful controllability test are distinct conditions. Record the test outcome when configuring the site. [§ 9 EEG](https://www.gesetze-im-internet.de/eeg_2014/__9.html).
 
-### § 51 — one meter, two rules, two clocks
+### § 51: which version governs a roof
 
-A cap restricts how much power a site may export. The negative-price rule concerns remuneration for an eligible interval. The gateway keeps metering date, plant eligibility and controllability-test status separate so it can price an interval independently of the physical limit. [Tariff treatment](@/docs/tariffs.md) · [§ 51 EEG](https://www.gesetze-im-internet.de/eeg_2014/__51.html).
+A cap restricts how much power a site may export. The negative-price rule decides whether a quarter hour with a negative spot price is paid. § 100 EEG keeps a plant on the version of its commissioning date:
+
+| Commissioned | At negative spot prices |
+|---|---|
+| Before 2016 | Paid |
+| 2016 to 2022 | Paid below 500 kW |
+| 2023 to 24.02.2025 | Paid below 400 kW |
+| From 25.02.2025 | Paid below 2 kW. Below 100 kW, paid until the end of the calendar year in which the intelligent metering system is fitted, and unpaid in every negative quarter hour after that |
+
+The gateway reads `commissioned` in `[site.declared.pv]` and `imsys_since` in `[site.para9]`. The controllability test that lifts the § 9 cap is a separate fact and has no effect here. Where a date is missing, `hemsd run --check` and `hemsd doctor` name it, and a negative quarter hour stays unpriced until it is set. A larger plant of an older year loses its support only in long runs of negative hours. The gateway reports that case as unsettled.
+
+The rule comes from [`eeg`](https://docs.rs/eeg). [Tariff treatment](@/docs/tariffs.md) · [§ 51 EEG](https://www.gesetze-im-internet.de/eeg_2014/__51.html) · [§ 100 EEG](https://www.gesetze-im-internet.de/eeg_2014/__100.html).
 
 ## The evidence record
 

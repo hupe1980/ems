@@ -4,6 +4,7 @@ description = "Connect read-only MCP clients to fleet services and review adviso
 weight = 14
 
 [extra]
+meta_title = "Agents and MCP for energy data"
 group = "Integration and operations"
 +++
 

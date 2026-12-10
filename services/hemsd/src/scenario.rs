@@ -1711,7 +1711,7 @@ fn run_with(
     // rather than of the plan — nobody can move a negative auction — and the
     // number that says whether the rule bound at all on a day written around
     // it.
-    let para51_hours = prices.negative_price_slots().len();
+    let para51_hours = prices.unpaid_slots(&tariff);
 
     // The neighbours' roofs, under the same sky as this one — and the meter that
     // watches them. The *same* meter the unmanaged household is given, so the

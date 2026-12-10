@@ -56,134 +56,6 @@
       ],
       "type": "object"
     },
-    "DayKpis": {
-      "additionalProperties": false,
-      "description": "One site's day, as the fleet is told about it.",
-      "properties": {
-        "below_minimum_commanded": {
-          "default": false,
-          "description": "Whether a commanded ceiling went below the minimum the customer is owed,\n`[A1 4.5]`.",
-          "type": "boolean"
-        },
-        "clipped_kwh": {
-          "default": 0.0,
-          "description": "The energy the hardware refused over those ticks, kWh.\n\nThe count says how often; this says whether it mattered. A wallbox\nclipped for one tick at the tail of a slot whose energy is already\ndelivered is a rounding error; one clipped for an hour is a plan built on\na device that does not exist.",
-          "format": "double",
-          "type": "number"
-        },
-        "clipped_ticks": {
-          "default": 0,
-          "description": "Control ticks in which a device could not hold the command it was given.\n\nThe seam between the arbiter and the hardware. A charge point is off or\nabove 6 A with nothing in between, so the arbiter routinely decides a\nvalue a device cannot hold and `ems_device::realisable` resolves it\ncorrectly and **silently**. No property test can report that — every line\nof it behaves exactly as specified — so the day counts it instead.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "control_events": {
-          "default": 0,
-          "description": "How many § 14a control events the day recorded, `[A1 7.2]`.",
-          "format": "uint",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "date": {
-          "description": "Which local day.",
-          "format": "date",
-          "type": "string"
-        },
-        "economics": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Economics"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "What the day cost and what it would have cost unmanaged.\n\n`None` from a box: see [`Economics`]."
-        },
-        "exported_kwh": {
-          "description": "Fed into the grid, kWh.",
-          "format": "double",
-          "type": "number"
-        },
-        "forecast": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ForecastScores"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "How the day's own forecasts scored, where the box scored them.\n\n`None` is a day nobody scored, and it is **not** a day that scored zero.\nA fleet merges these as episodes, so a box that reported an unmeasured\ncoverage as `0.0` would drag every calibration figure toward zero while\nlooking like it had contributed a measurement (D116)."
-        },
-        "foresight_was_perfect": {
-          "default": false,
-          "description": "Whether the planner was shown the weather in advance.\n\nA day with perfect foresight is an upper bound rather than a result, and\na fleet that mixed the two into one saving figure would be publishing a\nnumber no household can reach.",
-          "type": "boolean"
-        },
-        "imported_kwh": {
-          "description": "Drawn from the grid, kWh.",
-          "format": "double",
-          "type": "number"
-        },
-        "minutes_without_a_plan": {
-          "default": 0,
-          "description": "Minutes the arbiter spent with no plan it was willing to follow.\n\nThe seam number that found a defect costing €1,50 a day for the life of\nthe project without violating a single property.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "produced_kwh": {
-          "description": "Produced, kWh.",
-          "format": "double",
-          "type": "number"
-        },
-        "respected_the_grid": {
-          "description": "Whether every § 14a instruction was respected throughout.\n\nAggregated by **counting the falses**, never by averaging. See the module\nnote.",
-          "type": "boolean"
-        },
-        "self_sufficiency": {
-          "description": "The share of consumption the site covered from its own roof and store.\n\nAlways [`self_sufficiency`], never a second arithmetic. A fleet averages\nthese across boxes and simulations alike, and two definitions in one mean\nis a number about nothing.",
-          "format": "double",
-          "type": "number"
-        },
-        "shared_kwh": {
-          "default": 0.0,
-          "description": "Allocated by a § 42c community, kWh.",
-          "format": "double",
-          "type": "number"
-        },
-        "site": {
-          "description": "Which site.",
-          "type": "string"
-        },
-        "worst_feed_in_overshoot_w": {
-          "default": 0.0,
-          "description": "The furthest the Einspeiseleistung ever went over the § 9 EEG ceiling,\nwatts. Zero on a compliant day.\n\n§ 14a has had a compliance answer since the first day this type existed\nand § 9 EEG had none, which is a strange asymmetry to keep: both are\nstatutory limits on the same connection point, both are enforced by the\nsame guard on the same tick, and only one of them was ever checked. A\nfleet could not tell that a roof was feeding in over its cap.\n\nMeasured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG\nsays Leistung. The quarter-hour register a settlement is built from is a\ndifferent and coarser question, and a roof can sit above the statutory\nlimit for minutes inside a slot whose average is under it.\n\nThere is no companion boolean, deliberately:\n[`DayKpis::respected_the_feed_in_ceiling`] derives from this number, so\nthe two cannot disagree. Its § 14a neighbour has one because\n[`DayKpis::respected_the_grid`] is *not* derivable — a `[A1 7.2]` record\ncan be non-compliant for reasons an overshoot in watts does not capture.",
-          "format": "double",
-          "type": "number"
-        },
-        "worst_overshoot_w": {
-          "default": 0.0,
-          "description": "The furthest the netzwirksamer Leistungsbezug ever went over a commanded\nceiling, watts. Zero on a compliant day.",
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "site",
-        "date",
-        "imported_kwh",
-        "exported_kwh",
-        "produced_kwh",
-        "self_sufficiency",
-        "respected_the_grid"
-      ],
-      "type": "object"
-    },
     "Economics": {
       "additionalProperties": false,
       "description": "What a day cost, and what it would have cost with no energy manager.\n\n**Both or neither.** A cost with no baseline is a number with nothing to\ncompare it against, and a baseline is only comparable to a cost the same\nmodel produced. Keeping them together makes the third state — a cost that\nlooks complete beside a missing counterfactual — unrepresentable.\n\nOnly a **simulator** has these. Five of `CostBreakdown`'s six terms are\nmodelled rather than metered — battery wear, curtailment, discomfort, energy\nborrowed from the stores, charge delivered past what was asked for — and the\nbaseline is a counterfactual that has to be re-run. A box on a wall meters\nits energies and its compliance and reports those; it does not publish a\nfigure about its own product that no meter saw (D116).",
@@ -242,64 +114,127 @@
   "additionalProperties": false,
   "description": "What one local day came to, for the fleet",
   "properties": {
-    "data": {
-      "$ref": "#/$defs/DayKpis"
+    "below_minimum_commanded": {
+      "default": false,
+      "description": "Whether a commanded ceiling went below the minimum the customer is owed,\n`[A1 4.5]`.",
+      "type": "boolean"
     },
-    "datacategory": {
-      "const": "standard"
+    "clipped_kwh": {
+      "default": 0.0,
+      "description": "The energy the hardware refused over those ticks, kWh.\n\nThe count says how often; this says whether it mattered. A wallbox\nclipped for one tick at the tail of a slot whose energy is already\ndelivered is a rounding error; one clipped for an hour is a plan built on\na device that does not exist.",
+      "format": "double",
+      "type": "number"
     },
-    "dataclassification": {
-      "const": "confidential"
+    "clipped_ticks": {
+      "default": 0,
+      "description": "Control ticks in which a device could not hold the command it was given.\n\nThe seam between the arbiter and the hardware. A charge point is off or\nabove 6 A with nothing in between, so the arbiter routinely decides a\nvalue a device cannot hold and `ems_device::realisable` resolves it\ncorrectly and **silently**. No property test can report that — every line\nof it behaves exactly as specified — so the day counts it instead.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
     },
-    "datacontenttype": {
-      "const": "application/json"
+    "control_events": {
+      "default": 0,
+      "description": "How many § 14a control events the day recorded, `[A1 7.2]`.",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
     },
-    "dataregulation": {
-      "const": "GDPR"
-    },
-    "dataschema": {
-      "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.reported.json#/properties/data"
-    },
-    "id": {
-      "description": "Unique per `source`; a receiver deduplicates on the pair.",
+    "date": {
+      "description": "Which local day.",
+      "format": "date",
       "type": "string"
     },
-    "partitionkey": {
-      "description": "The site the event is about; events with one key are ordered.",
+    "economics": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Economics"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What the day cost and what it would have cost unmanaged.\n\n`None` from a box: see [`Economics`]."
+    },
+    "exported_kwh": {
+      "description": "Fed into the grid, kWh.",
+      "format": "double",
+      "type": "number"
+    },
+    "forecast": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ForecastScores"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "How the day's own forecasts scored, where the box scored them.\n\n`None` is a day nobody scored, and it is **not** a day that scored zero.\nA fleet merges these as episodes, so a box that reported an unmeasured\ncoverage as `0.0` would drag every calibration figure toward zero while\nlooking like it had contributed a measurement (D116)."
+    },
+    "foresight_was_perfect": {
+      "default": false,
+      "description": "Whether the planner was shown the weather in advance.\n\nA day with perfect foresight is an upper bound rather than a result, and\na fleet that mixed the two into one saving figure would be publishing a\nnumber no household can reach.",
+      "type": "boolean"
+    },
+    "imported_kwh": {
+      "description": "Drawn from the grid, kWh.",
+      "format": "double",
+      "type": "number"
+    },
+    "minutes_without_a_plan": {
+      "default": 0,
+      "description": "Minutes the arbiter spent with no plan it was willing to follow.\n\nThe seam number that found a defect costing €1,50 a day for the life of\nthe project without violating a single property.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "produced_kwh": {
+      "description": "Produced, kWh.",
+      "format": "double",
+      "type": "number"
+    },
+    "respected_the_grid": {
+      "description": "Whether every § 14a instruction was respected throughout.\n\nAggregated by **counting the falses**, never by averaging. See the module\nnote.",
+      "type": "boolean"
+    },
+    "self_sufficiency": {
+      "description": "The share of consumption the site covered from its own roof and store.\n\nAlways [`self_sufficiency`], never a second arithmetic. A fleet averages\nthese across boxes and simulations alike, and two definitions in one mean\nis a number about nothing.",
+      "format": "double",
+      "type": "number"
+    },
+    "shared_kwh": {
+      "default": 0.0,
+      "description": "Allocated by a § 42c community, kWh.",
+      "format": "double",
+      "type": "number"
+    },
+    "site": {
+      "description": "Which site.",
       "type": "string"
     },
-    "source": {
-      "description": "`ems://sites/<site>`",
-      "type": "string"
+    "worst_feed_in_overshoot_w": {
+      "default": 0.0,
+      "description": "The furthest the Einspeiseleistung ever went over the § 9 EEG ceiling,\nwatts. Zero on a compliant day.\n\n§ 14a has had a compliance answer since the first day this type existed\nand § 9 EEG had none, which is a strange asymmetry to keep: both are\nstatutory limits on the same connection point, both are enforced by the\nsame guard on the same tick, and only one of them was ever checked. A\nfleet could not tell that a roof was feeding in over its cap.\n\nMeasured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG\nsays Leistung. The quarter-hour register a settlement is built from is a\ndifferent and coarser question, and a roof can sit above the statutory\nlimit for minutes inside a slot whose average is under it.\n\nThere is no companion boolean, deliberately:\n[`DayKpis::respected_the_feed_in_ceiling`] derives from this number, so\nthe two cannot disagree. Its § 14a neighbour has one because\n[`DayKpis::respected_the_grid`] is *not* derivable — a `[A1 7.2]` record\ncan be non-compliant for reasons an overshoot in watts does not capture.",
+      "format": "double",
+      "type": "number"
     },
-    "specversion": {
-      "const": "1.0"
-    },
-    "subject": {
-      "type": "string"
-    },
-    "time": {
-      "format": "date-time",
-      "pattern": "Z$",
-      "type": "string"
-    },
-    "type": {
-      "const": "de.ems.site.day.reported"
+    "worst_overshoot_w": {
+      "default": 0.0,
+      "description": "The furthest the netzwirksamer Leistungsbezug ever went over a commanded\nceiling, watts. Zero on a compliant day.",
+      "format": "double",
+      "type": "number"
     }
   },
   "required": [
-    "specversion",
-    "id",
-    "source",
-    "type",
-    "time",
-    "datacontenttype",
-    "dataschema",
-    "partitionkey",
-    "dataclassification",
-    "data",
-    "dataregulation",
-    "datacategory"
+    "site",
+    "date",
+    "imported_kwh",
+    "exported_kwh",
+    "produced_kwh",
+    "self_sufficiency",
+    "respected_the_grid"
   ],
   "title": "de.ems.site.day.reported",
   "type": "object"

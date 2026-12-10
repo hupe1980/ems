@@ -8,10 +8,11 @@ The `ems-core` types the API takes and returns, such as `AssetId`, `Power`, `Mea
 |---|---|
 | `mbus` | A configured mbus-kit `Readout` for the commissioned wired heat meter, and the exact cumulative thermal Wh across its telegrams. `frame_of` cuts one frame out of a reply and refuses two meters answering at once; `explain` maps what mbus-kit heard on the line to a silent, garbled or foreign meter |
 | `modbus` | SunSpec and vendor register drivers, with read-only RTU framing for serial meters |
+| `profiles` | Device profiles as data (`profiles/*.toml`): which registers of a hybrid inverter are the grid connection, the roof and the battery, what identifies it, and the document they come from. `Profile::driver` builds the driver, `Recording` replays a real device |
 | `eebus` | SHIP/SPINE household and grid-control drivers |
 | `ocpp` | Read OCPP 1.6J station inlet power and transaction-scoped outlet energy |
 | `matter` | Map signed appliance power for the household gateway |
-| `testing` | `testing::FakeSunSpec`: a SunSpec device behind Modbus TCP framing that records every function code. This crate's own tests run on it. |
+| `testing` | `testing::FakeSunSpec` and `testing::FakeRegisters`: devices behind Modbus TCP framing that record every function code. This crate's own tests run on them. |
 
 ```mermaid
 sequenceDiagram
@@ -25,7 +26,9 @@ sequenceDiagram
   R->>D: command(&Command, now)
 ```
 
-A battery's state of charge comes from model 802, or from model 124's `ChaState` where 802 is absent. A device with 124 and no inverter model is discovered as a battery. A hybrid inverter that publishes 103 and 124 stays an inverter and still reports the state of charge.
+A battery's state of charge comes from model 802, or from model 124's `ChaState` where 802 is absent. A device with 124 and no inverter model is discovered as a battery. A hybrid inverter that publishes 103 and 124 stays an inverter. `SunSpec::reading_as(Kind)` gives each asset of one device its own driver, which reports only what belongs to that asset.
+
+Drivers of one device share its connection through `modbus::line::Line`: one request at a time, writes first, and each answer only to the driver that asked.
 
 To prove that an adapter only reads, run it against the fake:
 

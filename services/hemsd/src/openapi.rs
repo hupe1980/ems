@@ -142,18 +142,6 @@ pub fn roof_health(_: &mut SchemaGenerator) -> Schema {
     })
 }
 
-/// What a SunSpec device says it is: [`ems_drv::modbus::probe::Identity`].
-pub fn sunspec_identity(_: &mut SchemaGenerator) -> Schema {
-    json_schema!({
-        "type": ["object", "null"],
-        "required": ["base", "inverter_model", "has_immediate_controls", "connection_meter", "storage_meter", "manufacturer", "model", "version", "serial"],
-        "properties": {
-            "base": { "type": "integer" }, "inverter_model": { "type": ["integer", "null"] }, "has_immediate_controls": { "type": "boolean" }, "connection_meter": { "type": "boolean" }, "storage_meter": { "type": "boolean" }, "manufacturer": { "type": "string" }, "model": { "type": "string" },
-            "version": { "type": "string" }, "serial": { "type": "string" }
-        }
-    })
-}
-
 const NO_STORE: &str = "This box keeps no store";
 const WINDOW: &[(&str, &str)] = &[
     ("from", "first day, `YYYY-MM-DD`"),
@@ -1421,6 +1409,10 @@ mod tests {
             https_fingerprint: None,
             roof: None,
             levies_year: Some(2027),
+            levy_reserved: Some(crate::home::ReservedLevy {
+                year: 2027,
+                ct_per_kwh: rust_decimal::Decimal::ONE,
+            }),
         })
         .expect("a document");
         let fields = sample.as_object().expect("an object");

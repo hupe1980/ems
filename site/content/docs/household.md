@@ -1,9 +1,10 @@
 +++
 title = "Using the household gateway"
-description = "Read live power, set charging and hot-water goals, inspect receipts and commission the gateway."
+description = "Read live power, set EV charging and hot-water goals, inspect receipts, and commission the household gateway with a meter or hybrid inverter."
 weight = 2
 
 [extra]
+meta_title = "Household energy manager guide"
 group = "Start"
 +++
 
@@ -191,21 +192,25 @@ record is a download first and a QR code as the shortcut; anyone holding the
 box's SKI can [verify it](@/docs/api.md).
 
 On a new gateway, run `hemsd run --config house.toml` and open the printed
-HTTPS address. Enter the gateway code, three-phase fuse rating, connection
-meter address and unit, and fixed tariff from the contract. Add an optional
+HTTPS address. Enter the gateway code, three-phase fuse rating, address of the
+connection meter or of the inverter it belongs to, and fixed tariff from the
+contract. The gateway finds the port and the Modbus unit. Add an optional
 support contact for device faults. Optionally select **Observe solar PV** or
 **Observe battery** and enter the commissioning dates and nameplate values.
+One hybrid inverter can be all three: leave the second address empty.
 These options use shadow mode and require an independent site controller.
 A verified inverter with active-power limiting can participate in a bill
 comparison when it also supplies the required telemetry. The battery reports
 state of charge.
-Match each reported device to its label and review the TOML. Setup confirms
+Before anything is installed, Setup shows what each device measures right now.
+Compare the values with the devices' displays, and answer what a device cannot
+tell, such as where its meter sits. Setup confirms
 installation once the meter and every selected device supply a measurement.
 
 The same view finds devices: SHIP nodes announcing themselves on the
-network, and SunSpec devices at the addresses an installer types in — each
-listed as configured, found, or configured and not answering. Select the Modbus
-unit and port when a gateway fronts several devices. For a supported inverter
+network, and SunSpec or [profiled](@/docs/devices.md#read-a-hybrid-inverter-through-a-profile) devices at the addresses an installer types in — each
+listed as configured, found, or configured and not answering. Enter the Modbus
+unit and port when a gateway fronts several devices, and leave them empty otherwise. For a supported inverter
 with immediate controls, open **Review PV inverter**. Check the address, unit
 and proposed driver block against the inverter’s label. Setup validates the
 block with your site’s AC rating. Close the review to return to discovery, or choose **Apply and restart gateway**

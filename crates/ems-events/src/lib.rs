@@ -15,17 +15,17 @@
 //! `envelope` to build and read the events themselves (`envelope::Event`),
 //! `serde` for typed payloads ([`departure`]) and `schemars` for their schemas.
 //!
-//! # Filtering what arrives
+//! # Routing what arrives
 //!
 //! ```
-//! use ems_events::{EventType, Classification, matches};
+//! use ems_events::{Classification, EventType};
 //!
-//! let received = "de.ems.grid.lpc.limit.received";
-//! let kind: EventType = received.parse().expect("an EMS type");
-//! assert!(matches("de.ems.grid.*", kind.as_str()));
+//! let kind: EventType = "de.ems.grid.lpc.limit.received".parse().expect("an EMS type");
 //! assert_eq!(kind.classification(), Classification::Confidential);
 //! assert!("de.ems.grid.lpc.limit.invented".parse::<EventType>().is_err());
 //! ```
+//!
+//! Types are hierarchical, so a family is a prefix: `de.ems.grid.`.
 
 #![cfg_attr(not(feature = "serde"), no_std)]
 #![forbid(unsafe_code)]
@@ -216,7 +216,7 @@ macro_rules! catalogue {
             pub const $id: EventType = EventType {
                 name: $name,
                 dataschema: concat!(
-                    "https://hupe1980.github.io/ems/contracts/events/v1/", $name, ".json#/properties/data"
+                    "https://hupe1980.github.io/ems/contracts/events/v1/", $name, ".json"
                 ),
                 classification: Classification::$class,
                 personal: catalogue!(@personal $($personal)?),
@@ -263,56 +263,10 @@ catalogue! {
     SITE_DEPARTURE_REHEARSED = "de.ems.site.departure.rehearsed", Confidential, Standard;
 }
 
-/// Whether `event_type` matches a subscription `pattern`.
-///
-/// A glob: `*` stands for any run of characters and `?` for one, so
-/// `de.ems.grid.*` wakes on every grid event and `*` on all of them.
-///
-/// Iterative with one backtrack point, no recursion and no allocation: time is
-/// bounded by the pattern's length times the type's, whatever the pattern.
-#[must_use]
-pub fn matches(pattern: &str, event_type: &str) -> bool {
-    let (p, v) = (pattern.as_bytes(), event_type.as_bytes());
-    let (mut pi, mut vi) = (0usize, 0usize);
-    // After a `*`: where the pattern resumes, and where in the value it last tried.
-    let mut star: Option<(usize, usize)> = None;
-    while vi < v.len() {
-        let here = char_len(event_type, vi);
-        if pi < p.len() && p[pi] == b'?' {
-            pi += 1;
-            vi += here;
-        } else if pi < p.len() && p[pi] == b'*' {
-            pi += 1;
-            star = Some((pi, vi));
-        } else if pi < p.len() && pattern[pi..].starts_with(&event_type[vi..vi + here]) {
-            pi += here;
-            vi += here;
-        } else if let Some((resume, tried)) = star {
-            // Let the star swallow one more character of the value.
-            let next = tried + char_len(event_type, tried);
-            pi = resume;
-            vi = next;
-            star = Some((resume, next));
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == b'*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-/// The UTF-8 length of the character starting at byte `at`.
-fn char_len(s: &str, at: usize) -> usize {
-    s[at..].chars().next().map_or(1, char::len_utf8)
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
-    use std::string::String;
 
     #[test]
     fn every_type_is_namespaced_lower_case_and_unique() {
@@ -329,7 +283,7 @@ mod tests {
     fn the_schema_uri_is_derived_from_the_name() {
         assert_eq!(
             SITE_DAY_CLOSED.dataschema(),
-            "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.closed.json#/properties/data"
+            "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.closed.json"
         );
     }
 
@@ -377,70 +331,5 @@ mod tests {
         }
         assert_eq!("secret".parse::<Classification>(), Err(UnknownValue));
         assert_eq!("Confidential".parse::<Classification>(), Err(UnknownValue));
-    }
-
-    #[test]
-    fn a_family_wakes_on_everything_under_it() {
-        let grid: std::vec::Vec<_> = ALL
-            .iter()
-            .filter(|t| matches("de.ems.grid.*", t.as_str()))
-            .collect();
-        assert_eq!(grid.len(), 5);
-        assert!(!matches("de.ems.grid.*", SITE_DAY_REPORTED.as_str()));
-        assert!(matches("*", SITE_DAY_REPORTED.as_str()));
-    }
-
-    #[test]
-    fn an_exact_pattern_wakes_on_one_type() {
-        assert!(matches(
-            "de.ems.site.day.reported",
-            "de.ems.site.day.reported"
-        ));
-        assert!(!matches(
-            "de.ems.site.day.reported",
-            "de.ems.site.day.closed"
-        ));
-    }
-
-    #[test]
-    fn a_pattern_that_matches_nothing_in_the_catalogue_is_findable() {
-        assert!(
-            !ALL.iter()
-                .any(|t| matches("de.ems.grid.lpc.limit", t.as_str()))
-        );
-        assert!(ALL.iter().any(|t| matches("de.ems.grid.lpc.*", t.as_str())));
-    }
-
-    #[test]
-    fn a_star_in_the_middle_backtracks_correctly() {
-        let day = "de.ems.site.day.reported";
-        assert!(matches("de.*.day.reported", day));
-        assert!(matches("de.ems.*.reported", day));
-        assert!(!matches("de.ems.*.refused", day));
-        assert!(matches("de.ems.site.day.reporte?", day));
-        assert!(matches("**", day));
-        assert!(matches("", ""));
-        assert!(!matches("", day));
-        assert!(matches("de.ems.site.day.*d", day));
-    }
-
-    #[test]
-    fn a_question_mark_is_one_character_not_one_byte() {
-        assert!(matches("gr?n", "grün"));
-        assert!(!matches("gr??n", "grün"));
-        assert!(matches("*ü*", "grün"));
-        assert!(matches("ü", "ü"));
-        assert!(!matches("ü", "u"));
-    }
-
-    #[test]
-    fn a_pathological_pattern_stays_bounded() {
-        // SR-175: alternating stars cannot drive exponential backtracking. With
-        // one backtrack point the work is at most |pattern| × |value| steps, so
-        // this returns at once; a recursive matcher would not return at all.
-        let pattern: String = "*a".repeat(32);
-        let value: String = "a".repeat(4095) + "b";
-        assert!(!matches(&pattern, &value));
-        assert!(matches(&pattern, &"a".repeat(4096)));
     }
 }

@@ -109,6 +109,7 @@ impl Demo {
         let mut view = home::live(
             &home::Live {
                 site: &self.recording.site,
+                own_para19: false,
                 status: &frame.status,
                 plan: frame.plan.map(|i| &self.recording.plans[i]),
                 prices: Some(&self.recording.prices),

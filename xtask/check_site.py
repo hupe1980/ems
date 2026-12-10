@@ -1,6 +1,7 @@
 """Check the links and discovery metadata in a rendered Zola site."""
 
 import json
+import re
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -92,6 +93,9 @@ def check(root, base):
         errors.add(f"Sitemap and canonical pages differ: {sorted(indexed ^ indexable)}")
     if f"Sitemap: {base}sitemap.xml" not in (root / "robots.txt").read_text().splitlines():
         errors.add("robots.txt needs the current sitemap URL")
+    listed = {url for url in re.findall(r"\]\((\S+?)\)", (root / "llms.txt").read_text()) if url.startswith(base)}
+    if listed != indexable:
+        errors.add(f"llms.txt and canonical pages differ: {sorted(listed ^ indexable)}")
     if errors:
         raise SystemExit("\n".join(sorted(errors)))
     print(f"Verified {len(pages)} pages, local links, anchors, canonical URLs and sitemap.")

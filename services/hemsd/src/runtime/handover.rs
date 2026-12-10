@@ -7,8 +7,8 @@
 //!   (`SHIP;SKI:…;ID:…;FPH256:…;ENDSHIP;`), which is what a pairing tool scans.
 //! - **The handover sheet** as one document: the box's identities and each
 //!   controllable device with what `[BK6-22-300 A1 4.5]` makes of it.
-//! - **Discovery**: SHIP nodes announcing themselves, and a SunSpec probe of the
-//!   hosts an installer names. Discovery proposes; the configuration decides.
+//! - **Discovery**: SHIP nodes announcing themselves, and a Modbus probe of the
+//!   hosts an installer names, by device profile and by SunSpec. Discovery proposes; the configuration decides.
 //! - **Trust**: whether the identity the box presents is the one its store will
 //!   restore, and whether the control box is still being heard.
 //! - **The commissioning record**: the sheet's devices and the trust check as
@@ -35,9 +35,8 @@
 //! An endpoint that connects to whatever address it is handed is a port scanner
 //! with the box's position on the network. So: the household's own credential
 //! only; literal addresses on a private network only — no names, so nothing
-//! resolves; port 502, or 1502 where asked, and no other; at most [`MAX_HOSTS`]
-//! an ask; one short
-//! timeout for the lot; reads only. And **a configured device is never probed**:
+//! resolves; ports 502 and 1502 and no other; at most [`MAX_HOSTS`] an ask; one
+//! short timeout for each; reads only. And **a configured device is never probed**:
 //! many inverters serve exactly one Modbus TCP client, and a second connection
 //! from the box would throw its own driver off the first. What the box already
 //! knows about a configured device — heard or silent — is the answer.
@@ -48,21 +47,13 @@ use std::time::Duration;
 
 use ems_core::asset::Fallgruppe;
 use ems_core::prelude::{Asset, AssetId, Site};
-use ems_drv::modbus::frame;
-use ems_drv::modbus::probe::{Identity, Probe};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use super::recognise::{DeviceIdentity, Found, MODBUS_PORTS, is_private, recognise};
 
 /// The most hosts one discovery may name.
 pub const MAX_HOSTS: usize = 16;
-
-/// The ports a probe may dial: Modbus TCP's own, and the 1502 that Kostal and
-/// many SolarEdge installations serve SunSpec on. These two and no other.
-pub const MODBUS_PORTS: [u16; 2] = [502, 1502];
-
-/// How long one host has to answer everything a probe asks.
-const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// How long to listen for `_ship._tcp` announcements.
 const BROWSE_FOR: Duration = Duration::from_millis(1500);
@@ -106,6 +97,7 @@ impl Commissioning {
             match driver {
                 DriverSettings::Sunspec(s) => out.modbus.push((id, s.address.clone())),
                 DriverSettings::SerialSunspec(s) => out.serial.push((id, s.bus.clone(), s.unit)),
+                DriverSettings::Profile(s) => out.modbus.push((id, s.endpoint())),
                 DriverSettings::Registers(s) => out.modbus.push((id, s.address.clone())),
                 DriverSettings::EebusLpc(_) => out.control_box = Some(id),
                 DriverSettings::EebusDhw(s) => out.eebus.push((id, s.ski.clone())),
@@ -632,10 +624,10 @@ pub struct Ask {
     /// Literal addresses on the household's network, e.g. `192.168.1.40`.
     #[serde(default)]
     pub hosts: Vec<String>,
-    /// The Modbus unit identifier to ask for. 1 where absent.
+    /// The Modbus unit to ask for. The usual ones where absent.
     #[serde(default)]
     pub unit: Option<u8>,
-    /// The port to ask on: 502 where absent, or 1502.
+    /// The port to ask on, 502 or 1502. Both where absent.
     #[serde(default)]
     pub port: Option<u16>,
 }
@@ -649,7 +641,7 @@ pub enum AskError {
     /// Not a literal address.
     #[error("`{0}` is not an address: name each host by its IP address, without a port")]
     NotAnAddress(String),
-    /// A port that is not one SunSpec is served on.
+    /// A port this box does not probe.
     #[error("port {0} is not one this box probes: 502 or 1502")]
     Port(u16),
     /// An address that is not on a household's network.
@@ -687,19 +679,6 @@ pub fn hosts(ask: &Ask) -> Result<Vec<IpAddr>, AskError> {
     Ok(out)
 }
 
-/// Whether `ip` is on a network a household owns: RFC 1918, link-local,
-/// loopback, or IPv6 unique-local.
-fn is_private(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
 /// What a discovery found.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, schemars::JsonSchema)]
 pub struct Discovered {
@@ -716,15 +695,20 @@ pub struct ModbusDevice {
     /// for a device the box already manages.
     pub host: String,
     /// `configured`: the box manages it and hears it. `missing`: the box is
-    /// configured for it and does not hear it. `found`: a SunSpec device
-    /// answered and nothing is configured for it. `silent`: nothing SunSpec
-    /// answered there.
+    /// configured for it and does not hear it. `found`: a device this box can
+    /// read answered and nothing is configured for it. `silent`: nothing it
+    /// knows answered there.
     pub state: &'static str,
     /// The asset it is configured as.
     pub asset: Option<String>,
+    /// Where exactly a device that was found answered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<std::net::SocketAddr>,
+    /// The Modbus unit it answered as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<u8>,
     /// What it says it is — a claim from the device, shown and not acted on.
-    #[schemars(schema_with = "crate::openapi::sunspec_identity")]
-    pub identity: Option<Identity>,
+    pub identity: Option<DeviceIdentity>,
     /// Preview of one read-only driver addition for this site.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<InverterReview>,
@@ -819,8 +803,8 @@ pub async fn discover(
     commissioning: &Commissioning,
     known: &Known,
     asked: &[IpAddr],
-    unit: u8,
-    port: u16,
+    unit: Option<u8>,
+    port: Option<u16>,
 ) -> Discovered {
     let mut modbus: Vec<ModbusDevice> = commissioning
         .modbus
@@ -833,6 +817,8 @@ pub async fn discover(
                 "configured"
             },
             asset: Some(asset.to_string()),
+            address: None,
+            unit: None,
             identity: None,
             review: None,
         })
@@ -856,33 +842,27 @@ pub async fn discover(
         .copied()
         .filter(|ip| !configured_hosts.contains(ip))
         .collect();
-    let probes = to_probe.iter().map(|ip| {
-        let address = std::net::SocketAddr::new(*ip, port);
-        inspect(address, unit)
-    });
     let mut running = tokio::task::JoinSet::new();
-    for (index, probing) in probes.enumerate() {
-        running.spawn(async move { (index, probing.await) });
+    for (index, ip) in to_probe.iter().copied().enumerate() {
+        running.spawn(async move { (index, recognise(ip, port, unit).await) });
     }
-    let mut answers: Vec<Option<Identity>> = vec![None; to_probe.len()];
+    let mut answers: Vec<Option<Found>> = vec![None; to_probe.len()];
     while let Some(joined) = running.join_next().await {
-        if let Ok((index, identity)) = joined {
-            answers[index] = identity;
+        if let Ok((index, found)) = joined {
+            answers[index] = found;
         }
     }
     modbus.extend(
         to_probe
             .iter()
             .zip(answers)
-            .map(|(ip, identity)| ModbusDevice {
+            .map(|(ip, found)| ModbusDevice {
                 host: ip.to_string(),
-                state: if identity.is_some() {
-                    "found"
-                } else {
-                    "silent"
-                },
+                state: if found.is_some() { "found" } else { "silent" },
                 asset: None,
-                identity,
+                address: found.as_ref().map(|f| f.address),
+                unit: found.as_ref().map(|f| f.unit),
+                identity: found.map(|f| f.identity),
                 review: None,
             }),
     );
@@ -894,52 +874,6 @@ pub async fn discover(
         modbus,
         ship: ship_nodes(commissioning, known, seen),
     }
-}
-
-/// Inspect a previously selected local endpoint under the discovery deadline.
-pub(super) async fn inspect(address: std::net::SocketAddr, unit: u8) -> Option<Identity> {
-    if !is_private(address.ip()) || !MODBUS_PORTS.contains(&address.port()) {
-        return None;
-    }
-    tokio::time::timeout(PROBE_TIMEOUT, probe(address, unit))
-        .await
-        .ok()
-        .flatten()
-}
-
-/// Ask one address whether a SunSpec device lives there. Reads only.
-async fn probe(address: std::net::SocketAddr, unit: u8) -> Option<Identity> {
-    let mut stream = tokio::net::TcpStream::connect(address).await.ok()?;
-    let mut probe = Probe::new(unit);
-    let mut buffer = Vec::with_capacity(260);
-    let mut transaction = 0_u16;
-    loop {
-        transaction = transaction.wrapping_add(1).max(1);
-        let Some(request) = probe.request(transaction) else {
-            break;
-        };
-        stream.write_all(request.bytes()).await.ok()?;
-        buffer.clear();
-        let response = loop {
-            match frame::decode(&buffer, Some(&request)) {
-                Ok(frame::Decoded::Reply(response, _)) => break response,
-                Ok(frame::Decoded::NeedMore) => {}
-                // A probe only reads, one request at a time: anything that is
-                // not the answer to it means this is not a device to trust.
-                Ok(frame::Decoded::Discarded(..)) | Err(_) => return None,
-            }
-            let mut chunk = [0u8; 260];
-            let read = stream.read(&mut chunk).await.ok()?;
-            // Bounded: a Modbus TCP frame is at most 260 bytes, and whatever is
-            // on the other end chose how much to send.
-            if read == 0 || buffer.len() + read > 2 * 260 {
-                return None;
-            }
-            buffer.extend_from_slice(&chunk[..read]);
-        };
-        probe.answer(&response.body);
-    }
-    probe.found().cloned()
 }
 
 /// Every SHIP node that announced itself within `wait`.
@@ -1370,59 +1304,6 @@ mod tests {
         assert!(!review.toml.contains("[api]"));
     }
 
-    /// A SunSpec device on loopback: the marker at 40 000 and a common model.
-    async fn sunspec_device() -> std::net::SocketAddr {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0u8; 12];
-            while stream.read_exact(&mut request).await.is_ok() {
-                let at = u16::from_be_bytes([request[8], request[9]]);
-                let count = u16::from_be_bytes([request[10], request[11]]);
-                let mut registers = vec![0u16; usize::from(count)];
-                if at == 40_000 {
-                    registers = vec![0x5375, 0x6e53];
-                } else if at == 40_002 {
-                    registers[0] = 1;
-                    registers[1] = 66;
-                    for (i, pair) in b"SMA\0".chunks(2).enumerate() {
-                        registers[2 + i] = u16::from_be_bytes([pair[0], pair[1]]);
-                    }
-                }
-                let bytes = u8::try_from(registers.len() * 2).unwrap();
-                let mut out = vec![request[0], request[1], 0, 0];
-                out.extend_from_slice(&(u16::from(bytes) + 3).to_be_bytes());
-                out.extend_from_slice(&[request[6], 0x03, bytes]);
-                for r in registers {
-                    out.extend_from_slice(&r.to_be_bytes());
-                }
-                stream.write_all(&out).await.unwrap();
-            }
-        });
-        address
-    }
-
-    #[tokio::test]
-    async fn a_sunspec_device_on_the_network_names_itself() {
-        let address = sunspec_device().await;
-        let identity = probe(address, 1).await.expect("it answers");
-        assert_eq!(identity.manufacturer, "SMA");
-        assert_eq!(identity.base, 40_000);
-        assert_eq!(identity.inverter_model, None);
-        assert!(!identity.has_immediate_controls);
-    }
-
-    #[tokio::test]
-    async fn an_address_with_nothing_on_it_is_silent_rather_than_an_error() {
-        // A listener that is dropped at once: the port is closed.
-        let address = {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            listener.local_addr().unwrap()
-        };
-        assert_eq!(probe(address, 1).await, None);
-    }
-
     /// Some inverters serve one Modbus client. The box's driver is that
     /// client, so a discovery that names the same host must not dial it.
     #[tokio::test]
@@ -1444,8 +1325,8 @@ mod tests {
             &commissioning,
             &Known::default(),
             &[address.ip()],
-            1,
-            address.port(),
+            None,
+            Some(address.port()),
         )
         .await;
         assert_eq!(found.modbus.len(), 1, "{:?}", found.modbus);

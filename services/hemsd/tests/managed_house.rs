@@ -210,12 +210,12 @@ async fn a_reading_travels_from_a_socket_to_the_guard() {
 
     let (registry, driver, asset, _site) = registry();
     let (signal, trigger) = Shutdown::channel();
-    tokio::spawn(hemsd::runtime::transport::tcp(
+    tokio::spawn(hemsd::runtime::transport::modbus_tcp(
         Arc::clone(&registry),
-        Attached {
+        vec![Attached {
             driver,
             asset: asset.clone(),
-        },
+        }],
         address,
         signal,
     ));
@@ -283,12 +283,12 @@ async fn a_reconnect_does_not_leave_half_a_frame_behind() {
 
     let (registry, driver, asset, _site) = registry();
     let (signal, trigger) = Shutdown::channel();
-    tokio::spawn(hemsd::runtime::transport::tcp(
+    tokio::spawn(hemsd::runtime::transport::modbus_tcp(
         Arc::clone(&registry),
-        Attached {
+        vec![Attached {
             driver,
             asset: asset.clone(),
-        },
+        }],
         address,
         signal,
     ));
@@ -322,12 +322,12 @@ async fn a_device_that_stops_answering_stops_being_believed() {
 
     let (registry, driver, asset, _site) = registry();
     let (signal, trigger) = Shutdown::channel();
-    tokio::spawn(hemsd::runtime::transport::tcp(
+    tokio::spawn(hemsd::runtime::transport::modbus_tcp(
         Arc::clone(&registry),
-        Attached {
+        vec![Attached {
             driver,
             asset: asset.clone(),
-        },
+        }],
         address,
         signal.clone(),
     ));
@@ -582,11 +582,11 @@ async fn what_the_fleet_acknowledges_leaves_the_backlog_and_nothing_else_does() 
     let outbox = hemsd::runtime::outbox::Outbox::new(
         &hemsd::runtime::outbox::HistdSettings {
             url: Some(url),
-            site: Some("reference-household".into()),
             token: Some(ems_service::Secret::literal("tok-test")),
             every_s: 300,
             batch: 50,
         },
+        &"reference-household".parse().unwrap(),
         &ems_service::HttpSettings::default(),
     )
     .expect("a client")

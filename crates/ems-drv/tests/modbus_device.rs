@@ -13,11 +13,13 @@ use ems_core::prelude::{AssetId, Current, Power};
 use ems_core::setpoint::Command;
 use ems_drv::modbus::frame::{self, ResponseBody};
 use ems_drv::modbus::{Cadence, Kind, SunSpec};
-use ems_drv::testing::FakeSunSpec;
+use ems_drv::testing::{FakeSunSpec, offset, zeroed};
 use ems_drv::{Driver, DriverError, DriverEvent, LinkState};
 use time::macros::datetime;
 use time::{Duration, OffsetDateTime};
 
+/// The length of model 203, a three-phase meter.
+const METER: u16 = 105;
 const T0: OffsetDateTime = datetime!(2026-05-15 12:00:00 UTC);
 
 /// A SunSpec inverter that answers on base 40 000.
@@ -72,9 +74,9 @@ impl Inverter {
     }
 
     /// A device that stores `WMaxLimPct` with this `WMaxLimPct_SF`. The offset
-    /// is the model definition's, as the `sunspec` crate publishes it.
+    /// is the model definition's.
     fn scaling_the_limit_by(mut self, scale: u16) -> Self {
-        let at = sunspec::models::model123::Model123::W_MAX_LIM_PCT_SF.offset;
+        let at = offset(123, "WMaxLimPct_SF");
         self.insert(40_124 + at, scale);
         self
     }
@@ -83,12 +85,10 @@ impl Inverter {
     /// 3 000 W at half throttle. Its length and its points' offsets are the
     /// model definition's.
     fn with_der(mut self) -> Self {
-        use sunspec::Group as _;
-        use sunspec::models::model701::Model701;
-        let mut body = vec![0; usize::from(Model701::LEN)];
-        body[usize::from(Model701::W.offset)] = 300;
-        body[usize::from(Model701::W_SF.offset)] = 1;
-        body[usize::from(Model701::THROT_PCT.offset)] = 50;
+        let mut body = zeroed(701);
+        body[usize::from(offset(701, "W"))] = 300;
+        body[usize::from(offset(701, "W_SF"))] = 1;
+        body[usize::from(offset(701, "ThrotPct"))] = 50;
         self.device = std::mem::take(&mut self.device).model(701, body);
         assert_eq!(self.device.body_of(701), Some(40_150));
         self
@@ -250,7 +250,7 @@ fn a_device_that_stops_answering_makes_the_link_stale() {
     d.on_timeout(later);
     assert!(d.poll_transmit().is_some(), "the next poll went out");
 
-    d.on_timeout(later + Duration::seconds(30));
+    d.on_timeout(later + Cadence::default().timeout);
     let links: Vec<LinkState> = std::iter::from_fn(|| d.poll_event())
         .filter_map(|e| match e {
             DriverEvent::Link(l) => Some(l),
@@ -410,17 +410,94 @@ fn a_ceiling_is_written_in_the_devices_own_scale() {
 }
 
 #[test]
-fn a_scale_factor_the_device_does_not_implement_is_no_scaling() {
-    let mut d = driver().with_rating(Power::from_kw(10.0));
-    let mut device = Inverter::new().scaling_the_limit_by(0x8000);
-    d.on_timeout(T0);
-    exchange(&mut d, &mut device, T0, 60);
-    while d.poll_event().is_some() {}
+fn a_ceiling_is_never_written_on_a_scale_the_device_does_not_state() {
+    // Not implemented, one past the range on either side, and a misread register.
+    for scale in [0x8000, 11, (-11i16).cast_unsigned(), 4998] {
+        let mut d = driver().with_rating(Power::from_kw(10.0));
+        let mut device = Inverter::new().scaling_the_limit_by(scale);
+        d.on_timeout(T0);
+        exchange(&mut d, &mut device, T0, 60);
+        while d.poll_event().is_some() {}
 
-    d.command(&Command::ProductionCeiling(Power::from_kw(6.0)), T0)
-        .expect("a ceiling on a device with a rating and a model 123");
-    exchange(&mut d, &mut device, T0, 8);
-    assert_eq!(device.curtailed_to, Some(60));
+        // Asked twice: the refusal must not leave a scale behind for the next one.
+        for _ in 0..2 {
+            d.command(&Command::ProductionCeiling(Power::from_kw(6.0)), T0)
+                .expect("the scale is asked for first");
+            exchange(&mut d, &mut device, T0, 8);
+            let outcome = command_outcome(&mut d).expect("the command is reported");
+            assert!(!outcome.accepted, "{scale:#06x}");
+            assert_eq!(outcome.confirmed, None);
+            let why = outcome.detail.expect("a reason");
+            assert!(why.contains("WMaxLimPct_SF"), "{why}");
+        }
+        assert_eq!(device.curtailed_to, None, "{scale:#06x}");
+        assert!(
+            device.device.writes().is_empty(),
+            "nothing goes out on a guessed scale"
+        );
+    }
+}
+
+#[test]
+fn a_busy_device_is_walked_again_and_not_taken_for_a_shorter_one() {
+    // The header after the first model is refused with "busy" once. A driver
+    // that took that for the end of the chain would never find the inverter
+    // model behind it, nor the one that limits it.
+    let mut d = driver();
+    let mut device = Inverter::new();
+    d.on_timeout(T0);
+    let mut refused = false;
+    for _ in 0..60 {
+        let Some(request) = d.poll_transmit() else {
+            break;
+        };
+        let walking = request[8..12] == [0x9c, 0x86, 0, 2];
+        let reply = if walking && !refused {
+            refused = true;
+            let mut busy = request[..8].to_vec();
+            busy[4..6].copy_from_slice(&[0, 3]);
+            busy[7] |= 0x80;
+            busy.push(6);
+            busy
+        } else {
+            device.answer(&request)
+        };
+        d.on_bytes(&reply, T0).expect("well formed");
+    }
+    assert!(refused, "the walk reached the second header");
+    assert_eq!(d.kind(), None, "nothing is known yet");
+    let next = d.poll_deadline().expect("it will try again");
+    assert!(next > T0, "after a pause, not at once");
+
+    d.on_timeout(next);
+    exchange(&mut d, &mut device, next, 60);
+    assert!(d.models().has(103) && d.models().has(123));
+}
+
+#[test]
+fn a_device_that_ends_its_chain_with_another_refusal_is_found() {
+    // No end marker, and 0x04 where the specification has 0x02.
+    let mut d = driver();
+    let mut device = Inverter::new();
+    let mut now = T0;
+    for walk in 1..=3 {
+        d.on_timeout(now);
+        for _ in 0..60 {
+            let Some(request) = d.poll_transmit() else {
+                break;
+            };
+            let mut reply = device.answer(&request);
+            if reply[9..] == [0xff, 0xff, 0, 0] {
+                reply.truncate(7);
+                reply[4..6].copy_from_slice(&[0, 3]);
+                reply.extend([0x83, 4]);
+            }
+            d.on_bytes(&reply, now).expect("well formed");
+        }
+        assert_eq!(d.kind().is_some(), walk == 3, "walk {walk}");
+        now = d.poll_deadline().expect("it goes on");
+    }
+    assert!(d.models().has(103) && d.models().has(123));
 }
 
 #[test]
@@ -579,7 +656,8 @@ fn a_command_the_device_never_answers_is_reported_as_a_failure() {
         .expect("a ceiling on a device with a rating and a model 123");
     let _ = d.poll_transmit().expect("a write went out");
     // …and nothing comes back.
-    d.on_timeout(T0 + time::Duration::minutes(5));
+    let deadline = d.poll_deadline().expect("a deadline");
+    d.on_timeout(deadline);
 
     let outcome = command_outcome(&mut d).expect("the command is reported");
     assert!(!outcome.accepted);
@@ -606,8 +684,8 @@ fn a_garbage_scale_factor_does_not_take_the_box_down() {
         })
         .last()
         .expect("a measurement, rather than a panic");
-    let w = measured.power.expect("a power").get();
-    assert!(w.is_finite(), "{w}");
+    assert_eq!(measured.power, None, "and no power, rather than a guess");
+    assert!(measured.frequency_hz.is_some(), "the rest is kept");
 }
 
 #[test]
@@ -736,21 +814,19 @@ fn a_write_echo_must_name_the_requested_registers() {
 
 #[test]
 fn each_integer_meter_model_reports_both_energy_registers() {
-    use sunspec::Group as _;
-    use sunspec::models::model203::Model203;
     for model in 201..=204 {
         let mut device = Inverter::new();
         let header = 40_070;
         let body = header + 2;
         device.insert(header, model);
-        device.insert(header + 1, Model203::LEN);
-        for offset in 0..Model203::LEN {
-            device.insert(body + offset, 0);
+        device.insert(header + 1, METER);
+        for at in 0..METER {
+            device.insert(body + at, 0);
         }
-        device.insert(body + Model203::TOT_WH_IMP.offset + 1, 2137);
-        device.insert(body + Model203::TOT_WH_EXP.offset + 1, 134);
-        device.insert(body + Model203::LEN, 0xffff);
-        device.insert(body + Model203::LEN + 1, 0);
+        device.insert(body + offset(203, "TotWhImp") + 1, 2137);
+        device.insert(body + offset(203, "TotWhExp") + 1, 134);
+        device.insert(body + METER, 0xffff);
+        device.insert(body + METER + 1, 0);
         let mut d = driver().listening_only();
         d.on_link(LinkState::Up, T0);
         exchange(&mut d, &mut device, T0, 60);
@@ -769,22 +845,20 @@ fn each_integer_meter_model_reports_both_energy_registers() {
 #[test]
 fn commissioned_meter_reports_identity_and_rechecks_the_profile_after_reconnect() {
     use ems_drv::modbus::Meter;
-    use sunspec::Group as _;
-    use sunspec::models::model203::Model203;
 
     let mut peer = Inverter::new();
     peer.insert(40_004, u16::from_be_bytes(*b"XY"));
     peer.insert(40_070, 203);
-    peer.insert(40_071, Model203::LEN);
+    peer.insert(40_071, METER);
     let body = 40_072;
-    for offset in 0..Model203::LEN {
-        peer.insert(body + offset, 0);
+    for at in 0..METER {
+        peer.insert(body + at, 0);
     }
-    peer.insert(body + Model203::W.offset, (-30_i16).cast_unsigned());
-    peer.insert(body + Model203::TOT_WH_IMP.offset + 1, 521);
-    peer.insert(body + Model203::TOT_WH_EXP.offset + 1, 281);
-    peer.insert(body + Model203::LEN, 0xffff);
-    peer.insert(body + Model203::LEN + 1, 0);
+    peer.insert(body + offset(203, "W"), (-30_i16).cast_unsigned());
+    peer.insert(body + offset(203, "TotWhImp") + 1, 521);
+    peer.insert(body + offset(203, "TotWhExp") + 1, 281);
+    peer.insert(body + METER, 0xffff);
+    peer.insert(body + METER + 1, 0);
 
     let mut meter = Meter::new(AssetId::new("grid-meter").unwrap(), 3, Cadence::default());
     meter.on_link(LinkState::Connecting, T0);
@@ -830,7 +904,7 @@ fn commissioned_meter_reports_identity_and_rechecks_the_profile_after_reconnect(
 
     let end = T0 + Duration::seconds(1);
     meter.on_timeout(end);
-    peer.insert(body + Model203::W_SF.offset, 0x8000);
+    peer.insert(body + offset(203, "W_SF"), 0x8000);
     let request = meter.poll_transmit().unwrap();
     assert!(meter.on_bytes(&peer.answer(&request), end).is_err());
     assert!(matches!(

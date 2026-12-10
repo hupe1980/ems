@@ -1,6 +1,6 @@
 +++
 title = "Household energy planner"
-description = "How the planner schedules charging, storage and heat within household goals and grid limits."
+description = "How the planner schedules EV charging, battery storage and heat pumps within household goals and grid limits."
 weight = 8
 
 [extra]

@@ -4,7 +4,7 @@ A household energy gateway with a local control loop, planner and browser UI. Th
 
 On first start the gateway uses a synthetic household load profile. Set `[site] household_kwh_per_year` to annual appliance consumption when known. [Forecasting guide](https://hupe1980.github.io/ems/docs/forecasting/)
 
-For fleet reporting, configure the same `whsec_<standard Base64>` signing key in `[obsd].secret` and in the collector’s entry for this site. [Key provisioning and rotation](https://hupe1980.github.io/ems/docs/security/#secrets-and-transport)
+For fleet reporting, set `[site] id` to the name the fleet keeps this household under, and configure the same `whsec_<standard Base64>` signing key in `[obsd].secret` and in the collector’s entry for that site. [Key provisioning and rotation](https://hupe1980.github.io/ems/docs/security/#secrets-and-transport)
 
 ## Try the interface
 
@@ -24,7 +24,9 @@ The `hemsd` Dockerfile target runs as UID 65532. Mount the gateway configuration
 cargo run -p hemsd -- run --config house.toml
 ```
 
-With an empty or missing file, sign in with the printed access code, identify the three-phase SunSpec connection meter, and review the fuse and tariff before confirming. PV and battery observation also require the device nameplate and an identified controller enforcing site limits.
+With an empty or missing file, sign in with the printed access code, enter the address of the three-phase connection meter or of the hybrid inverter it belongs to, and compare the live readings with the device before confirming. PV and battery observation also require the device nameplate and an identified controller enforcing site limits.
+
+`hemsd device list` names the inverters the gateway reads through a device profile. `hemsd device read 192.168.1.50` recognises a device and prints what it measures. To rehearse without hardware, run `cargo run -p hemsd --example profiled_inverter`, then `hemsd device read 127.0.0.1`. [Device profiles](https://hupe1980.github.io/ems/docs/devices/#read-a-hybrid-inverter-through-a-profile)
 
 For an RS-485 connection meter, provision the serial port in `house.toml`, then select its bus and unit in Setup. Run `just serial-meter-trial` to rehearse the workflow against a simulated model 203 meter. [Serial meter setup](https://hupe1980.github.io/ems/docs/devices/#commission-a-serial-grid-meter)
 
@@ -69,6 +71,10 @@ Build the simulation commands with `cargo build -p hemsd --features house`, then
 | `just house-meter-trial` | Reconcile meter registers and bills for winter and both Berlin clock changes. |
 
 For a retained ledger and an independent run with the same installed appliances, follow the [winter simulation guide](https://hupe1980.github.io/ems/docs/simulation/#verify-a-vehicle-departure). For API integration, `hemsd openapi` emits the [OpenAPI contract](openapi.json).
+
+## Hand a box on
+
+Stop the gateway and run `hemsd erase --config house.toml` to see what the box holds. Add `--yes` to erase the household and print a receipt. [Decommissioning](https://hupe1980.github.io/ems/docs/security/#decommissioning)
 
 ## License
 

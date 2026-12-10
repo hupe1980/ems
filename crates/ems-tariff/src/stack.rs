@@ -150,6 +150,25 @@ impl PriceStack {
         self.slots.iter().find(|p| p.slot == slot)
     }
 
+    /// The quarter hours in which § 51 EEG takes the support to zero.
+    ///
+    /// Fewer than [`Self::negative_price_slots`]: the rule does not reach every
+    /// plant, and a household with nothing to lose loses nothing.
+    #[must_use]
+    pub fn unpaid_slots(&self, tariff: &Tariff) -> usize {
+        self.slots
+            .iter()
+            .filter(|p| {
+                tariff.feed_in.scheme != Remuneration::None
+                    && tariff
+                        .feed_in
+                        .para51
+                        .zeroes(p.slot.local_date(), Some(p.negative_price_hour))
+                        == Some(true)
+            })
+            .count()
+    }
+
     /// Whether this slot has a known gross import price at or below the household cap.
     #[must_use]
     pub fn within_cap(&self, slot: Slot, cap_ct: i32) -> bool {
@@ -224,9 +243,14 @@ pub fn price_at_market(tariff: &Tariff, slot: Slot, market_price: Option<Decimal
     // quarter hour, and the anzulegender Wert is what both remuneration schemes
     // are computed from — § 53 Abs. 1 for the Einspeisevergütung, Anlage 1 zu
     // § 23a Nr. 1 for the Marktprämie. So it zeroes the tariff *and* the
-    // premium, and whether it reaches this plant at all is a date rather than a
-    // preference (§ 51 Abs. 2).
-    let aw_is_zero = negative && tariff.feed_in.para51_applies_on(slot.local_date());
+    // premium, and whether it reaches this plant at all follows from the plant.
+    let zeroed = tariff
+        .feed_in
+        .para51
+        .zeroes(slot.local_date(), market_price.map(|p| p < Decimal::ZERO));
+    // Where it cannot be said, the nominal rate is what is planned with, and
+    // `export_known` says that it is an estimate.
+    let aw_is_zero = zeroed == Some(true);
 
     let export_ct = match &tariff.feed_in.scheme {
         Remuneration::None => Decimal::ZERO,
@@ -264,18 +288,11 @@ pub fn price_at_market(tariff: &Tariff, slot: Slot, market_price: Option<Decimal
             praemie_ct_per_kwh,
         } => marktwert_ct_per_kwh + praemie_ct_per_kwh,
     };
-    let support_ct =
-        if nominal_support.is_zero() || !tariff.feed_in.para51_applies_on(slot.local_date()) {
-            Some(nominal_support)
-        } else {
-            market_price.map(|spot| {
-                if spot < Decimal::ZERO {
-                    Decimal::ZERO
-                } else {
-                    nominal_support
-                }
-            })
-        };
+    let support_ct = if nominal_support.is_zero() || aw_is_zero {
+        Some(Decimal::ZERO)
+    } else {
+        zeroed.map(|_| nominal_support)
+    };
     SlotPrice {
         slot,
         support_ct,
@@ -290,14 +307,11 @@ pub fn price_at_market(tariff: &Tariff, slot: Slot, market_price: Option<Decimal
         stufe,
         negative_price_hour: negative,
         price_known,
-        export_known: market_price.is_some()
-            || match tariff.feed_in.scheme {
-                Remuneration::None => true,
-                Remuneration::Eeg { ct_per_kwh } => {
-                    ct_per_kwh.is_zero() || !tariff.feed_in.para51_applies_on(slot.local_date())
-                }
-                Remuneration::Direktvermarktung { .. } => false,
-            },
+        export_known: match tariff.feed_in.scheme {
+            Remuneration::None => true,
+            Remuneration::Eeg { ct_per_kwh } => ct_per_kwh.is_zero() || zeroed.is_some(),
+            Remuneration::Direktvermarktung { .. } => market_price.is_some() && zeroed.is_some(),
+        },
         // The grid's own intensity where the tariff carries one. Where it does
         // not, the planner falls back to a flat annual figure — see
         // `Tariff::carbon_g_per_kwh` for why a *constant* makes a carbon price
@@ -319,7 +333,7 @@ pub fn price_at_market(tariff: &Tariff, slot: Slot, market_price: Option<Decimal
 mod tests {
     use super::*;
     use crate::levies::Levies;
-    use crate::tariff::{EnergyPrice, FeedIn, NetworkCharge};
+    use crate::tariff::{EnergyPrice, FeedIn, NetworkCharge, Para51};
     use std::collections::BTreeMap;
     use time::macros::datetime;
 
@@ -340,7 +354,7 @@ mod tests {
             levies: Levies::household(2026).unwrap(),
             levies_by_year: BTreeMap::new(),
             feed_in: FeedIn::eeg(Decimal::new(786, 2))
-                .under_para51_from(Some(time::macros::date!(2026 - 01 - 01))),
+                .under(Para51::ZeroedFrom(time::macros::date!(2026 - 01 - 01))),
             sharing: None,
             carbon_g_per_kwh: BTreeMap::new(),
             standing_charge_eur_per_year: Decimal::ZERO,
@@ -427,7 +441,7 @@ mod tests {
         // exactly the hours the statute is paying it to stop.
         let mut t = dynamic_tariff(&[(datetime!(2026-06-15 11:00:00 UTC), -3)]);
         t.feed_in = FeedIn::direktvermarktung(Decimal::new(5, 0), Decimal::new(2, 0))
-            .under_para51_from(Some(time::macros::date!(2026 - 01 - 01)));
+            .under(Para51::ZeroedFrom(time::macros::date!(2026 - 01 - 01)));
         let p = price_at(&t, Slot::containing(datetime!(2026-06-15 11:00:00 UTC)));
         assert_eq!(
             p.export_ct,
@@ -440,7 +454,7 @@ mod tests {
         let t = dynamic_tariff(&[(datetime!(2026-06-15 12:00:00 UTC), 4)]);
         let mut t = t;
         t.feed_in = FeedIn::direktvermarktung(Decimal::new(5, 0), Decimal::new(2, 0))
-            .under_para51_from(Some(time::macros::date!(2026 - 01 - 01)));
+            .under(Para51::ZeroedFrom(time::macros::date!(2026 - 01 - 01)));
         let p = price_at(&t, Slot::containing(datetime!(2026-06-15 12:00:00 UTC)));
         assert_eq!(p.export_ct, Decimal::new(6, 0), "4 spot + 2 premium");
     }
@@ -453,7 +467,7 @@ mod tests {
         // for the negative hours of that whole year.
         let mut t = dynamic_tariff(&[(datetime!(2026-06-15 11:00:00 UTC), -3)]);
         t.feed_in = FeedIn::eeg(Decimal::new(786, 2))
-            .under_para51_from(Some(time::macros::date!(2027 - 01 - 01)));
+            .under(Para51::ZeroedFrom(time::macros::date!(2027 - 01 - 01)));
         let june_2026 = price_at(&t, Slot::containing(datetime!(2026-06-15 11:00:00 UTC)));
         assert_eq!(
             june_2026.export_ct,

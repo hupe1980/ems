@@ -156,8 +156,9 @@ pub const REFERENCE_ASSETS: &[&str] = &[
 /// When the reference household's intelligent metering system was fitted.
 ///
 /// Every § 14a household has one — the Steuerungseinrichtung a network operator
-/// writes limits through comes with it — so § 51 EEG has been taking the
-/// negative quarter hours since the start of 2025.
+/// writes limits through comes with it. It is older than the roof, so the year
+/// § 51 Abs. 2 Nr. 1 EEG exempts ended before [`REFERENCE_COMMISSIONING`] and
+/// the negative quarter hours have been unpaid from the roof's first day.
 pub const REFERENCE_IMSYS_SINCE: time::Date = time::macros::date!(2024 - 06 - 01);
 
 /// When the reference household was commissioned.
@@ -245,6 +246,8 @@ pub struct ConnectionConfig {
 /// `Programme` (D54).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HouseholdConfig {
+    /// The name the household's fleet and its events know it by.
+    pub id: SiteId,
     /// The roof, or `None` for a household without one.
     pub pv: Option<PvConfig>,
     /// The battery, or `None`.
@@ -303,6 +306,7 @@ impl Default for HouseholdConfig {
     /// pump drawing 5 kW electrical, and 300 litres of hot water.
     fn default() -> Self {
         Self {
+            id: SiteId::new(),
             pv: Some(PvConfig {
                 // The German default roof: 9,8 kWp at a 35° pitch, due south,
                 // behind an 8 kW inverter. Every figure in this workspace is
@@ -320,10 +324,10 @@ impl Default for HouseholdConfig {
                 // household has one, because the Steuerungseinrichtung the
                 // network operator writes limits through comes with it — so
                 // § 51 EEG has been taking the negative quarter hours since the
-                // start of 2025. And the § 9 Abs. 2 cap is **still on**,
-                // because that one runs until the operator's first successful
-                // Ansteuerbarkeit test and nobody has run it. `--imsys` is that
-                // test happening.
+                // roof was commissioned. And the § 9 Abs. 2 cap is **still
+                // on**, because that one runs until the operator's first
+                // successful Ansteuerbarkeit test and nobody has run it.
+                // `--imsys` is that test happening.
                 para9: Para9Status::default().with_imsys_since(REFERENCE_IMSYS_SINCE),
             }),
             battery: Some(BatteryConfig {
@@ -489,7 +493,7 @@ impl Household {
 
         let assets = assets_of(config, &main, &garage)?;
         let site = Site::new(
-            SiteId::new(),
+            config.id.clone(),
             config.location,
             connection(config),
             Circuits::new(vec![
@@ -942,15 +946,36 @@ pub fn tariff_for(site: &Site, prices_ct: &[i64], horizon: Horizon) -> Tariff {
         // day-ahead price **once § 51 EEG reaches this plant** — which for a
         // household roof is the first of January after its intelligent metering
         // system goes in, and not before (§ 51 Abs. 2 Nr. 1).
-        feed_in: FeedIn::eeg(Decimal::new(786, 2)).under_para51_from(
-            ems_grid::para9::GenerationProfile::of_site(site)
-                .as_ref()
-                .and_then(ems_grid::para9::para51_applies_from),
-        ),
+        feed_in: FeedIn::eeg(Decimal::new(786, 2)).under(para51(site)),
         sharing: None,
         carbon_g_per_kwh: german_grid_intensity(horizon),
         standing_charge_eur_per_year: Decimal::new(120, 0),
     }
+}
+
+/// What § 51 EEG does to this site's roof. A site without one has nothing to lose.
+pub(crate) fn para51(site: &Site) -> ems_tariff::tariff::Para51 {
+    ems_grid::para9::GenerationProfile::of_site(site)
+        .map(|profile| ems_grid::para9::negative_prices(&profile).into())
+        .unwrap_or_default()
+}
+
+/// What an installer still has to declare before a negative quarter hour can be
+/// priced, and the key that declares it. `None` when nothing is missing.
+#[must_use]
+pub fn para51_missing(site: &Site) -> Option<String> {
+    use ems_grid::para9::{GenerationProfile, NegativePrices, Para51Gap, negative_prices};
+
+    let profile = GenerationProfile::of_site(site)?;
+    let NegativePrices::Unknown(gap) = negative_prices(&profile) else {
+        return None;
+    };
+    let remedy = match gap {
+        Para51Gap::Commissioned => " — set `commissioned` in [site.declared.pv]",
+        Para51Gap::MeterInstalled => " — set `imsys_since` in [site.para9]",
+        Para51Gap::RunsOfHours | Para51Gap::NoLaw => "",
+    };
+    Some(format!("{gap}{remedy}"))
 }
 
 /// The German grid's own carbon intensity through a day, g CO₂/kWh.

@@ -1,10 +1,9 @@
 //! Identifiers.
 //!
-//! A site is identified by a UUID because it is created by software and has to
-//! be unique across a fleet. Everything inside a site — assets, circuits, driver
-//! templates — is identified by a short human-written string, because those
-//! names appear in a TOML file an installer edits, in MQTT topics, in the local
-//! UI and in support tickets.
+//! A site and everything inside it — assets, circuits, driver templates — is
+//! identified by a short human-written string, because those names appear in a
+//! TOML file an installer edits, in MQTT topics, in the local UI and in support
+//! tickets. A plan is made by software and identified by a UUID.
 
 use core::fmt;
 use core::str::FromStr;
@@ -21,28 +20,47 @@ use crate::error::IdError;
 /// whether an identifier is valid.
 pub use metering::{MaloId, MeloId};
 
-/// The identity of one installation, stable across reconfiguration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// The name of one installation, as its owner and its fleet know it.
+///
+/// Written by a person and never generated: it keys the household's credentials
+/// in every fleet service and is the `source` of every event the box sends, so
+/// an identity a program makes up at start-up is a different household after
+/// each restart.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(transparent))]
-pub struct SiteId(Uuid);
+#[cfg_attr(feature = "serde", serde(try_from = "String", into = "String"))]
+pub struct SiteId(String);
 
 impl SiteId {
-    /// A fresh, time-ordered identity.
+    /// The name of a site nobody named: `home`.
     #[must_use]
     pub fn new() -> Self {
-        Self(Uuid::now_v7())
+        Self("home".into())
     }
 
-    /// Wrap an existing UUID.
-    #[must_use]
-    pub const fn from_uuid(uuid: Uuid) -> Self {
-        Self(uuid)
+    /// Validate and wrap a name: 1–64 characters from `a-z`, `0-9`, `.`, `_`
+    /// and `-`.
+    ///
+    /// Upper case is refused and not folded. The same name is configured in the
+    /// fleet's services, which compare it exactly.
+    ///
+    /// # Errors
+    /// [`IdError`] when the name is empty, too long, or contains an unsupported
+    /// character.
+    pub fn named(name: impl AsRef<str>) -> Result<Self, IdError> {
+        let name = name.as_ref();
+        if let Some(upper) = name.chars().find(char::is_ascii_uppercase) {
+            return Err(IdError::BadCharacter(upper));
+        }
+        if let Some(space) = name.chars().find(|c| c.is_whitespace()) {
+            return Err(IdError::BadCharacter(space));
+        }
+        AssetId::new(name).map(|valid| Self(valid.into()))
     }
 
-    /// The underlying UUID.
+    /// The name as a string slice.
     #[must_use]
-    pub const fn as_uuid(&self) -> &Uuid {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -55,14 +73,27 @@ impl Default for SiteId {
 
 impl fmt::Display for SiteId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        f.write_str(&self.0)
     }
 }
 
 impl FromStr for SiteId {
-    type Err = uuid::Error;
+    type Err = IdError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Uuid::parse_str(s).map(Self)
+        Self::named(s)
+    }
+}
+
+impl TryFrom<String> for SiteId {
+    type Error = IdError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::named(value)
+    }
+}
+
+impl From<SiteId> for String {
+    fn from(value: SiteId) -> Self {
+        value.0
     }
 }
 
@@ -200,9 +231,12 @@ mod tests {
     }
 
     #[test]
-    fn site_ids_are_time_ordered() {
-        let a = SiteId::new();
-        let b = SiteId::new();
-        assert!(a < b, "v7 UUIDs sort by creation time");
+    fn a_site_keeps_its_name_and_refuses_one_its_fleet_would_not_recognise() {
+        assert_eq!(SiteId::new(), SiteId::new(), "a restart is the same site");
+        assert_eq!(SiteId::named("haus-1").unwrap().as_str(), "haus-1");
+        assert_eq!(SiteId::named("Haus-1"), Err(IdError::BadCharacter('H')));
+        assert_eq!(SiteId::named("haus 1"), Err(IdError::BadCharacter(' ')));
+        assert_eq!(SiteId::named(" haus"), Err(IdError::BadCharacter(' ')));
+        assert_eq!(SiteId::named(""), Err(IdError::Empty));
     }
 }

@@ -75,26 +75,13 @@ pub fn sign(
 /// Verify the request and identify the configured key that signed it.
 ///
 /// # Errors
-/// Returns an error when the SDK rejects the request for every key, or when
-/// the timestamp is outside the range of a representable EMS instant.
+/// Returns an error when the SDK rejects the request for every key.
 pub fn verify<'a>(
     keys: impl IntoIterator<Item = &'a Webhook>,
     headers: &HeaderMap,
     body: &[u8],
     now: OffsetDateTime,
 ) -> Result<usize, WebhookError> {
-    // SDK 1.3 subtracts the wire timestamp from now using signed arithmetic.
-    // Bound both operands to the time crate's representable range first.
-    let timestamp = headers
-        .get(TIMESTAMP_HEADER)
-        .ok_or(WebhookError::MissingHeader("timestamp"))?;
-    let seconds = timestamp
-        .to_str()
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .ok_or(WebhookError::InvalidTimestamp)?;
-    OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| WebhookError::InvalidTimestamp)?;
-
     let mut result = Err(WebhookError::InvalidSignature);
     for (index, key) in keys.into_iter().enumerate() {
         match key.verify_with_timestamp(body, headers, now.unix_timestamp()) {
@@ -143,11 +130,16 @@ mod tests {
         }
         for timestamp in [i64::MIN, i64::MAX] {
             headers.insert(TIMESTAMP_HEADER, timestamp.to_string().parse().unwrap());
-            assert_eq!(
-                verify([&key], &headers, BODY, at),
-                Err(WebhookError::InvalidTimestamp)
-            );
+            assert!(verify([&key], &headers, BODY, at).is_err());
         }
+    }
+
+    #[test]
+    fn the_signature_covers_the_bytes_whatever_they_encode() {
+        let key = parse_secret(SECRET).unwrap();
+        let headers = headers(&sign(&key, "msg", NOW, b"\xff\x00").unwrap());
+        assert_eq!(verify([&key], &headers, b"\xff\x00", NOW), Ok(0));
+        assert!(verify([&key], &headers, b"\xfe\x00", NOW).is_err());
     }
 
     #[test]
@@ -232,6 +224,5 @@ mod tests {
         let headers = headers(&sign(&legacy, "msg", NOW, BODY).unwrap());
         assert!(verify([&key], &headers, BODY, NOW).is_err());
         assert!(verify([], &headers, BODY, NOW).is_err());
-        assert!(sign(&key, "msg", NOW, &[0xff]).is_err());
     }
 }

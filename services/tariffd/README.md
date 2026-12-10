@@ -10,6 +10,12 @@ Reconciles public day-ahead prices by source trust, resolution and publication t
 | `GET /v1/modul3/{netzbetreiber}` | one operator's transcribed calendars |
 | `GET /livez`, `/readyz`, `/version`, `/metrics` | health, build and metrics, on `[service].operations` when set |
 
+```sh
+cargo run -p tariffd -- check --config services/tariffd/tariffd.example.toml
+```
+
+`check` asks every configured source once and prints what it answered, or why not and what to change. SMARD, Energy-Charts and aWATTar need no account; ENTSO-E needs a free token. [Sources](https://hupe1980.github.io/ems/docs/tariffs/#market-sources-and-units)
+
 Configure source credentials as environment or file references. Modul 3 calendars are keyed by operator BDEW code and validated on startup. See [tariffd.example.toml](tariffd.example.toml). [Fleet services guide](https://hupe1980.github.io/ems/docs/services/)
 
 ## MCP and the tariff image

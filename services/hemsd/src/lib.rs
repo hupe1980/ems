@@ -21,8 +21,10 @@ pub mod backtest;
 pub mod benchmark;
 pub mod config;
 pub mod demo;
+pub mod device;
 pub mod doctor;
 pub mod drivers;
+pub mod erase;
 pub mod forecasting;
 pub mod home;
 #[cfg(feature = "house")]

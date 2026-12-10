@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::handover::InverterReview;
+use super::recognise::{DeviceIdentity, again};
+use ems_drv::modbus::Kind;
 
 /// Lifecycle of a single reviewed installation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -71,10 +73,13 @@ pub(super) enum MeterEndpoint {
 }
 
 impl MeterEndpoint {
-    pub(super) async fn inspect(&self, unit: u8) -> Option<ems_drv::modbus::probe::Identity> {
+    /// Who answers there now. `profile` is the one it was recognised by.
+    pub(super) async fn inspect(&self, unit: u8, profile: Option<&str>) -> Option<DeviceIdentity> {
         match self {
-            Self::Tcp { address } => super::handover::inspect(*address, unit).await,
-            Self::Serial { bus } => super::serial::inspect(bus, unit).await,
+            Self::Tcp { address } => again(*address, unit, profile).await,
+            Self::Serial { bus } => super::serial::inspect(bus, unit)
+                .await
+                .map(|identity| DeviceIdentity::from(&identity)),
         }
     }
 }
@@ -88,14 +93,37 @@ pub(super) struct Device {
     manufacturer: String,
     model: String,
     serial: String,
+    /// The device profile it was recognised by. `None` over SunSpec.
+    profile: Option<String>,
 }
 
 impl Device {
+    /// Whether the reviewed device is still there. Silence is asked again: a
+    /// lost answer is no reason to undo an installation, another device is.
+    async fn still_there(&self) -> bool {
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            if let Some(id) = self
+                .endpoint
+                .inspect(self.unit, self.profile.as_deref())
+                .await
+            {
+                return self.role.supports(&id)
+                    && self.manufacturer == id.manufacturer
+                    && self.model == id.model
+                    && self.serial == id.serial;
+            }
+        }
+        false
+    }
+
     pub(super) fn from_identity(
         role: DeviceRole,
         endpoint: MeterEndpoint,
         unit: u8,
-        identity: &ems_drv::modbus::probe::Identity,
+        identity: &DeviceIdentity,
     ) -> Self {
         Self {
             role,
@@ -104,6 +132,7 @@ impl Device {
             manufacturer: identity.manufacturer.clone(),
             model: identity.model.clone(),
             serial: identity.serial.clone(),
+            profile: identity.profile.map(str::to_owned),
         }
     }
 }
@@ -119,12 +148,12 @@ impl DeviceRole {
             }
     }
 
-    pub(super) fn supports(self, id: &ems_drv::modbus::probe::Identity) -> bool {
+    pub(super) fn supports(self, id: &DeviceIdentity) -> bool {
         match self {
-            Self::Pv => id.supports_pv_driver(),
-            Self::ConnectionMeter => id.connection_meter,
-            Self::ObservedPv => id.inverter_model.is_some(),
-            Self::ObservedBattery => id.storage_meter,
+            Self::Pv => id.can_limit,
+            Self::ConnectionMeter => id.serves(Kind::Meter),
+            Self::ObservedPv => id.serves(Kind::Inverter),
+            Self::ObservedBattery => id.serves(Kind::Battery),
         }
     }
 }
@@ -174,13 +203,7 @@ impl Installer {
     /// Returns a storage error if a pending transaction cannot be recovered.
     pub fn open(path: &Path) -> io::Result<Self> {
         let path = path.canonicalize()?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path.with_added_extension("ems-lock"))?;
-        lock.try_lock().map_err(io::Error::from)?;
+        let lock = lock(&path)?;
         let installer = Self {
             path,
             proposals: Mutex::new(Proposals {
@@ -210,12 +233,8 @@ impl Installer {
     }
 
     /// Register one validated server-built addition.
-    pub fn offer(
-        &self,
-        review: &mut InverterReview,
-        identity: &ems_drv::modbus::probe::Identity,
-    ) -> Option<String> {
-        if review.refusal.is_some() || !identity.supports_pv_driver() {
+    pub fn offer(&self, review: &mut InverterReview, identity: &DeviceIdentity) -> Option<String> {
+        if review.refusal.is_some() || !identity.can_limit {
             return None;
         }
         let original = fs::read_to_string(&self.path).ok()?;
@@ -369,17 +388,7 @@ impl Installer {
             return Ok(false);
         }
         for device in journal.devices {
-            let matches = device
-                .endpoint
-                .inspect(device.unit)
-                .await
-                .is_some_and(|id| {
-                    device.role.supports(&id)
-                        && device.manufacturer == id.manufacturer
-                        && device.model == id.model
-                        && device.serial == id.serial
-                });
-            if !matches {
+            if !device.still_there().await {
                 return Ok(false);
             }
         }
@@ -462,6 +471,46 @@ fn hash(bytes: &[u8]) -> String {
     hex::encode(digest(&SHA256, bytes))
 }
 
+/// Hold the configuration at `path`, as a gateway does while it runs.
+///
+/// # Errors
+/// [`io::ErrorKind::WouldBlock`] where a gateway holds it.
+pub(crate) fn lock(path: &Path) -> io::Result<File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_added_extension("ems-lock"))?;
+    lock.try_lock().map_err(io::Error::from)?;
+    Ok(lock)
+}
+
+/// The files an installation leaves beside the configuration at `path`: its
+/// journal, the configuration before it, and what an interrupted write left.
+///
+/// # Errors
+/// Where the directory cannot be read.
+pub(crate) fn leftovers(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let name = format!("{}.", name.to_string_lossy());
+    let mut found = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let file = entry.file_name();
+        let Some(rest) = file.to_str().and_then(|file| file.strip_prefix(&name)) else {
+            continue;
+        };
+        if matches!(rest, "apply.json" | "ems-previous") || rest.rsplit('.').next() == Some("tmp") {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = path.with_added_extension(format!("{}.tmp", Uuid::new_v4()));
     let mut options = OpenOptions::new();
@@ -493,7 +542,6 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ems_drv::modbus::probe::Identity;
 
     const BEFORE: &[u8] = b"# fixture retained byte-for-byte\n";
 
@@ -528,16 +576,16 @@ mod tests {
                     unit: 1,
                     address: "127.0.0.1:1502".parse().unwrap(),
                 },
-                &Identity {
-                    base: 40000,
-                    inverter_model: Some(103),
-                    has_immediate_controls: true,
-                    connection_meter: false,
-                    storage_meter: false,
+                &DeviceIdentity {
                     manufacturer: "virtual".into(),
                     model: "PV".into(),
-                    serial: "example".into(),
                     version: String::new(),
+                    serial: "example".into(),
+                    reads: vec!["pv"],
+                    profile: None,
+                    evidence: None,
+                    inverter_model: Some(103),
+                    can_limit: true,
                 },
             )
             .unwrap()

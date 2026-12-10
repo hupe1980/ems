@@ -8,9 +8,15 @@
 //! of available power during curtailment. Models 101–103 report production.
 
 mod decode;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use decode::offset;
 pub mod frame;
+pub mod line;
+pub mod map;
 mod meter;
 pub mod probe;
+#[cfg(feature = "profiles")]
+pub mod profile;
 pub mod registers;
 pub mod rtu;
 mod scan;
@@ -38,12 +44,22 @@ pub(crate) fn stepped_back(at: OffsetDateTime, now: OffsetDateTime, interval: Du
     at > now + interval
 }
 
+/// Whether an unanswered request is so overdue that the clock must have moved.
+///
+/// The host wakes the driver at its deadline, so a request is found unanswered
+/// about one timeout after it was sent. One found a whole further timeout late
+/// says the clock stepped forward (or the host slept), not that the device was
+/// silent for that long. Such a request gets one fresh deadline; asked again,
+/// it has had its time, whatever the clock did.
+pub(crate) fn leapt_forward(sent: OffsetDateTime, now: OffsetDateTime, timeout: Duration) -> bool {
+    now - sent >= timeout * 2
+}
+
 /// What kind of thing is on the other end.
 ///
-/// Decided by which models the device publishes rather than by configuration: a
-/// device that carries model 103 is an inverter whatever a TOML file calls it,
-/// and a mismatch between the two is worth finding at discovery rather than in a
-/// measurement that reads plausibly and means something else.
+/// Which models a device publishes says what it can be read as. A hybrid
+/// inverter can be read as all three, and then the site says which asset this
+/// driver stands for: see [`SunSpec::reading_as`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// A photovoltaic inverter — models 101/102/103, or 701.
@@ -126,6 +142,8 @@ struct Pending {
     transaction: u16,
     at: OffsetDateTime,
     purpose: Purpose,
+    /// Its deadline was already moved once, after the clock stepped forward.
+    rebased: bool,
 }
 
 /// Why a request was sent, so its answer can be understood.
@@ -170,6 +188,17 @@ impl SunSpec {
     #[must_use]
     pub fn listening_only(mut self) -> Self {
         self.listens_only = true;
+        self
+    }
+
+    /// Read the device as `kind`, and nothing else it publishes.
+    ///
+    /// A hybrid inverter answers for the roof, the meter at the grid connection
+    /// and the battery under one unit, so the models alone do not say which of
+    /// them this driver stands for. Without this the device's own kind decides.
+    #[must_use]
+    pub fn reading_as(mut self, kind: Kind) -> Self {
+        self.models.set_role(kind);
         self
     }
 
@@ -246,6 +275,7 @@ impl SunSpec {
             transaction,
             at: now,
             purpose,
+            rebased: false,
         });
         match Request::read(
             transaction,
@@ -273,6 +303,10 @@ impl SunSpec {
     /// Take the next step of whatever the driver is in the middle of.
     fn advance(&mut self, now: OffsetDateTime) {
         if self.pending.is_some() {
+            return;
+        }
+        // A walk that went back to its start waits one poll interval.
+        if self.kind.is_none() && self.due.is_some_and(|due| now < due) {
             return;
         }
         // Discovery first: nothing can be read until the model list is known.
@@ -347,7 +381,7 @@ impl Driver for SunSpec {
         // Only a device that publishes model 701 can say what it *could*
         // produce; see the module note. Guessing here would be the difference
         // between a curtailment that lifts and one that does not.
-        if self.models.kind() == Kind::Inverter && self.models.reports_available_power() {
+        if self.models.role() == Kind::Inverter && self.models.reports_available_power() {
             base.with_available_power()
         } else {
             base
@@ -430,6 +464,19 @@ impl Driver for SunSpec {
             .is_some_and(|due| stepped_back(due, now, self.cadence.poll))
         {
             self.due = Some(now);
+        }
+        // Not for a battery target: the age of its confirmation counts from the
+        // write, and the device's own 30-second reversion does not wait.
+        if let Some(p) = &mut self.pending
+            && !p.rebased
+            && !matches!(
+                p.purpose,
+                Purpose::StorageWrite { .. } | Purpose::StorageReadback { .. }
+            )
+            && leapt_forward(p.at, now, self.cadence.timeout)
+        {
+            p.at = now;
+            p.rebased = true;
         }
         if let Some(p) = self.pending.clone()
             && (now - p.at >= self.cadence.timeout || p.at > now)
@@ -556,6 +603,7 @@ impl SunSpec {
             transaction,
             at: now,
             purpose: Purpose::Curtail { address, wanted },
+            rebased: false,
         });
         true
     }
@@ -586,6 +634,35 @@ impl SunSpec {
             }
             self.models.advance_poll();
         }
+    }
+
+    /// Send the ceiling that waited for the device's scale factor, or say why
+    /// it stays unsent.
+    ///
+    /// A ceiling on a guessed scale is a limit wrong by powers of ten, so a
+    /// device that does not state one is not written to. Nothing is kept either:
+    /// the next ceiling asks again.
+    fn saw_scale(&mut self, register: u16, now: OffsetDateTime) {
+        let usable = self.models.set_curtail_scale(register.cast_signed());
+        let Some(ceiling) = self.awaiting_scale.take() else {
+            return;
+        };
+        let detail = if !usable {
+            format!(
+                "not sent: the device does not say how its limit is scaled \
+                 (WMaxLimPct_SF reads {register:#06x})"
+            )
+        } else if self.write_ceiling(ceiling, now) {
+            return;
+        } else {
+            "not sent: the device's WMaxLimPct_SF cannot express this ceiling".into()
+        };
+        self.events.push(DriverEvent::Command(CommandOutcome {
+            accepted: false,
+            confirmed: None,
+            at: now,
+            detail: Some(detail),
+        }));
     }
 
     /// Fold one answer into whatever it was asked for.
@@ -629,12 +706,18 @@ impl SunSpec {
                 }
                 self.models.advance_poll();
             }
-            // An exception while walking is how a device says "no model there".
-            (_, ResponseBody::Exception { .. }) => {
-                self.discovery.refused(pending.purpose, &mut self.models);
+            (_, ResponseBody::Exception { code, .. }) => {
+                self.discovery
+                    .refused(pending.purpose, *code, &mut self.models);
+                if self.discovery.take_begun_again() {
+                    self.due = Some(now + self.cadence.poll);
+                }
             }
             (Purpose::Marker(base), ResponseBody::Registers(regs)) => {
                 self.discovery.saw_marker(*base, regs, &mut self.models);
+                if self.discovery.take_begun_again() {
+                    self.due = Some(now + self.cadence.poll);
+                }
             }
             (Purpose::Header(address), ResponseBody::Registers(regs)) => {
                 self.discovery.saw_header(*address, regs, &mut self.models);
@@ -645,21 +728,7 @@ impl SunSpec {
                 self.fold_poll(*id, *address, *len, regs, now);
             }
             (Purpose::Scale, ResponseBody::Registers(regs)) if regs.len() == 1 => {
-                // An unimplemented scale factor reads `0x8000`, which `scaled`
-                // treats as no scaling.
-                self.models.set_curtail_scale(regs[0].cast_signed());
-                if let Some(ceiling) = self.awaiting_scale.take()
-                    && !self.write_ceiling(ceiling, now)
-                {
-                    self.events.push(DriverEvent::Command(CommandOutcome {
-                        accepted: false,
-                        confirmed: None,
-                        at: now,
-                        detail: Some(
-                            "the device's WMaxLimPct_SF cannot express this ceiling".into(),
-                        ),
-                    }));
-                }
+                self.saw_scale(regs[0], now);
             }
             (
                 Purpose::Curtail { address, wanted },
@@ -749,8 +818,16 @@ impl SunSpec {
             };
         };
         let in_force = enabled == 1;
-        let scale = self.models.curtail_scale().unwrap_or(0);
-        let percent = |raw: u16| decode::scaled(i64::from(raw), scale);
+        // A read-back follows a write, and a write needs the scale.
+        let Some(unit) = self.models.curtail_unit() else {
+            return CommandOutcome {
+                accepted: false,
+                confirmed: None,
+                at: now,
+                detail: Some("the read-back cannot be scaled".into()),
+            };
+        };
+        let percent = |raw: u16| f64::from(raw) * unit;
         let confirmed = self
             .models
             .rating()
@@ -798,14 +875,15 @@ pub struct CurtailWrite {
 /// saying so is better than writing a percentage computed from a guess. The
 /// register holds the percentage divided by `10^scale` (`WMaxLimPct_SF`): sixty
 /// per cent is `60` at a scale of 0 and `6000` at −2. `None` where the rating
-/// is not positive or the result does not fit the register.
+/// is not positive, the scale is not one the specification allows (the "not
+/// implemented" `0x8000` among them), or the result does not fit the register.
 #[must_use]
 pub fn curtail_register(ceiling: Power, rating: Power, scale: i16) -> Option<u16> {
     if rating <= Power::ZERO {
         return None;
     }
     let pct = (ceiling.get() / rating.get() * 100.0).clamp(0.0, 100.0);
-    let unit = decode::scaled(1, scale);
+    let unit = decode::LimitScale::new(scale)?.unit();
     let raw = (pct / unit).round();
     if !(0.0..=f64::from(u16::MAX)).contains(&raw) {
         return None;

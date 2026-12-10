@@ -31,7 +31,7 @@ const TABLET = { width: 1280, height: 800, deviceScaleFactor: 2, mobile: true };
 // ── Chrome over DevTools ────────────────────────────────────────────────────
 const profile = mkdtempSync(join(tmpdir(), "hems-media-"));
 const trustArgs = [];
-if (["handover-test", "commissioning-review", "first-run-install"].includes(mode) ||
+if (["handover-test", "commissioning-review", "first-run-install", "first-run-hybrid"].includes(mode) ||
     (mode === "price-sheet" && new URL(base).protocol === "https:")) {
   const url = new URL(base);
   if (url.protocol !== "https:" || url.hostname !== "127.0.0.1") throw Error("Expected an isolated loopback gateway");
@@ -588,7 +588,9 @@ if (mode === "price-sheet") {
   } catch (error) { problems.push(String(error)); }
 }
 
-if (mode === "first-run-install") {
+if (mode === "first-run-install" || mode === "first-run-hybrid") {
+  // The virtual house serves three units; a hybrid inverter is found by its address alone.
+  const hybrid = mode === "first-run-hybrid";
   const until = async (expression) => {
     for (let i = 0; i < 400; i++) {
       if (await js(expression)) return;
@@ -606,21 +608,43 @@ if (mode === "first-run-install") {
       const f = document.querySelector("#meter").elements;
       f.role.value="installer"; f.role[1].dispatchEvent(new Event("change",{bubbles:true}));
       f.support.value='Elektro "Nord"'; f.phases.checked=true; f.fuse.value=35;
-      f.host.value="127.0.0.1"; f.port.value="1502"; f.unit.value=2;
+      f.host.value="127.0.0.1";
+      if (!${hybrid}) { f.port.value="1502"; f.unit.value=2; }
       f.energy.value=20; f.network.value=7; f.standing.value=90;
       for(const [asset,size,power] of [["roof",8,8],["storage",10,5]]) {
         f[asset].click(); f[asset+"_size"].value=size; f[asset+"_power"].value=power; f[asset+"_date"].value="2024-06-01";
       }
+      if (!${hybrid}) { f.roof_unit.value=1; f.storage_unit.value=3; }
       f.controller.value="Commissioned site controller";
       document.querySelector("#meter").requestSubmit();
     })()`);
-    await until('!document.getElementById("review").hidden && document.getElementById("block").textContent.includes("listens_only = true")');
+    await until('!document.getElementById("review").hidden');
+    const expected = hybrid ? 'kind = "profile"' : "listens_only = true";
+    if (!await js('document.getElementById("block").textContent.includes(' + JSON.stringify(expected) + ')')) throw Error("The reviewed configuration lacks " + expected);
+    const read = await js('[...document.querySelectorAll("#readings strong")].map(e => e.textContent.replaceAll("\\u00a0", " "))');
+    if (read.length !== 3 || read.some(text => text.startsWith("—"))) throw Error("Live readings missing: " + JSON.stringify(read));
+    if (hybrid) {
+      if (read.join("|") !== "2,500 W bought|4,000 W produced|800 W discharging · 55 %") throw Error("Wrong readings: " + JSON.stringify(read));
+      if (!await js('document.getElementById("apply").disabled')) throw Error("The sensor question can be skipped");
+    }
     if (!await js('document.documentElement.scrollWidth <= innerWidth')) throw Error("Meter review overflows the phone layout");
+    if (out) {
+      mkdirSync(out, { recursive: true });
+      for (const [name, scheme, click] of [["en-light", "light", false], ["de-dark", "dark", true]]) {
+        await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+        if (click) await js('document.getElementById("language").click()');
+        const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+        writeFileSync(join(out, mode + "-" + name + ".png"), Buffer.from(data, "base64"));
+        if (click) await js('document.getElementById("language").click()');
+      }
+    }
+    await js('document.querySelectorAll("#questions input").forEach(box => box.click())');
+    if (await js('document.getElementById("apply").disabled')) throw Error("Answered questions still block the installation");
     await js('document.getElementById("apply").click()');
     await until('!!document.querySelector("#find")');
     const contact = await js('fetch("/v1/trust").then(r=>r.json()).then(r=>r.support_contact)');
     if (contact !== 'Elektro "Nord"') throw Error("Installer contact lost on activation");
-    console.log("Empty site commissioned its meter, PV and observed battery through the browser");
+    console.log(hybrid ? "One address commissioned a hybrid inverter as meter, roof and battery" : "Empty site commissioned its meter, PV and observed battery through the browser");
   } catch (error) { problems.push(String(error)); }
 }
 

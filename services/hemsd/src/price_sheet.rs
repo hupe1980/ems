@@ -254,6 +254,7 @@ pub struct Status {
 
 /// A signed file from the household, optionally paired with its exact reviewed facts.
 #[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Import {
     /// Compact JWS carrying the original price sheet.
     pub signed: String,

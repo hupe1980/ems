@@ -11,7 +11,7 @@ Every EMS service runs on the same shell, `ems-service`, and you can use it for 
 
 ```toml
 [dependencies]
-ems-service = "0.15"
+ems-service = "0.16"
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }

@@ -1,6 +1,6 @@
 [package]
 name        = "ems-events"
-description = "The catalogue of CloudEvents types EMS sends, with schema URIs, data classification, wildcard matching and an optional typed envelope"
+description = "The catalogue of CloudEvents types EMS sends, with schema URIs, data classification and an optional typed envelope"
 keywords    = ["energy", "cloudevents", "hems", "events", "no-std"]
 categories  = ["no-std", "science"]
 readme      = "README.md"
@@ -21,13 +21,13 @@ default  = []
 ## Typed payloads that have no domain-crate home (`departure`).
 serde    = ["dep:serde", "dep:time"]
 ## The CloudEvents envelope: `envelope::Event`, built and read against the catalogue.
-envelope = ["serde", "dep:serde_json", "dep:thiserror"]
+envelope = ["serde", "dep:cloudevents-kit", "dep:thiserror"]
 ## JSON Schema derives for those payloads.
 schemars = ["serde", "dep:schemars"]
 
 [dependencies]
 serde      = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+cloudevents-kit = { workspace = true, features = ["json"], optional = true }
 thiserror  = { workspace = true, optional = true }
 time       = { workspace = true, optional = true }
 schemars   = { workspace = true, optional = true }

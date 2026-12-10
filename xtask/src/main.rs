@@ -139,6 +139,15 @@ fn check_api(root: &Path, write: bool) -> Result<()> {
         String::from_utf8(out.stdout).context("the contract is UTF-8")
     };
     let (json, table) = (print(&[])?, print(&["--markdown"])?);
+    let open = open_bodies(&serde_json::from_str(&json)?);
+    if !open.is_empty() {
+        bail!(
+            "check-api: a misspelt field in these request bodies is dropped without a word, and \
+             the caller gets the default instead:\n  {}\n  \
+             Put `#[serde(deny_unknown_fields)]` on the type.",
+            open.join("\n  ")
+        );
+    }
 
     let json_path = root.join("services/hemsd/openapi.json");
     let page_path = root.join("site/content/docs/api.md");
@@ -169,6 +178,62 @@ fn check_api(root: &Path, write: bool) -> Result<()> {
         table.lines().count().saturating_sub(2)
     );
     Ok(())
+}
+
+/// The operations whose request body takes a field it does not know.
+fn open_bodies(contract: &serde_json::Value) -> Vec<String> {
+    // A browser writes this one, and `PushSubscription.toJSON()` may grow.
+    const WRITTEN_ELSEWHERE: &str = "#/components/schemas/PushSubscribe";
+
+    fn strict(contract: &serde_json::Value, schema: &serde_json::Value) -> bool {
+        if let Some(reference) = schema["$ref"].as_str() {
+            return reference == WRITTEN_ELSEWHERE
+                || contract
+                    .pointer(reference.trim_start_matches('#'))
+                    .is_some_and(|named| strict(contract, named));
+        }
+        if let Some(choices) = schema["oneOf"].as_array() {
+            return choices.iter().all(|choice| strict(contract, choice));
+        }
+        schema["additionalProperties"] == false
+    }
+
+    let mut open = Vec::new();
+    for (path, operations) in contract["paths"].as_object().into_iter().flatten() {
+        for (method, operation) in operations.as_object().into_iter().flatten() {
+            let bodies = operation["requestBody"]["content"].as_object();
+            if bodies
+                .into_iter()
+                .flatten()
+                .any(|(_, body)| !strict(contract, &body["schema"]))
+            {
+                open.push(format!("{} {path}", method.to_uppercase()));
+            }
+        }
+    }
+    open
+}
+
+#[cfg(test)]
+mod open_bodies_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_body_that_drops_what_it_does_not_know_is_named() {
+        let body = |name: &str| {
+            json!({ "requestBody": { "content": { "application/json": {
+                "schema": { "$ref": format!("#/components/schemas/{name}") }
+            } } } })
+        };
+        let contract = json!({
+            "paths": { "/v1/a": { "post": body("Strict"), "put": body("Open"), "get": {} } },
+            "components": { "schemas": {
+                "Strict": { "additionalProperties": false },
+                "Open": { "type": "object" },
+            } }
+        });
+        assert_eq!(super::open_bodies(&contract), ["PUT /v1/a"]);
+    }
 }
 
 // ── check-actions ───────────────────────────────────────────────────────────
@@ -1202,13 +1267,13 @@ fn check_events(root: &Path) -> Result<()> {
                 continue;
             }
             found += 1;
-            // A pattern a subscriber asks for (`de.ems.grid.*`) is as good as
-            // the types it matches, and one that matches none is the same
-            // silent failure as a misspelt type.
-            let known = if literal.contains('*') || literal.contains('?') {
+            // A family a subscriber filters on (`de.ems.grid.`) is as good as
+            // the types it starts, and one that starts none is the same silent
+            // failure as a misspelt type.
+            let known = if literal.ends_with('.') {
                 ems_events::ALL
                     .iter()
-                    .any(|t| ems_events::matches(&literal, t.as_str()))
+                    .any(|t| t.as_str().starts_with(&literal))
             } else {
                 literal.parse::<ems_events::EventType>().is_ok()
                     || roles.iter().any(|(_, name)| *name == literal)

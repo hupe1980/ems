@@ -3,6 +3,7 @@
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use hemsd::{HouseholdConfig, Scenario};
+use std::io::Write as _;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -10,6 +11,30 @@ use std::path::PathBuf;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum DeviceCommand {
+    /// The device profiles and what each rests on.
+    List,
+    /// Recognise the device at an address and print what it measures.
+    ///
+    /// Only reads. Stop the gateway first where the device serves one client at
+    /// a time.
+    Read {
+        /// Private address of the device.
+        ip: std::net::IpAddr,
+        /// Modbus port, 502 or 1502. Found where left out.
+        #[arg(long)]
+        port: Option<u16>,
+        /// Modbus unit. Found where left out.
+        #[arg(long)]
+        unit: Option<u8>,
+        /// Write the registers behind the reading to a new file, without the
+        /// serial number and the address.
+        #[arg(long)]
+        record: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -60,6 +85,23 @@ enum Command {
         /// PEM certificate for a gateway using a private trust root.
         #[arg(long)]
         ca_cert: Option<PathBuf>,
+    },
+    /// List the devices the gateway knows, or read one on the network.
+    #[command(subcommand)]
+    Device(DeviceCommand),
+    /// Erase the household from a stopped box before it changes hands.
+    ///
+    /// Without `--yes` it lists what is there and removes nothing.
+    Erase {
+        /// Configuration of the stopped household gateway.
+        #[arg(long, env = "EMS_HEMSD_CONFIG")]
+        config: PathBuf,
+        /// Erase it. There is no way back.
+        #[arg(long)]
+        yes: bool,
+        /// Also destroy § 14a evidence that exists only on this box.
+        #[arg(long, requires = "yes")]
+        discard_owed_evidence: bool,
     },
     /// Run the household gateway with its configured devices.
     Run {
@@ -502,6 +544,61 @@ fn clock(minutes: u16) -> String {
 /// make impossible.
 type Installer = std::sync::Arc<hemsd::runtime::installation::Installer>;
 
+async fn device(command: DeviceCommand) -> anyhow::Result<()> {
+    let (ip, port, unit, record) = match command {
+        DeviceCommand::List => {
+            print!("{}", hemsd::device::list());
+            return Ok(());
+        }
+        DeviceCommand::Read {
+            ip,
+            port,
+            unit,
+            record,
+        } => (ip, port, unit, record),
+    };
+    let report = hemsd::device::read(ip, port, unit).await?;
+    print!("{}", report.text());
+    if let Some(path) = record {
+        let recording = report
+            .recording
+            .context("a recording needs a device with a profile; this one is read over SunSpec")?;
+        let text = toml::to_string(&recording)?;
+        std::fs::File::create_new(&path)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("Recorded in {}", path.display());
+    }
+    Ok(())
+}
+
+/// Show what a stopped box holds, or erase it and print the receipt.
+fn erase(config: &std::path::Path, yes: bool, discard_owed_evidence: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(config.is_file(), "household configuration file is missing");
+    let settings: hemsd::Settings = ems_service::load(Some(config), "EMS_HEMSD")?;
+    let household = hemsd::erase::Household::open(config, &settings)?;
+    if yes {
+        let receipt = household.erase(discard_owed_evidence, time::OffsetDateTime::now_utc())?;
+        println!("{}", serde_json::to_string_pretty(&receipt)?);
+        eprintln!(
+            "erased. {} still describes the household: replace it before the box is used again",
+            receipt.kept.display()
+        );
+        return Ok(());
+    }
+    let held = household.contents()?;
+    println!("{}", serde_json::to_string_pretty(&held)?);
+    eprintln!("nothing was removed. Add --yes to erase this for good");
+    if held.evidence_owed > 0 {
+        eprintln!(
+            "the fleet has not taken {} record(s) of evidence. Start the gateway and let it \
+             forward them, or add --discard-owed-evidence to destroy them",
+            held.evidence_owed
+        );
+    }
+    Ok(())
+}
+
 async fn manage(
     config: Option<&std::path::Path>,
     check: bool,
@@ -582,6 +679,11 @@ async fn manage(
                 n => format!(", {n} it cannot express"),
             }
         );
+        if settings.tariff.feed_in_ct_per_kwh > 0.0
+            && let Some(missing) = hemsd::site::para51_missing(&running.household.site)
+        {
+            println!("⚠️  feed-in at negative prices is unknown: {missing}");
+        }
         // The one thing an installer transcribes by hand from a PDF, and
         // therefore the one most likely to be a typo. `assemble` has already
         // refused a calendar that breaks the Anwendungshilfe; this says which
@@ -937,6 +1039,12 @@ async fn execute(command: Command) -> anyhow::Result<()> {
         Command::Doctor { config, ca_cert } => {
             return hemsd::doctor::run(&config, ca_cert.as_deref()).await;
         }
+        Command::Device(command) => device(command).await?,
+        Command::Erase {
+            config,
+            yes,
+            discard_owed_evidence,
+        } => erase(&config, yes, discard_owed_evidence)?,
         Command::Run { config, check } => return manage(config.as_deref(), check, None).await,
         #[cfg(feature = "matter")]
         Command::MatterRead { config } => {

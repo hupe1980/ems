@@ -1,9 +1,10 @@
 +++
 title = "German grid fundamentals"
-description = "Who operates the meter, how import and export limits work, and which terms appear on your bill."
+description = "What § 14a EnWG, the Steuerbox, Modul 1 to 3, § 9 and § 51 EEG, dynamic tariffs and MiSpeL mean for a home with solar, a battery or a wallbox."
 weight = 3
 
 [extra]
+meta_title = "§ 14a EnWG, Steuerbox and dynamic tariffs explained"
 group = "Start"
 +++
 
@@ -43,7 +44,7 @@ Compare the modules against how much the devices consume and when they run. The 
 
 Section 9 sets technical requirements for feed-in. An eligible installation may have to limit export to a percentage of installed capacity until the metering and control equipment is installed and the network operator has successfully tested controllability. Energy consumed behind the meter does not cross the connection and therefore does not use export headroom.
 
-Section 51 governs support during negative spot prices. A plant’s eligibility and relevant dates determine how an interval is priced. Record the metering installation date and the controllability test separately. [§ 9 EEG](https://www.gesetze-im-internet.de/eeg_2014/__9.html) · [Grid rule examples](@/docs/grid-rules.md#ss-9-eeg-two-caps-with-different-references).
+Section 51 governs support during negative spot prices. The plant’s commissioning date picks the version of the rule, and its size and metering date decide whether that version exempts it. Record the metering installation date and the controllability test separately. [§ 9 EEG](https://www.gesetze-im-internet.de/eeg_2014/__9.html) · [Grid rule examples](@/docs/grid-rules.md#ss-9-eeg-two-caps-with-different-references).
 
 ## § 41a EnWG — prices that change every quarter hour
 

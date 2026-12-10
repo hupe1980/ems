@@ -61,7 +61,11 @@ impl Captured {
 }
 
 impl Upstream for Captured {
-    async fn fetch(&self, source: Source) -> Result<Fetched, UpstreamError> {
+    async fn fetch(
+        &self,
+        source: Source,
+        _: time::OffsetDateTime,
+    ) -> Result<Fetched, UpstreamError> {
         let mut asked = self.asked.lock().unwrap();
         let seen = asked.iter().filter(|s| **s == source).count();
         asked.push(source);
@@ -70,6 +74,7 @@ impl Upstream for Captured {
             Some(Err(status)) => Err(UpstreamError::Status {
                 feed: source,
                 status: *status,
+                reason: None,
             }),
             None => Err(UpstreamError::Transport {
                 feed: source,
@@ -77,6 +82,16 @@ impl Upstream for Captured {
             }),
         }
     }
+}
+
+async fn round(
+    poller: &mut Poller<Captured>,
+    cache: &mut PriceCache,
+    carbon: &mut ems_tariff::cache::CarbonCache,
+    now: time::OffsetDateTime,
+) -> tariffd::poller::PollOutcome {
+    let answers = poller.ask(now).await;
+    poller.take(answers, cache, carbon, now)
 }
 
 fn captured(pairs: Vec<(Source, Vec<Result<String, u16>>)>) -> Captured {
@@ -103,7 +118,7 @@ async fn a_day_of_fetching_ends_with_a_cache_the_planner_can_use() {
         time::Duration::minutes(15),
         time::Duration::hours(1),
     );
-    let outcome = poller.poll(&mut cache, &mut carbon, NOON).await;
+    let outcome = round(&mut poller, &mut cache, &mut carbon, NOON).await;
     assert_eq!(outcome.learned_from, vec![Source::Awattar]);
     assert!(is_ready(&cache, NOON, 16), "the four hours are contiguous");
     assert!(!is_ready(&cache, NOON, 17), "and no further");
@@ -127,7 +142,7 @@ async fn the_more_trusted_source_decides_where_two_disagree() {
         time::Duration::minutes(15),
         time::Duration::hours(1),
     );
-    poller.poll(&mut cache, &mut carbon, NOON).await;
+    round(&mut poller, &mut cache, &mut carbon, NOON).await;
     assert_eq!(
         cache.at(Slot::containing(NOON)).unwrap().source,
         Source::Smard
@@ -151,12 +166,12 @@ async fn an_outage_leaves_the_box_able_to_plan_from_what_it_already_has() {
         time::Duration::minutes(15),
         time::Duration::hours(1),
     );
-    poller.poll(&mut cache, &mut carbon, NOON).await;
+    round(&mut poller, &mut cache, &mut carbon, NOON).await;
 
     let mut now = NOON;
     for _ in 0..3 {
         now = poller.next_due().expect("still scheduled");
-        let outcome = poller.poll(&mut cache, &mut carbon, now).await;
+        let outcome = round(&mut poller, &mut cache, &mut carbon, now).await;
         assert_eq!(outcome.failed.len(), 1);
     }
     // An hour of failures later, the prices are still there and still usable.
@@ -177,13 +192,13 @@ async fn prices_more_than_two_days_old_are_dropped() {
         time::Duration::minutes(15),
         time::Duration::hours(1),
     );
-    poller.poll(&mut cache, &mut carbon, NOON).await;
+    round(&mut poller, &mut cache, &mut carbon, NOON).await;
     assert_eq!(cache.len(), 16);
 
     // Three days later nothing in it is worth keeping, and one more poll — which
     // fails, because the capture is spent — prunes it.
     let much_later = NOON + time::Duration::days(3);
-    poller.poll(&mut cache, &mut carbon, much_later).await;
+    round(&mut poller, &mut cache, &mut carbon, much_later).await;
     assert!(cache.is_empty(), "the old curve went");
 }
 
@@ -218,7 +233,7 @@ async fn the_grids_carbon_intensity_survives_the_whole_chain() {
     );
     let mut cache = PriceCache::new();
     let mut carbon = ems_tariff::cache::CarbonCache::new();
-    poller.poll(&mut cache, &mut carbon, NOON).await;
+    round(&mut poller, &mut cache, &mut carbon, NOON).await;
 
     // Two published hours become eight quarter hours — a published figure is an
     // average over its own interval, so it is *expanded* and never interpolated.

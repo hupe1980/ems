@@ -17,7 +17,7 @@
 //! );
 //! let bytes = sent.to_bytes()?;
 //! let read = Event::<serde_json::Value>::parse(&bytes, SITE_DAY_REPORTED)?;
-//! assert_eq!(read.dataclassification, "confidential");
+//! assert_eq!(read.partitionkey, "haus-1");
 //! # Ok::<(), ems_events::envelope::EnvelopeError>(())
 //! ```
 //!
@@ -42,38 +42,40 @@
 //!
 //! # What a receiver refuses
 //!
-//! [`Event::parse`] refuses, each with its own error: bytes that are not JSON, a
-//! CloudEvents version it does not speak, an uncatalogued type, the wrong type,
-//! a missing required attribute, an extension value the extension does not
-//! define (CE-6 requires the refusal), a schema other than the catalogue's, and
-//! data of the wrong shape.
+//! [`Event::parse`] refuses bytes that are not one valid CloudEvents 1.0 event,
+//! an uncatalogued type, the wrong type, a missing stack attribute, an extension
+//! value the extension does not define (CE-6 requires the refusal), a schema
+//! other than the catalogue's, and data of the wrong shape. The CloudEvents
+//! rules are [`cloudevents_kit`]'s.
 //!
 //! # Sans-I/O
 //!
 //! Nothing here reads a clock or mints an identifier: an emitter passes both in.
 
 use crate::{Classification, EventType, GDPR, PersonalData};
-use serde::{Deserialize, Serialize};
-use time::OffsetDateTime;
+use cloudevents_kit::{Classifications, Data, Event as CloudEvent, Profile, Refusal, json};
+use serde::{Serialize, de::DeserializeOwned};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-/// The CloudEvents specification version every EMS event carries.
-pub const SPEC_VERSION: &str = "1.0";
+pub use cloudevents_kit;
 
-/// The media type of an EMS event's `data`.
-pub const DATA_CONTENT_TYPE: &str = "application/json";
+/// What every EMS event has beyond the CloudEvents specification.
+const STACK: Profile = Profile::new()
+    .require(&["time", "partitionkey", "dataschema"])
+    .classification(Classifications {
+        levels: &["public", "internal", "confidential", "restricted"],
+        regulations: &[GDPR],
+        categories: &["standard", "sensitive", "special-category"],
+    });
 
-/// Why an event could not be read.
+/// Why an event could not be built or read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EnvelopeError {
-    /// The bytes are not a JSON document at all.
-    #[error("the event is not JSON: {0}")]
-    NotJson(String),
-    /// `specversion` is not one this build speaks.
-    #[error("the event declares CloudEvents {found}, and this build speaks {SPEC_VERSION}")]
-    WrongSpecVersion {
-        /// What the event declared.
-        found: String,
-    },
+    /// It is not a valid CloudEvent, or lacks an attribute every EMS event has.
+    /// [`Refusal::code`] is stable for a metric, [`Refusal::attribute`] names
+    /// the attribute.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
     /// `type` is neither the one expected nor in the catalogue: a newer
     /// emitter or a typo, which a receiver cannot tell apart.
     #[error("{found:?} is not an event type EMS sends")]
@@ -89,17 +91,6 @@ pub enum EnvelopeError {
         /// The wire name the endpoint reads.
         expected: &'static str,
     },
-    /// A required attribute is absent.
-    #[error("the event has no {0}")]
-    MissingAttribute(&'static str),
-    /// An extension attribute holds a value its extension does not define.
-    #[error("{attribute} {found:?} is not a value this receiver recognises")]
-    UnknownValue {
-        /// Which attribute.
-        attribute: &'static str,
-        /// What it held.
-        found: String,
-    },
     /// `dataschema` is not the catalogue's URI for the type.
     #[error("the event follows {found:?}, and {expected} is read against {schema}")]
     WrongSchema {
@@ -110,57 +101,59 @@ pub enum EnvelopeError {
         /// The schema URI that type is read against.
         schema: &'static str,
     },
-    /// `data` is not the shape the reader expects.
+    /// `data` is absent or not the shape the reader expects.
     #[error("the event's data is not what {expected} carries: {detail}")]
     WrongData {
         /// The wire name of the type being read.
         expected: &'static str,
-        /// What `serde` said.
+        /// What was wrong with it.
         detail: String,
     },
 }
 
 /// One event, and what it carries.
 ///
-/// The field names are the specification's own, which is why `r#type` is spelled
-/// the way it is.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The attributes the catalogue decides are not fields: they follow from the
+/// type and are on the wire ([`Event::cloudevent`]).
+#[derive(Debug, Clone, PartialEq)]
 pub struct Event<T> {
-    /// Always [`SPEC_VERSION`].
-    pub specversion: String,
     /// Unique for this event from this source. Also the Standard Webhooks
     /// message id, so a receiver that de-duplicates and one that verifies look
     /// at the same identifier.
     pub id: String,
     /// Who sent it, a URI reference: `ems://sites/<site>` for a box.
     pub source: String,
-    /// A catalogued type's wire name.
-    #[serde(rename = "type")]
-    pub r#type: String,
-    /// When it happened, RFC 3339 in UTC.
-    #[serde(with = "time::serde::rfc3339")]
+    /// When it happened, in UTC.
     pub time: OffsetDateTime,
-    /// Always [`DATA_CONTENT_TYPE`].
-    pub datacontenttype: String,
-    /// The catalogue's versioned schema URI for the type (CE-3).
-    pub dataschema: String,
     /// The aggregate the event is about, the site (CE-5). Events with the same
     /// key are ordered.
     pub partitionkey: String,
-    /// The catalogue's classification for the type (CE-6).
-    pub dataclassification: String,
-    /// `GDPR` when the event carries personal data.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dataregulation: Option<String>,
-    /// The personal-data category when `dataregulation` is set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub datacategory: Option<String>,
     /// What the event is about within its source: a site's day by its date, a
     /// device by its asset id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
     /// The payload.
     pub data: T,
+    event_type: Attributes,
+}
+
+/// What a [`Catalogued`] type puts on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Attributes {
+    name: &'static str,
+    dataschema: &'static str,
+    classification: Classification,
+    personal: Option<PersonalData>,
+}
+
+impl<C: Catalogued> From<C> for Attributes {
+    fn from(event_type: C) -> Self {
+        Self {
+            name: event_type.as_str(),
+            dataschema: event_type.dataschema(),
+            classification: event_type.classification(),
+            personal: event_type.personal_data(),
+        }
+    }
 }
 
 /// What an envelope takes its attributes from: a type of the catalogue, or a
@@ -266,21 +259,14 @@ impl<T> Event<T> {
         partitionkey: impl Into<String>,
         data: T,
     ) -> Self {
-        let personal = event_type.personal_data();
         Self {
-            specversion: SPEC_VERSION.to_owned(),
             id: id.into(),
             source: source.into(),
-            r#type: event_type.as_str().to_owned(),
             time: at.to_offset(time::UtcOffset::UTC),
-            datacontenttype: DATA_CONTENT_TYPE.to_owned(),
-            dataschema: event_type.dataschema().to_owned(),
             partitionkey: partitionkey.into(),
-            dataclassification: event_type.classification().as_str().to_owned(),
-            dataregulation: personal.map(|_| GDPR.to_owned()),
-            datacategory: personal.map(|p| p.as_str().to_owned()),
             subject: None,
             data,
+            event_type: event_type.into(),
         }
     }
 
@@ -293,17 +279,50 @@ impl<T> Event<T> {
 }
 
 impl<T: Serialize> Event<T> {
+    /// The CloudEvent with every attribute the catalogue decides, to match
+    /// against a subscription's filters or write in another binding.
+    ///
+    /// # Errors
+    /// [`EnvelopeError::Refused`] where an attribute the caller gave is not one
+    /// CloudEvents allows, such as an empty id or a source that is no URI
+    /// reference; [`EnvelopeError::WrongData`] where `T` cannot be serialised.
+    pub fn cloudevent(&self) -> Result<CloudEvent, EnvelopeError> {
+        let kind = self.event_type;
+        let time = self.time.format(&Rfc3339).map_err(|_| Refusal::Missing {
+            attribute: "time".into(),
+        })?;
+        let data = Data::json(&self.data).map_err(|refusal| EnvelopeError::WrongData {
+            expected: kind.name,
+            detail: refusal.to_string(),
+        })?;
+        let mut event = CloudEvent::builder(&*self.id, &*self.source, kind.name)
+            .time(&*time)
+            .datacontenttype("application/json")
+            .dataschema(kind.dataschema)
+            .partitionkey(&*self.partitionkey)
+            .dataclassification(kind.classification.as_str())
+            .data(data);
+        if let Some(category) = kind.personal {
+            event = event
+                .dataregulation(&[GDPR])
+                .datacategory(category.as_str());
+        }
+        if let Some(subject) = &self.subject {
+            event = event.subject(&**subject);
+        }
+        Ok(event.build()?)
+    }
+
     /// The bytes that travel, and that a signature is computed over.
     ///
     /// # Errors
-    /// [`EnvelopeError::NotJson`] if `T` cannot be serialised, which for the
-    /// payloads in this workspace it always can.
+    /// As [`Event::cloudevent`].
     pub fn to_bytes(&self) -> Result<Vec<u8>, EnvelopeError> {
-        serde_json::to_vec(self).map_err(|e| EnvelopeError::NotJson(e.to_string()))
+        Ok(json::to_vec(&self.cloudevent()?))
     }
 }
 
-impl<T: serde::de::DeserializeOwned> Event<T> {
+impl<T: DeserializeOwned> Event<T> {
     /// Read an event that must be of `expected` type.
     ///
     /// Metadata is checked before the payload, so a body that is the wrong
@@ -313,15 +332,8 @@ impl<T: serde::de::DeserializeOwned> Event<T> {
     /// [`EnvelopeError`], one variant per check.
     pub fn parse(bytes: &[u8], expected: impl Catalogued) -> Result<Self, EnvelopeError> {
         let name = expected.as_str();
-        let head: Head =
-            serde_json::from_slice(bytes).map_err(|e| EnvelopeError::NotJson(e.to_string()))?;
-        let required =
-            |value: Option<String>, name| value.ok_or(EnvelopeError::MissingAttribute(name));
-        let version = required(head.specversion, "specversion")?;
-        if version != SPEC_VERSION {
-            return Err(EnvelopeError::WrongSpecVersion { found: version });
-        }
-        let found = required(head.r#type, "type")?;
+        let event = json::from_slice(bytes)?;
+        let found = event.ty().to_owned();
         if found != name {
             return Err(if found.parse::<EventType>().is_ok() {
                 EnvelopeError::WrongType {
@@ -332,64 +344,57 @@ impl<T: serde::de::DeserializeOwned> Event<T> {
                 EnvelopeError::UnknownType { found }
             });
         }
-        required(head.partitionkey, "partitionkey")?;
-        let class = required(head.dataclassification, "dataclassification")?;
-        recognise::<Classification>("dataclassification", class)?;
-        // Not a let-chain: the catalogue's MSRV is older than them.
-        match head.dataregulation {
-            Some(regulation) if regulation != GDPR => {
-                return Err(EnvelopeError::UnknownValue {
-                    attribute: "dataregulation",
-                    found: regulation,
-                });
-            }
-            _ => {}
+        STACK.check(&event)?;
+        let missing = |attribute: &str| Refusal::Missing {
+            attribute: attribute.into(),
+        };
+        let gdpr = |c: cloudevents_kit::ext::Classification<'_>| {
+            c.regulations().any(|entry| entry == GDPR)
+        };
+        if expected.personal_data().is_some() && !event.classification()?.is_some_and(gdpr) {
+            return Err(missing("dataregulation").into());
         }
-        if let Some(category) = head.datacategory {
-            recognise::<PersonalData>("datacategory", category)?;
-        }
-        let schema = required(head.dataschema, "dataschema")?;
+        let schema = event.dataschema().ok_or_else(|| missing("dataschema"))?;
         if schema != expected.dataschema() {
             return Err(EnvelopeError::WrongSchema {
-                found: schema,
+                found: schema.to_owned(),
                 expected: name,
                 schema: expected.dataschema(),
             });
         }
-        serde_json::from_slice(bytes).map_err(|e| EnvelopeError::WrongData {
-            expected: name,
-            detail: e.to_string(),
+        // `Profile::check` has seen both; a leap second or a year `time` cannot
+        // hold is a valid CloudEvent and not one EMS sent.
+        let time = event.time().ok_or_else(|| missing("time"))?;
+        let time =
+            OffsetDateTime::parse(time.as_str(), &Rfc3339).map_err(|_| Refusal::Unknown {
+                attribute: "time".into(),
+                value: time.as_str().into(),
+            })?;
+        Ok(Self {
+            id: event.id().to_owned(),
+            source: event.source().to_owned(),
+            time,
+            partitionkey: event
+                .partitionkey()
+                .ok_or_else(|| missing("partitionkey"))?
+                .to_owned(),
+            subject: event.subject().map(str::to_owned),
+            data: event
+                .data_as()
+                .map_err(|refusal| EnvelopeError::WrongData {
+                    expected: name,
+                    detail: refusal.to_string(),
+                })?,
+            event_type: expected.into(),
         })
     }
-}
-
-fn recognise<V: std::str::FromStr>(
-    attribute: &'static str,
-    found: String,
-) -> Result<(), EnvelopeError> {
-    match found.parse::<V>() {
-        Ok(_) => Ok(()),
-        Err(_) => Err(EnvelopeError::UnknownValue { attribute, found }),
-    }
-}
-
-/// Just enough of an event to decide whether to read the rest of it.
-#[derive(Deserialize)]
-struct Head {
-    specversion: Option<String>,
-    #[serde(rename = "type")]
-    r#type: Option<String>,
-    dataschema: Option<String>,
-    partitionkey: Option<String>,
-    dataclassification: Option<String>,
-    dataregulation: Option<String>,
-    datacategory: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{SITE_DAY_CLOSED, SITE_DAY_REPORTED, TEST_PING};
+    use serde::Deserialize;
     use time::macros::datetime;
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -483,8 +488,10 @@ mod tests {
     #[test]
     fn each_missing_attribute_is_named() {
         for name in [
-            "specversion",
+            "id",
+            "source",
             "type",
+            "time",
             "partitionkey",
             "dataclassification",
             "dataschema",
@@ -494,7 +501,10 @@ mod tests {
             });
             assert_eq!(
                 Event::<Day>::parse(&raw, SITE_DAY_REPORTED),
-                Err(EnvelopeError::MissingAttribute(name)),
+                Err(Refusal::Missing {
+                    attribute: name.into()
+                }
+                .into()),
                 "{name}"
             );
         }
@@ -512,12 +522,42 @@ mod tests {
             let raw = wire(|j| j[attribute] = value.into());
             assert_eq!(
                 Event::<Day>::parse(&raw, SITE_DAY_REPORTED),
-                Err(EnvelopeError::UnknownValue {
-                    attribute,
-                    found: value.into()
-                })
+                Err(Refusal::Unknown {
+                    attribute: attribute.into(),
+                    value: value.into()
+                }
+                .into())
             );
         }
+    }
+
+    #[test]
+    fn the_regulations_are_a_list_and_personal_data_names_the_gdpr() {
+        let read = |edit: fn(&mut serde_json::Value)| {
+            Event::<Day>::parse(&wire(edit), SITE_DAY_REPORTED).map(drop)
+        };
+        assert_eq!(
+            read(|j| j["dataregulation"] = " GDPR , GDPR".into()),
+            Ok(())
+        );
+        // The extension has a receiver refuse a regulation it does not know.
+        assert_eq!(
+            read(|j| j["dataregulation"] = "GDPR,ISO-27001".into()),
+            Err(Refusal::Unknown {
+                attribute: "dataregulation".into(),
+                value: "ISO-27001".into(),
+            }
+            .into())
+        );
+        assert_eq!(
+            read(|j| {
+                j.as_object_mut().unwrap().remove("dataregulation");
+            }),
+            Err(Refusal::Missing {
+                attribute: "dataregulation".into(),
+            }
+            .into())
+        );
     }
 
     #[test]
@@ -543,7 +583,32 @@ mod tests {
         let raw = wire(|j| j["specversion"] = "2.0".into());
         assert!(matches!(
             Event::<Day>::parse(&raw, SITE_DAY_REPORTED),
-            Err(EnvelopeError::WrongSpecVersion { .. })
+            Err(EnvelopeError::Refused(Refusal::Unsupported { .. }))
+        ));
+    }
+
+    #[test]
+    fn an_attribute_given_twice_is_refused_rather_than_resolved() {
+        // Two readers that keep a different one of the two values disagree
+        // about which household an event belongs to.
+        let raw = String::from_utf8(wire(|_| ())).unwrap().replacen(
+            '{',
+            r#"{"partitionkey":"haus-2","#,
+            1,
+        );
+        assert!(matches!(
+            Event::<Day>::parse(raw.as_bytes(), SITE_DAY_REPORTED),
+            Err(EnvelopeError::Refused(Refusal::Duplicate { .. }))
+        ));
+    }
+
+    #[test]
+    fn an_event_cloudevents_does_not_allow_is_not_sent() {
+        let mut nameless = event();
+        nameless.id.clear();
+        assert!(matches!(
+            nameless.to_bytes(),
+            Err(EnvelopeError::Refused(refusal)) if refusal.attribute() == Some("id")
         ));
     }
 

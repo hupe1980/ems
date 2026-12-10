@@ -556,6 +556,7 @@ fn session_token(headers: &axum::http::HeaderMap) -> Option<&str> {
 
 /// What the page sends to sign in.
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SignIn {
     /// The household's token, from the handover sheet or the start-up log.
     pub token: String,

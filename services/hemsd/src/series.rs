@@ -91,6 +91,9 @@ const ROLLUP: &str = "quarter-hours";
 /// find an empty column rather than an error.
 const WATTS_MEAN: &str = "watts_avg";
 
+/// The most measurements [`Series::contents`] lists. This daemon writes two.
+const LISTED: usize = 1_000;
+
 /// The longest window the raw tier answers.
 ///
 /// A day and an hour: a 25-hour Sunday in October is still one day, and asking
@@ -462,6 +465,36 @@ impl Series {
     pub fn close(self) -> Result<(), SeriesError> {
         self.db
             .close()
+            .map_err(|e| SeriesError::Store(e.to_string()))
+    }
+
+    /// How many series each measurement holds.
+    ///
+    /// Every measurement in the directory, and not only the two this build
+    /// writes: an older build's history is the household's as well.
+    ///
+    /// # Errors
+    /// [`SeriesError::Store`] where the catalogue cannot be read.
+    pub fn contents(&self) -> Result<BTreeMap<String, u64>, SeriesError> {
+        let stats = self
+            .db
+            .cardinality(LISTED, None)
+            .map_err(|e| SeriesError::Store(e.to_string()))?;
+        Ok(stats
+            .series_by_measurement
+            .into_iter()
+            .map(|held| (held.name, held.value))
+            .collect())
+    }
+
+    /// Remove everything the store holds: both tiers, its catalogue and its log.
+    ///
+    /// # Errors
+    /// [`SeriesError::Store`] where something is left on the disk. Running it
+    /// again continues, and so does opening the store.
+    pub fn erase(self) -> Result<(), SeriesError> {
+        self.db
+            .erase()
             .map_err(|e| SeriesError::Store(e.to_string()))
     }
 }

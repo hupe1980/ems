@@ -24,7 +24,10 @@ use ems_tariff::cache::PriceCache;
 use ems_tariff::source::Source;
 use time::OffsetDateTime;
 
-use crate::upstream::{Upstream, UpstreamError};
+use crate::upstream::{Fetched, Upstream, UpstreamError};
+
+/// What one source said when it was asked.
+pub type Answer = (Source, Result<Fetched, UpstreamError>);
 
 /// What one round of asking every source produced.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -112,32 +115,29 @@ impl<U: Upstream> Poller<U> {
         time::Duration::seconds(doubled.min(self.max_backoff.whole_seconds()))
     }
 
-    /// Ask every source whose turn it is, and merge what comes back.
-    /// Ask every source that is due, merge what comes back, and say what moved.
-    ///
-    /// `carbon` is a second cache rather than a column on the first: the
-    /// intensity comes from one publisher in grams while the prices come from
-    /// four in euros, and there is nothing to reconcile for a set of one. It is
-    /// here at all because the Energy-Charts fetch used to carry the series into
-    /// a field this loop dropped — so the parser had no consumer, the price
-    /// stack's own `co2_g_per_kwh` was always `None`, and a household could not
-    /// price carbon however much it wanted to.
-    pub async fn poll(
+    /// Ask every source that is due. Nothing is held while a publisher takes its
+    /// time: what it says goes to [`Poller::take`].
+    pub async fn ask(&self, now: OffsetDateTime) -> Vec<Answer> {
+        let mut answers = Vec::new();
+        for (source, schedule) in &self.schedules {
+            if schedule.next_attempt <= now {
+                answers.push((*source, self.upstream.fetch(*source, now).await));
+            }
+        }
+        answers
+    }
+
+    /// Merge what the sources said, and schedule the next round.
+    pub fn take(
         &mut self,
+        answers: Vec<Answer>,
         cache: &mut PriceCache,
         carbon: &mut ems_tariff::cache::CarbonCache,
         now: OffsetDateTime,
     ) -> PollOutcome {
         let mut outcome = PollOutcome::default();
-        let due: Vec<Source> = self
-            .schedules
-            .iter()
-            .filter(|(_, s)| s.next_attempt <= now)
-            .map(|(source, _)| *source)
-            .collect();
-
-        for source in due {
-            match self.upstream.fetch(source).await {
+        for (source, answer) in answers {
+            match answer {
                 Ok(fetched) => {
                     let merged = cache.merge(&fetched.series, now);
                     let carbon_moved = carbon.merge(&fetched.co2_g_per_kwh);
@@ -166,6 +166,7 @@ impl<U: Upstream> Poller<U> {
             }
         }
         cache.prune(now);
+        carbon.prune(now);
         outcome
     }
 
@@ -177,7 +178,7 @@ impl<U: Upstream> Poller<U> {
 }
 
 fn describe(error: &UpstreamError) -> String {
-    error.to_string()
+    format!("{error}; {}", error.fix())
 }
 
 /// Whether the cache covers enough of the horizon ahead of `now` to call the
@@ -209,10 +210,20 @@ pub fn coverage(cache: &PriceCache, now: OffsetDateTime, slots: usize) -> f64 {
 mod tests {
     use super::*;
     use crate::upstream::Fetched;
-    use ems_tariff::source::{PriceBasis, PriceSeries};
+    use ems_tariff::source::PriceSeries;
     use rust_decimal::Decimal;
     use std::sync::Mutex;
     use time::macros::datetime;
+
+    async fn round(
+        poller: &mut Poller<Scripted>,
+        cache: &mut PriceCache,
+        carbon: &mut ems_tariff::cache::CarbonCache,
+        now: OffsetDateTime,
+    ) -> PollOutcome {
+        let answers = poller.ask(now).await;
+        poller.take(answers, cache, carbon, now)
+    }
 
     const NOON: OffsetDateTime = datetime!(2026-06-21 12:00:00 UTC);
 
@@ -245,7 +256,7 @@ mod tests {
         reason = "a scripted test double answers at once; the trait is async for the real fetch"
     )]
     impl Upstream for Scripted {
-        async fn fetch(&self, source: Source) -> Result<Fetched, UpstreamError> {
+        async fn fetch(&self, source: Source, _: OffsetDateTime) -> Result<Fetched, UpstreamError> {
             self.asked.lock().unwrap().push(source);
             let mut answers = self.answers.lock().unwrap();
             let queue = answers.entry(source).or_default();
@@ -266,7 +277,6 @@ mod tests {
                     .map(|i| (from.offset(i64::try_from(i).unwrap()), Decimal::new(ct, 0)))
                     .collect(),
                 source,
-                basis: PriceBasis::Wholesale,
                 published_minutes: 15,
             },
             co2_g_per_kwh: BTreeMap::new(),
@@ -277,6 +287,7 @@ mod tests {
         Err(UpstreamError::Status {
             feed: source,
             status: 503,
+            reason: None,
         })
     }
 
@@ -295,7 +306,7 @@ mod tests {
         );
         let mut cache = PriceCache::new();
         let mut carbon = ems_tariff::cache::CarbonCache::new();
-        let outcome = poller.poll(&mut cache, &mut carbon, NOON).await;
+        let outcome = round(&mut poller, &mut cache, &mut carbon, NOON).await;
         assert_eq!(outcome.learned_from, vec![Source::Smard]);
         assert!(is_ready(&cache, NOON, 96));
     }
@@ -322,13 +333,12 @@ mod tests {
         let mut cache = PriceCache::new();
         let mut carbon = ems_tariff::cache::CarbonCache::new();
         assert!(
-            poller
-                .poll(&mut cache, &mut carbon, NOON)
+            round(&mut poller, &mut cache, &mut carbon, NOON)
                 .await
                 .learned_anything()
         );
         let later = NOON + time::Duration::minutes(15);
-        let outcome = poller.poll(&mut cache, &mut carbon, later).await;
+        let outcome = round(&mut poller, &mut cache, &mut carbon, later).await;
         assert!(!outcome.learned_anything());
         assert_eq!(outcome.stale, vec![Source::Smard]);
     }
@@ -357,14 +367,14 @@ mod tests {
         );
         let mut cache = PriceCache::new();
         let mut carbon = ems_tariff::cache::CarbonCache::new();
-        let first = poller.poll(&mut cache, &mut carbon, NOON).await;
+        let first = round(&mut poller, &mut cache, &mut carbon, NOON).await;
         assert_eq!(first.failed.len(), 1);
         assert_eq!(first.learned_from, vec![Source::Smard]);
 
         // A quarter of an hour later SMARD is due again and ENTSO-E, having
         // failed once, is not.
         let later = NOON + time::Duration::minutes(15);
-        let second = poller.poll(&mut cache, &mut carbon, later).await;
+        let second = round(&mut poller, &mut cache, &mut carbon, later).await;
         assert_eq!(second.learned_from, vec![Source::Smard]);
         assert!(second.failed.is_empty(), "ENTSO-E was not asked again yet");
     }
@@ -389,7 +399,7 @@ mod tests {
         let mut now = NOON;
         let mut waits = Vec::new();
         for _ in 0..5 {
-            poller.poll(&mut cache, &mut carbon, now).await;
+            round(&mut poller, &mut cache, &mut carbon, now).await;
             let due = poller.next_due().expect("a source is scheduled");
             waits.push(due - now);
             now = due;
@@ -426,10 +436,10 @@ mod tests {
         let mut carbon = ems_tariff::cache::CarbonCache::new();
         let mut now = NOON;
         for _ in 0..2 {
-            poller.poll(&mut cache, &mut carbon, now).await;
+            round(&mut poller, &mut cache, &mut carbon, now).await;
             now = poller.next_due().unwrap();
         }
-        poller.poll(&mut cache, &mut carbon, now).await;
+        round(&mut poller, &mut cache, &mut carbon, now).await;
         assert_eq!(
             poller.next_due().unwrap() - now,
             time::Duration::minutes(15),
@@ -452,7 +462,6 @@ mod tests {
                         .map(|i| (from.offset(i), Decimal::new(8, 0)))
                         .collect(),
                     source: Source::Smard,
-                    basis: PriceBasis::Wholesale,
                     published_minutes: 15,
                 },
                 co2_g_per_kwh: BTreeMap::new(),
@@ -467,7 +476,7 @@ mod tests {
         );
         let mut cache = PriceCache::new();
         let mut carbon = ems_tariff::cache::CarbonCache::new();
-        poller.poll(&mut cache, &mut carbon, NOON).await;
+        round(&mut poller, &mut cache, &mut carbon, NOON).await;
         assert!(
             coverage(&cache, NOON, 96) > 0.98,
             "almost everything is there"
@@ -492,7 +501,7 @@ mod tests {
         );
         let mut cache = PriceCache::new();
         let mut carbon = ems_tariff::cache::CarbonCache::new();
-        let outcome = poller.poll(&mut cache, &mut carbon, NOON).await;
+        let outcome = round(&mut poller, &mut cache, &mut carbon, NOON).await;
         assert!(!outcome.learned_anything());
         assert!(!is_ready(&cache, NOON, 96));
         assert!(poller.next_due().is_none());
@@ -517,11 +526,15 @@ mod tests {
         );
         let mut cache = PriceCache::new();
         let mut carbon = ems_tariff::cache::CarbonCache::new();
-        poller.poll(&mut cache, &mut carbon, NOON).await;
+        round(&mut poller, &mut cache, &mut carbon, NOON).await;
         // One minute later nothing is due, so nothing is asked.
-        poller
-            .poll(&mut cache, &mut carbon, NOON + time::Duration::minutes(1))
-            .await;
+        round(
+            &mut poller,
+            &mut cache,
+            &mut carbon,
+            NOON + time::Duration::minutes(1),
+        )
+        .await;
         assert_eq!(poller.upstream.asked(), vec![Source::Smard]);
     }
 }

@@ -86,6 +86,7 @@
         "type": "object"
       },
       "Approval": {
+        "additionalProperties": false,
         "description": "A SKI an installer has read off a Steuerbox.",
         "properties": {
           "ski": {
@@ -170,8 +171,17 @@
         "type": "object"
       },
       "Asked": {
-        "description": "What a household asks for.",
+        "additionalProperties": false,
+        "description": "What a household asks for.\n\nA field this does not know is refused: a misspelt `filters` would otherwise\nbe a subscription to everything.",
         "properties": {
+          "filters": {
+            "default": null,
+            "description": "What to deliver: CloudEvents Subscriptions filters, all of which must\nmatch. Absent or empty is everything the box sends.",
+            "items": {
+              "$ref": "#/components/schemas/Filter"
+            },
+            "type": "array"
+          },
           "name": {
             "description": "A name the household recognises: *Home Assistant*, *the installer*.",
             "type": "string"
@@ -181,21 +191,6 @@
             "description": "Required, and `true`, for an address on the public internet: the\nhousehold has been told the events leave its network.",
             "type": "boolean"
           },
-          "subjects": {
-            "default": [],
-            "description": "Narrow to these subjects — asset ids or the site; empty is all.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "types": {
-            "description": "The types wanted; a trailing `*` matches a family (`de.ems.grid.*`).",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "url": {
             "description": "Where to deliver.",
             "type": "string"
@@ -203,8 +198,7 @@
         },
         "required": [
           "name",
-          "url",
-          "types"
+          "url"
         ],
         "type": "object"
       },
@@ -653,6 +647,13 @@
             "description": "When it was made, RFC 3339.",
             "type": "string"
           },
+          "filters": {
+            "description": "What it takes; empty is everything.",
+            "items": {
+              "$ref": "#/components/schemas/Filter"
+            },
+            "type": "array"
+          },
           "id": {
             "description": "Its id, for `revoke` and `test`.",
             "type": "string"
@@ -675,20 +676,6 @@
             "description": "The last four characters of its secret, to tell two apart.",
             "type": "string"
           },
-          "subjects": {
-            "description": "The subjects it narrows to; empty is all.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "types": {
-            "description": "The types it takes.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "url": {
             "description": "Where it delivers.",
             "type": "string"
@@ -698,8 +685,7 @@
           "id",
           "name",
           "url",
-          "types",
-          "subjects",
+          "filters",
           "secret_hint",
           "created_at",
           "owed",
@@ -1048,6 +1034,71 @@
         ],
         "type": "object"
       },
+      "DeviceIdentity": {
+        "description": "What a device says it is, and what this box can read it as.\n\nEverything here came off the wire from a device nobody has authenticated —\nModbus has no way to — so it is a claim to show an installer.",
+        "properties": {
+          "can_limit": {
+            "description": "Whether this box can limit its production.",
+            "type": "boolean"
+          },
+          "evidence": {
+            "description": "What the profile was checked against: `manual` for the manufacturer's\ndocument, `recorded` where a real device was recorded as well.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inverter_model": {
+            "description": "The SunSpec model its output is read from, where it is read over SunSpec.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "manufacturer": {
+            "description": "Who made it.",
+            "type": "string"
+          },
+          "model": {
+            "description": "Its model.",
+            "type": "string"
+          },
+          "profile": {
+            "description": "The device profile that knows it. `None` for a device read over SunSpec.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reads": {
+            "description": "What it can be read as: `meter`, `pv`, `battery`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "serial": {
+            "description": "Its serial number; empty where it states none.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Its firmware version; empty where it states none.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "manufacturer",
+          "model",
+          "version",
+          "serial",
+          "reads",
+          "can_limit"
+        ],
+        "type": "object"
+      },
       "DeviceLost": {
         "description": "The last observation made by this device. None when it never reported.",
         "properties": {
@@ -1219,7 +1270,7 @@
           },
           "port": {
             "default": null,
-            "description": "The port to ask on: 502 where absent, or 1502.",
+            "description": "The port to ask on, 502 or 1502. Both where absent.",
             "format": "uint16",
             "maximum": 65535,
             "minimum": 0,
@@ -1230,7 +1281,7 @@
           },
           "unit": {
             "default": null,
-            "description": "The Modbus unit identifier to ask for. 1 where absent.",
+            "description": "The Modbus unit to ask for. The usual ones where absent.",
             "format": "uint8",
             "maximum": 255,
             "minimum": 0,
@@ -1400,17 +1451,121 @@
         ],
         "type": "object"
       },
+      "Filter": {
+        "description": "One filter of the CloudEvents Subscriptions API, as the interface\ndescription shows it. `cloudevents_kit` reads the real ones, because it says\n*where* a filter is wrong.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Attributes that equal these values, such as `subject`.",
+            "properties": {
+              "exact": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "exact"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Attributes that start with these: `{\"type\": \"de.ems.grid.\"}` is the\nwhole grid family.",
+            "properties": {
+              "prefix": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "prefix"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Attributes that end with these.",
+            "properties": {
+              "suffix": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "suffix"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Every one of these matches.",
+            "properties": {
+              "all": {
+                "items": {
+                  "$ref": "#/components/schemas/Filter"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "all"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "At least one of these matches.",
+            "properties": {
+              "any": {
+                "items": {
+                  "$ref": "#/components/schemas/Filter"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "any"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "This one does not match.",
+            "properties": {
+              "not": {
+                "$ref": "#/components/schemas/Filter"
+              }
+            },
+            "required": [
+              "not"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A CloudEvents SQL expression.",
+            "properties": {
+              "sql": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "sql"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "FirstMeter": {
         "additionalProperties": false,
         "description": "Installer-entered facts for the first three-phase meter.",
         "properties": {
-          "address": {
-            "description": "Literal private IPv4 or IPv6 address and one supported Modbus port.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "energy_ct": {
             "description": "Contracted net energy rate.",
             "format": "double",
@@ -1430,6 +1585,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "host": {
+            "description": "Private address of the meter, or of the inverter it is connected to.",
+            "format": "ip",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "network_ct": {
             "description": "Net variable network charge.",
             "format": "double",
@@ -1441,6 +1604,16 @@
             "maximum": 255,
             "minimum": 0,
             "type": "integer"
+          },
+          "port": {
+            "description": "Modbus port, 502 or 1502. Found where absent.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "roof": {
             "anyOf": [
@@ -1481,15 +1654,17 @@
             "type": "string"
           },
           "unit": {
-            "description": "Modbus unit selected by the installer.",
+            "description": "Modbus unit. Found where absent; 1 on a serial bus.",
             "format": "uint8",
             "maximum": 255,
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
-          "unit",
           "fuse_a",
           "phases",
           "energy_ct",
@@ -1896,6 +2071,17 @@
               "null"
             ]
           },
+          "levy_reserved": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReservedLevy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A levy in today's or tomorrow's prices that its publisher may still\nchange, **only** while the box prices on the published figure."
+          },
           "matter": {
             "anyOf": [
               {
@@ -2040,6 +2226,7 @@
         "description": "Household goal in the units of the subject device."
       },
       "Import": {
+        "additionalProperties": false,
         "description": "A signed file from the household, optionally paired with its exact reviewed facts.",
         "properties": {
           "confirmation": {
@@ -2139,6 +2326,47 @@
         },
         "type": "object"
       },
+      "LiveReading": {
+        "description": "One asset, the device it is read from, and what that says right now.",
+        "properties": {
+          "asset": {
+            "description": "`meter`, `pv` or `battery`.",
+            "type": "string"
+          },
+          "device": {
+            "description": "The device's manufacturer, model and serial number, as it states them.",
+            "type": "string"
+          },
+          "evidence": {
+            "description": "`manual` where the registers come from the manufacturer's document\nalone, `recorded` where a real device was recorded as well. `None` for a\ndevice read over SunSpec, or a meter on a serial bus.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "power_w": {
+            "description": "Power into the asset, watts. For the meter, above 0 is bought and below\n0 is fed in. `None` where the device reported none.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "soc_percent": {
+            "description": "State of charge, per cent.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asset",
+          "device"
+        ],
+        "type": "object"
+      },
       "Manager": {
         "description": "An energy manager this household has connected.",
         "properties": {
@@ -2155,13 +2383,26 @@
       "MeterReview": {
         "description": "A validated initial site with verified device identities.",
         "properties": {
-          "device": {
-            "description": "Device-reported name shown separately from the candidate.",
-            "type": "string"
-          },
           "proposal": {
             "description": "Server-issued id for confirmation.",
             "type": "string"
+          },
+          "questions": {
+            "description": "What the devices do not publish and whoever confirms has checked.",
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "readings": {
+            "description": "What each device is and reads right now.",
+            "items": {
+              "$ref": "#/components/schemas/LiveReading"
+            },
+            "type": "array"
           },
           "toml": {
             "description": "Exact, validated configuration addition.",
@@ -2170,7 +2411,8 @@
         },
         "required": [
           "toml",
-          "device",
+          "readings",
+          "questions",
           "proposal"
         ],
         "type": "object"
@@ -2234,6 +2476,13 @@
       "ModbusDevice": {
         "description": "One Modbus address.",
         "properties": {
+          "address": {
+            "description": "Where exactly a device that was found answered.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "asset": {
             "description": "The asset it is configured as.",
             "type": [
@@ -2246,54 +2495,15 @@
             "type": "string"
           },
           "identity": {
-            "description": "What it says it is — a claim from the device, shown and not acted on.",
-            "properties": {
-              "base": {
-                "type": "integer"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceIdentity"
               },
-              "connection_meter": {
-                "type": "boolean"
-              },
-              "has_immediate_controls": {
-                "type": "boolean"
-              },
-              "inverter_model": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "manufacturer": {
-                "type": "string"
-              },
-              "model": {
-                "type": "string"
-              },
-              "serial": {
-                "type": "string"
-              },
-              "storage_meter": {
-                "type": "boolean"
-              },
-              "version": {
-                "type": "string"
+              {
+                "type": "null"
               }
-            },
-            "required": [
-              "base",
-              "inverter_model",
-              "has_immediate_controls",
-              "connection_meter",
-              "storage_meter",
-              "manufacturer",
-              "model",
-              "version",
-              "serial"
             ],
-            "type": [
-              "object",
-              "null"
-            ]
+            "description": "What it says it is — a claim from the device, shown and not acted on."
           },
           "review": {
             "anyOf": [
@@ -2307,14 +2517,23 @@
             "description": "Preview of one read-only driver addition for this site."
           },
           "state": {
-            "description": "`configured`: the box manages it and hears it. `missing`: the box is\nconfigured for it and does not hear it. `found`: a SunSpec device\nanswered and nothing is configured for it. `silent`: nothing SunSpec\nanswered there.",
+            "description": "`configured`: the box manages it and hears it. `missing`: the box is\nconfigured for it and does not hear it. `found`: a device this box can\nread answered and nothing is configured for it. `silent`: nothing it\nknows answered there.",
             "type": "string"
+          },
+          "unit": {
+            "description": "The Modbus unit it answered as.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
           "host",
-          "state",
-          "identity"
+          "state"
         ],
         "type": "object"
       },
@@ -2383,15 +2602,29 @@
       },
       "ObservedAsset": {
         "additionalProperties": false,
-        "description": "One observed asset, identified by its endpoint and installation sheet.",
+        "description": "One observed asset, identified by its device and installation sheet.",
         "properties": {
-          "address": {
-            "description": "Private Modbus endpoint.",
-            "type": "string"
-          },
           "commissioned": {
             "description": "Date on the installer's commissioning sheet.",
             "type": "string"
+          },
+          "host": {
+            "description": "Private address of its device. The connection meter's device where\nabsent: one hybrid inverter is a meter, a roof and a battery.",
+            "format": "ip",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "description": "Modbus port, 502 or 1502. Found where absent.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "power_kw": {
             "description": "AC nameplate power in kW.",
@@ -2404,16 +2637,17 @@
             "type": "number"
           },
           "unit": {
-            "description": "Unit at the endpoint.",
+            "description": "Modbus unit. Found where absent.",
             "format": "uint8",
             "maximum": 255,
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
-          "address",
-          "unit",
           "power_kw",
           "size",
           "commissioned"
@@ -2446,6 +2680,7 @@
         ]
       },
       "OverrideBody": {
+        "additionalProperties": false,
         "description": "What the household is asking for, and until when.",
         "properties": {
           "minutes": {
@@ -2598,6 +2833,7 @@
         "type": "object"
       },
       "PushEndpoint": {
+        "additionalProperties": false,
         "description": "Which browser a push request is about.",
         "properties": {
           "endpoint": {
@@ -3199,6 +3435,25 @@
         ],
         "type": "object"
       },
+      "ReservedLevy": {
+        "description": "The Aufschlag für besondere Netznutzung (§ 19 StromNEV) as published under\nreservation.",
+        "properties": {
+          "ct_per_kwh": {
+            "description": "The published figure, net ct/kWh.",
+            "type": "string"
+          },
+          "year": {
+            "description": "The year it applies to.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "ct_per_kwh"
+        ],
+        "type": "object"
+      },
       "Resolution": {
         "description": "How closely spaced the readings in a window are.",
         "oneOf": [
@@ -3501,6 +3756,7 @@
         "type": "object"
       },
       "SignIn": {
+        "additionalProperties": false,
         "description": "What the page sends to sign in.",
         "properties": {
           "token": {
@@ -4113,6 +4369,13 @@
             "description": "When it was made, RFC 3339.",
             "type": "string"
           },
+          "filters": {
+            "description": "What it takes; empty is everything.",
+            "items": {
+              "$ref": "#/components/schemas/Filter"
+            },
+            "type": "array"
+          },
           "id": {
             "description": "Its id, for `revoke` and `test`.",
             "type": "string"
@@ -4131,20 +4394,6 @@
             "description": "The last four characters of its secret, to tell two apart.",
             "type": "string"
           },
-          "subjects": {
-            "description": "The subjects it narrows to; empty is all.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "types": {
-            "description": "The types it takes.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "url": {
             "description": "Where it delivers.",
             "type": "string"
@@ -4154,8 +4403,7 @@
           "id",
           "name",
           "url",
-          "types",
-          "subjects",
+          "filters",
           "secret_hint",
           "created_at",
           "owed"
@@ -4223,7 +4471,7 @@
   "info": {
     "description": "The local API of a hems box. A request authenticated by the session cookie that changes anything must carry `Content-Type: application/json`.",
     "title": "hemsd",
-    "version": "0.15.0"
+    "version": "0.16.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7706,7 +7954,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.device.deviation.detected.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.device.deviation.detected.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -7788,7 +8036,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.device.lost.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.device.lost.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -7870,7 +8118,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.failsafe.entered.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.failsafe.entered.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -7952,7 +8200,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.failsafe.left.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.failsafe.left.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -8034,7 +8282,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.limit.received.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.limit.received.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -8116,7 +8364,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.limit.released.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.limit.released.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -8198,7 +8446,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpp.limit.received.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpp.limit.received.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -8280,7 +8528,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.closed.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.closed.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -8362,7 +8610,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.reported.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.day.reported.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -8444,7 +8692,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.departure.rehearsed.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.departure.rehearsed.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -8526,7 +8774,7 @@
                     "const": "GDPR"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.goal.at-risk.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.site.goal.at-risk.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",
@@ -8602,7 +8850,7 @@
                     "const": "application/json"
                   },
                   "dataschema": {
-                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.test.ping.json#/properties/data"
+                    "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.test.ping.json"
                   },
                   "id": {
                     "description": "Unique per `source`; a receiver deduplicates on the pair.",

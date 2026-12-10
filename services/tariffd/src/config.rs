@@ -4,21 +4,61 @@ use std::collections::BTreeMap;
 
 use ems_tariff::source::Source;
 
-/// One source's endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+/// How one source is asked. Naming the source is enough for a publisher that
+/// wants no credential: `[sources.smard]` on its own is complete.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields, default)]
 pub struct Endpoint {
-    /// The URL to fetch.
-    pub url: String,
-    /// Headers to send — an ENTSO-E `securityToken`, a Tibber bearer.
+    /// The base address of a mirror. Left out, the publisher's own is used
+    /// ([`Source::default_base`]); the path, the days and the auction are added
+    /// by [`Source::requests`] either way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The credential, for a publisher that wants one.
     ///
-    /// Out of the code and out of the logs: a token is a credential and a URL
-    /// with one in the query string ends up in somebody's access log. Each value
-    /// is a [`ems_service::Secret`], so the usual deployment writes
-    /// `"env:ENTSOE_TOKEN"` and the token never enters the configuration file
-    /// either.
-    #[serde(default)]
-    pub headers: BTreeMap<String, ems_service::Secret>,
+    /// A reference, so the usual deployment writes `"env:ENTSOE_TOKEN"` or
+    /// `"file:/run/secrets/entsoe"` and the token never enters this file. It is
+    /// sent in the publisher's header, never in the address, which ends up in
+    /// access logs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<ems_service::Secret>,
+}
+
+impl Endpoint {
+    /// This endpoint with its credential read.
+    ///
+    /// Done once, at startup, so a fetch never touches the environment or the
+    /// filesystem. A reference that cannot be resolved is an error: sending the
+    /// literal text `env:ENTSOE_TOKEN` would look like a publisher that had
+    /// started to reject us.
+    ///
+    /// # Errors
+    /// When the source wants a credential and has none, has one it does not
+    /// want, or the reference cannot be read.
+    pub fn resolved(&self, source: Source) -> anyhow::Result<Self> {
+        let name = source.name();
+        let token = match (source.token_header(), &self.token) {
+            (Some(_), Some(token)) => {
+                let token = token
+                    .resolve_from_process()
+                    .map_err(|e| anyhow::anyhow!("the token cannot be read: {e}"))?;
+                Some(ems_service::Secret::literal(token))
+            }
+            (Some(_), None) => anyhow::bail!(
+                "no token: set `token = \"env:ENTSOE_TOKEN\"` under [sources.{name}]. ENTSO-E \
+                 gives one free of charge to registered users who ask \
+                 transparency@entsoe.eu for API access"
+            ),
+            (None, Some(_)) => {
+                anyhow::bail!("`token` is set, and this publisher takes none: remove it")
+            }
+            (None, None) => None,
+        };
+        Ok(Self {
+            url: self.url.clone(),
+            token,
+        })
+    }
 }
 
 /// Everything `tariffd` is configured with.
@@ -46,7 +86,7 @@ pub struct Settings {
     /// published, and how quickly it recovers from a failed fetch. A quarter of
     /// an hour costs a free API ninety-six requests a day, which is polite.
     pub poll_interval_s: u64,
-    /// How long one request may take.
+    /// How long one request may take. ENTSO-E needs half a minute on a bad day.
     pub request_timeout_s: u64,
     /// The longest the backoff may grow to after repeated failures, seconds.
     ///
@@ -92,7 +132,7 @@ impl Default for Settings {
             service: ems_service::Settings::default(),
             sources: BTreeMap::new(),
             poll_interval_s: 900,
-            request_timeout_s: 20,
+            request_timeout_s: 60,
             max_backoff_s: 3600,
             modul3: Vec::new(),
             mcp: ems_service::McpSettings::default(),
@@ -140,5 +180,24 @@ mod example_tests {
             "a `tariffd` with no source never becomes ready, so an example with \
              none would document a service that cannot start usefully"
         );
+        // …and every one of them works as shipped: it needs no token, and the
+        // address comes from the source rather than from a line in the file
+        // that nobody ever fetched.
+        for (source, endpoint) in &settings.sources {
+            endpoint.resolved(*source).expect("complete as it stands");
+            assert_eq!(endpoint.url, None, "{source:?} needs no address");
+        }
+    }
+
+    #[test]
+    fn a_missing_or_unwanted_token_is_named() {
+        let error = |source: Source, toml: &str| {
+            let endpoint: Endpoint = toml::from_str(toml).expect("parses");
+            endpoint.resolved(source).expect_err(toml).to_string()
+        };
+        assert!(error(Source::Entsoe, "").contains("[sources.entsoe]"));
+        assert!(error(Source::Smard, r#"token = "x""#).contains("remove it"));
+        let unread = error(Source::Entsoe, r#"token = "env:EMS_NO_SUCH_VARIABLE""#);
+        assert!(unread.contains("cannot be read"), "{unread}");
     }
 }

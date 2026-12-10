@@ -62,7 +62,7 @@ pub mod function {
 /// Declared rather than discovered. A device that implements both keeps
 /// different values at the same number in each, and a driver that tried one and
 /// fell back to the other would report whichever answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum Space {

@@ -13,6 +13,7 @@ specification. A rule without a citation is a bug.
 | The minimum power a network operator may not go below, with the Gleichzeitigkeitsfaktor table | `[A1 4.5]` |
 | The five-state EEBUS LPC/LPP machine: heartbeat, failsafe, release | EEBUS LPC TS §§ 2.2–2.3 |
 | The § 9 EEG 60 % cap, what lifts it, and the EEBUS feed-in factor | § 9 Abs. 1–2 EEG (Solarspitzengesetz), `[MGCP-011]` |
+| Whether a roof is paid at negative spot prices, under the version of its commissioning date | § 51, § 100 EEG, through [`eeg`](https://docs.rs/eeg) |
 | Modul 3 HT/NT/ST windows and their validity rules | BDEW AWH Modul 3 V1.1 |
 | The two-year evidence record, with every commanded ceiling | `[A1 7]` |
 | Which period MiSpeL governs for a household — effect date, month-start switch, Rumpfmonat/Rumpfjahr, consent, state aid — over `metering`'s Anlage 1 and 2 arithmetic | MiSpeL (BNetzA 618-25-02, 01.10.2026), Tenorziffern 8–9 |

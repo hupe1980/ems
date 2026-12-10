@@ -11,7 +11,7 @@
 //! | Feed-in | the support regime, and whether the price went negative | EEG §§ 19, 51 |
 //!
 //! [`source`] reads the published day-ahead curve out of whatever ENTSO-E,
-//! SMARD, aWATTar, Tibber or Energy-Charts sent — a `&str` in, a series out, so
+//! SMARD, aWATTar or Energy-Charts sent — a `&str` in, a series out, so
 //! the crate still does no I/O and every source is tested against a captured
 //! response including the two days a year that have 92 and 100 quarter hours.
 //!
@@ -54,6 +54,6 @@ mod wire;
 
 pub use advisor::{Comparison, ModulChoice, compare_moduls};
 pub use levies::Levies;
-pub use source::{PriceBasis, PriceSeries, Source, SourceError};
+pub use source::{PriceSeries, Request, Source, SourceError};
 pub use stack::{PriceStack, SlotPrice};
 pub use tariff::{EnergyPrice, FeedIn, NetworkCharge, Tariff};

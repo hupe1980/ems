@@ -276,7 +276,10 @@ jobs:
       - run: python3 xtask/doctor.py target/debug/hemsd
         env:
           CHROME: /usr/bin/google-chrome
-      - run: python3 xtask/commissioning.py target/debug/hemsd
+      - name: Commission an empty gateway, from three units and from one hybrid inverter
+        run: |
+          cargo build --locked -p hemsd --features house --bin hemsd --example profiled_inverter
+          python3 xtask/commissioning.py target/debug/hemsd target/debug/examples/profiled_inverter
         env:
           CHROME: /usr/bin/google-chrome
       - name: Verify appliance readings through peer loss and gateway restart

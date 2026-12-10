@@ -51,6 +51,9 @@ pub struct Published {
     pub kwkg: Decimal,
     /// Aufschlag für besondere Netznutzung (§ 19 StromNEV), up to 1 GWh a year.
     pub para19: Decimal,
+    /// Whether the transmission system operators published `para19` subject to
+    /// a federal grant, so that it may still change within the year.
+    pub para19_reserved: bool,
     /// Offshore-Netzumlage.
     pub offshore: Decimal,
     /// The publication the figures were transcribed from.
@@ -74,6 +77,7 @@ pub const PUBLISHED: [Published; 3] = [
         stromsteuer: STROMSTEUER,
         kwkg: ct(277),
         para19: ct(1_558),
+        para19_reserved: false,
         offshore: ct(816),
         source: "netztransparenz.de, Umlagen und Aufschläge 2025 (Veröffentlichung Oktober 2024)",
     },
@@ -82,6 +86,7 @@ pub const PUBLISHED: [Published; 3] = [
         stromsteuer: STROMSTEUER,
         kwkg: ct(446),
         para19: ct(1_559),
+        para19_reserved: false,
         offshore: ct(941),
         source: "netztransparenz.de, Umlagen und Aufschläge 2026 (Veröffentlichung Oktober 2025)",
     },
@@ -90,6 +95,7 @@ pub const PUBLISHED: [Published; 3] = [
         stromsteuer: STROMSTEUER,
         kwkg: ct(451),
         para19: ct(2_027),
+        para19_reserved: true,
         offshore: ct(1_143),
         source: "netztransparenz.de, Umlagen und Aufschläge 2027 (Veröffentlichung Oktober 2026)",
     },
@@ -138,6 +144,15 @@ impl Levies {
             .iter()
             .find(|p| p.year == year)
             .map(|p| Self::from(*p))
+    }
+
+    /// The § 19 surcharge of `year`, where it was published under reservation.
+    #[must_use]
+    pub fn reserved_para19(year: i32) -> Option<Decimal> {
+        PUBLISHED
+            .iter()
+            .find(|p| p.year == year && p.para19_reserved)
+            .map(|p| p.para19)
     }
 
     /// The figures to use in `year`, and the year they were published for:
@@ -192,6 +207,13 @@ mod tests {
                 .all(|p| p.source.contains(&p.year.to_string()))
         );
         assert!(PUBLISHED.windows(2).all(|w| w[0].year < w[1].year));
+    }
+
+    #[test]
+    fn only_the_2027_surcharge_is_published_under_reservation() {
+        assert_eq!(Levies::reserved_para19(2026), None);
+        assert_eq!(Levies::reserved_para19(2027), Some(dec!(2.027)));
+        assert_eq!(Levies::reserved_para19(2028), None);
     }
 
     #[test]

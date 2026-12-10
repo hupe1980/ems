@@ -3,7 +3,7 @@
 
 # Seconds between upstream price requests.
 poll_interval_s = 900
-request_timeout_s = 20
+request_timeout_s = 60
 # A fleet retrying a failed public API every fifteen seconds is a denial of
 # service against somebody who is giving the data away.
 max_backoff_s = 3600
@@ -23,37 +23,33 @@ shutdown_grace_s = 20
 
 # ── Where the prices come from ───────────────────────────────────────────────
 #
-# Empty by default, and that is the honest default: a `tariffd` nobody has given
-# an endpoint to has nothing to fetch, reports itself **not ready** and says
-# which source it is missing — rather than coming up green over an empty cache.
+# Naming a source is enough: its address, today and tomorrow, and the day-ahead
+# auction are filled in. `tariffd check --config <this file>` asks each one once
+# and says what it covers, or why it fails and what to do.
 #
-# A curve that arrives twice is reconciled under a written trust order rather
-# than by whichever answered last.
-#
-# Every credential is a **reference**. A token in a URL's query string ends up
-# in somebody's access log, so it goes in a header, and the header's value is
-# read from the environment.
-[sources.entsoe]
-url = "https://web-api.tp.entsoe.eu/api"
-[sources.entsoe.headers]
-SECURITY-TOKEN = "env:EMS_TARIFFD_ENTSOE_TOKEN"
+# A curve that arrives twice is reconciled under a written trust order (ENTSO-E,
+# then SMARD, then aWATTar) rather than by whichever answered last. With no
+# source at all the service reports itself not ready.
 
+# The Bundesnetzagentur's data portal. No registration.
 [sources.smard]
-url = "https://www.smard.de/app/chart_data"
+
+# The auction operators' own publication and the record, for a free token:
+# register at https://transparency.entsoe.eu and ask transparency@entsoe.eu for
+# API access. The token is a reference, never the value; it is sent in a header.
+# [sources.entsoe]
+# token = "env:ENTSOE_TOKEN"        # or "file:/run/secrets/entsoe"
 
 # [sources.awattar]
-# url = "https://api.awattar.de/v1/marketdata"
-
-# [sources.tibber]
-# url = "https://api.tibber.com/v1-beta/gql"
-# [sources.tibber.headers]
-# Authorization = "env:EMS_TARIFFD_TIBBER_TOKEN"
 
 # The grid's carbon intensity, which is what makes a carbon price do something
 # different from an autarky premium: with a flat annual intensity the two are
 # algebraically identical.
 [sources.energy_charts]
-url = "https://api.energy-charts.info"
+
+# `url` points a source at a mirror of yours that keeps the publisher's paths:
+# [sources.smard]
+# url = "https://mirror.example/smard"
 
 # ── The curated Modul 3 calendars ────────────────────────────────────────────
 #

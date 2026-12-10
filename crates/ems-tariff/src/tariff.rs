@@ -225,44 +225,73 @@ pub enum Remuneration {
 pub struct FeedIn {
     /// How the export is paid for.
     pub scheme: Remuneration,
-    /// The day from which § 51 EEG reduces this plant's anzulegender Wert to
-    /// zero in a negative quarter hour, if it ever does.
-    ///
-    /// `None` is "not yet, and possibly never", which is the ordinary state of a
-    /// German household roof: § 51 Abs. 2 Nr. 1 exempts a plant below 100 kW for
-    /// every period **before the end of the calendar year in which it is fitted
-    /// with an intelligent metering system**, and Nr. 2 exempts one below 2 kW
-    /// until the end of the year the Bundesnetzagentur makes its § 85 Abs. 2
-    /// Nr. 12 Festlegung in — which it has not.
-    ///
-    /// So this is a date rather than a boolean, and the date is not the day the
-    /// meter was fitted: it is the first of January after it.
-    /// `ems_grid::para9::para51_applies_from` derives it, because the facts it
+    /// What § 51 EEG does to this plant in a negative quarter hour.
+    /// `ems_grid::para9::negative_prices` derives it, because the facts it
     /// needs are the plant's, not the tariff's.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default, with = "ems_core::wire::iso_date::option")
-    )]
-    pub para51_from: Option<Date>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub para51: Para51,
+}
+
+/// Whether the support is paid in a quarter hour with a negative spot price.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum Para51 {
+    /// It is paid: the rule does not reach this plant.
+    #[default]
+    Paid,
+    /// It is zero in every negative quarter hour from this day on.
+    ///
+    /// For a roof below 100 kW that is not the day the meter was fitted but the
+    /// first of January after it (§ 51 Abs. 2 Nr. 1 EEG).
+    ZeroedFrom(#[cfg_attr(feature = "serde", serde(with = "ems_core::wire::iso_date"))] Date),
+    /// A fact is missing, so the support of a negative quarter hour is unknown.
+    /// It is neither counted as earned nor as lost.
+    Unknown,
+}
+
+impl Para51 {
+    /// Whether the support is zero on `day`, given whether the spot price is
+    /// negative. `None` where that cannot be said.
+    #[must_use]
+    pub fn zeroes(self, day: Date, negative: Option<bool>) -> Option<bool> {
+        match self {
+            Self::Paid => Some(false),
+            Self::ZeroedFrom(from) if day < from => Some(false),
+            Self::ZeroedFrom(_) => negative,
+            Self::Unknown => negative.filter(|negative| !negative),
+        }
+    }
+}
+
+impl From<ems_grid::para9::NegativePrices> for Para51 {
+    fn from(answer: ems_grid::para9::NegativePrices) -> Self {
+        use ems_grid::para9::NegativePrices;
+        match answer {
+            NegativePrices::Paid => Self::Paid,
+            NegativePrices::ZeroedFrom(day) => Self::ZeroedFrom(day),
+            NegativePrices::Unknown(_) => Self::Unknown,
+        }
+    }
 }
 
 impl FeedIn {
     /// Nothing is paid for what leaves the house.
     pub const NONE: Self = Self {
         scheme: Remuneration::None,
-        para51_from: None,
+        para51: Para51::Paid,
     };
 
-    /// The EEG feed-in tariff, with § 51 not yet reaching this plant.
+    /// The EEG feed-in tariff, for a plant § 51 does not reach.
     #[must_use]
     pub const fn eeg(ct_per_kwh: Decimal) -> Self {
         Self {
             scheme: Remuneration::Eeg { ct_per_kwh },
-            para51_from: None,
+            para51: Para51::Paid,
         }
     }
 
-    /// Direktvermarktung, with § 51 not yet reaching this plant.
+    /// Direktvermarktung, for a plant § 51 does not reach.
     #[must_use]
     pub const fn direktvermarktung(
         marktwert_ct_per_kwh: Decimal,
@@ -273,21 +302,15 @@ impl FeedIn {
                 marktwert_ct_per_kwh,
                 praemie_ct_per_kwh,
             },
-            para51_from: None,
+            para51: Para51::Paid,
         }
     }
 
-    /// Say from which day § 51 EEG reaches this plant.
+    /// Say what § 51 EEG does to this plant.
     #[must_use]
-    pub const fn under_para51_from(mut self, from: Option<Date>) -> Self {
-        self.para51_from = from;
+    pub fn under(mut self, para51: impl Into<Para51>) -> Self {
+        self.para51 = para51.into();
         self
-    }
-
-    /// Whether § 51 EEG zeroes the anzulegender Wert on `day`.
-    #[must_use]
-    pub fn para51_applies_on(&self, day: Date) -> bool {
-        self.para51_from.is_some_and(|from| day >= from)
     }
 }
 

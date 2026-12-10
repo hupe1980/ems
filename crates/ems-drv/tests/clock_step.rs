@@ -1,16 +1,17 @@
-//! A wall clock that steps back must not stall a driver.
+//! A wall clock that steps must not stall a driver or condemn a device.
 //!
 //! A gateway that boots before it has network time has its clock corrected by
 //! a step, and NTP steps rather than slews an offset that large. Every instant
 //! a driver stored is then in the future. Before this was handled, `now >= due`
 //! stayed false and a request in flight never expired, so a silent device kept
 //! its link Up for as long as the step was long.
+//!
+//! A step forward makes a request sent a moment ago look an hour overdue. The
+//! device gets one fresh deadline before it is called silent.
 
 use ems_drv::modbus::{Cadence, Meter, SunSpec};
-use ems_drv::testing::FakeSunSpec;
+use ems_drv::testing::{FakeSunSpec, zeroed};
 use ems_drv::{AssetId, Driver, DriverEvent, Duration, LinkState, OffsetDateTime};
-use sunspec::Group as _;
-use sunspec::models::model203::Model203;
 
 const T0: OffsetDateTime = time::macros::datetime!(2026-05-15 12:00:00 UTC);
 const STEP: Duration = Duration::hours(1);
@@ -18,7 +19,7 @@ const STEP: Duration = Duration::hours(1);
 fn device() -> FakeSunSpec {
     FakeSunSpec::new()
         .model(1, vec![0; 66])
-        .model(203, vec![0; usize::from(Model203::LEN)])
+        .model(203, zeroed(203))
 }
 
 fn settled<D: Driver>(mut driver: D, device: &mut FakeSunSpec) -> D {
@@ -105,4 +106,66 @@ fn a_step_forward_polls_once_rather_than_in_a_burst() {
         polls <= 2,
         "one poll round reads at most two blocks here, not {polls}"
     );
+}
+
+/// A request goes out, the clock steps forward by an hour, and the device
+/// answers a moment later.
+fn answered_after_a_step_forward(mut driver: impl Driver) {
+    let mut device = device();
+    driver = settled(driver, &mut device);
+    let at = T0 + Duration::seconds(20);
+    driver.on_timeout(at);
+    let request = driver.poll_transmit().expect("a poll went out");
+    let after = at + STEP;
+    driver.on_timeout(after);
+    assert!(!went_stale(&mut driver), "the device was not silent");
+    let reply = device.respond(&request);
+    driver.on_bytes(&reply, after).expect("a good answer");
+    driver.on_timeout(after);
+    assert!(!went_stale(&mut driver));
+}
+
+/// The same step, and a device that never answers.
+fn silent_after_a_step_forward(mut driver: impl Driver) {
+    let mut device = device();
+    driver = settled(driver, &mut device);
+    let at = T0 + Duration::seconds(20);
+    driver.on_timeout(at);
+    driver.poll_transmit().expect("a poll went out");
+    let after = at + STEP;
+    driver.on_timeout(after);
+    let deadline = driver.poll_deadline().expect("a fresh deadline");
+    assert!(deadline <= after + Cadence::default().timeout);
+    driver.on_timeout(deadline);
+    assert!(went_stale(&mut driver), "found within one further timeout");
+}
+
+/// A second step during the fresh deadline buys no more time.
+fn a_second_step_is_not_forgiven(mut driver: impl Driver) {
+    let mut device = device();
+    driver = settled(driver, &mut device);
+    let at = T0 + Duration::seconds(20);
+    driver.on_timeout(at);
+    driver.poll_transmit().expect("a poll went out");
+    driver.on_timeout(at + STEP);
+    driver.on_timeout(at + STEP * 2);
+    assert!(went_stale(&mut driver));
+}
+
+#[test]
+fn a_step_forward_does_not_condemn_a_device_that_answers() {
+    answered_after_a_step_forward(sunspec());
+    answered_after_a_step_forward(meter());
+}
+
+#[test]
+fn a_silent_device_is_found_after_a_step_forward() {
+    silent_after_a_step_forward(sunspec());
+    silent_after_a_step_forward(meter());
+}
+
+#[test]
+fn a_request_gets_one_fresh_deadline_only() {
+    a_second_step_is_not_forgiven(sunspec());
+    a_second_step_is_not_forgiven(meter());
 }

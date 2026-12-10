@@ -40,6 +40,7 @@ pub mod first_run;
 pub mod fleet;
 pub mod handover;
 pub mod heat_meter;
+mod hybrid;
 pub mod installation;
 #[cfg(feature = "matter")]
 pub mod matter;
@@ -49,6 +50,7 @@ pub mod planner;
 pub mod problem;
 pub mod push;
 pub mod quote;
+pub mod recognise;
 pub mod s2;
 mod serial;
 pub mod ship;
@@ -70,6 +72,7 @@ use crate::drivers::{Attached, Registry};
 use crate::site::Household;
 
 pub use control::{Live, Managed, Status};
+pub(crate) use hybrid::profile_names;
 pub use transport::Shared;
 
 /// Why a box could not start.
@@ -78,6 +81,12 @@ pub enum StartError {
     /// The configuration does not describe a house.
     #[error("the site configuration is not usable: {0}")]
     Site(#[from] crate::config::SettingsError),
+    /// The box reports to a fleet that keeps its households apart by name.
+    #[error(
+        "`[histd]` or `[obsd]` is configured and the household has no name: set `[site] id` to \
+         the one its credentials are kept under in the fleet"
+    )]
+    Unnamed,
     /// The site could not be built from it.
     #[error("the site could not be built: {0}")]
     Build(String),
@@ -189,6 +198,15 @@ pub struct Running {
     pub store: Option<Arc<Mutex<crate::store::Store>>>,
 }
 
+/// A fleet keeps its households apart by name, so one that reports has one.
+fn check_the_name(settings: &Settings) -> Result<(), StartError> {
+    let reports = settings.histd.is_configured() || settings.obsd.is_configured();
+    if reports && settings.site.id.is_none() {
+        return Err(StartError::Unnamed);
+    }
+    Ok(())
+}
+
 /// Build the site, the drivers and the registry, and check that they agree.
 ///
 /// Everything that can be refused is refused **here**, before a socket is
@@ -208,6 +226,7 @@ pub fn assemble(
     if let Some(goal) = &settings.charging {
         goal.validate().map_err(StartError::Build)?;
     }
+    check_the_name(settings)?;
     let config = settings.site.household()?;
     let household = Household::build(&config).map_err(|e| StartError::Build(e.to_string()))?;
 
@@ -230,6 +249,7 @@ pub fn assemble(
                     driver,
                     DriverSettings::Sunspec(_)
                         | DriverSettings::SerialSunspec(_)
+                        | DriverSettings::Profile(_)
                         | DriverSettings::Registers(_)
                         | DriverSettings::EebusEv(_)
                 )
@@ -241,6 +261,8 @@ pub fn assemble(
     } else {
         Registry::new()
     };
+    check_cadences(&settings.drivers)?;
+    hybrid::check_hybrids(&settings.drivers, &household.site)?;
     let mut drivers = Vec::with_capacity(settings.drivers.len());
     for driver in &settings.drivers {
         if !shadow
@@ -266,16 +288,7 @@ pub fn assemble(
         ));
     }
     check_modul3(settings, now)?;
-    if let Some(field) = settings.tariff.levies.refused() {
-        return Err(StartError::Levies(field));
-    }
-    if let Some(published) = crate::home::stale_levies_year(now) {
-        tracing::warn!(
-            published,
-            "this year's levies are not in this version of the box; it prices on the last \
-             published year's until it is updated or `[tariff.levies]` states them"
-        );
-    }
+    check_levies(settings, now)?;
     check_the_physics(&settings.site, &config, &household)?;
     // The Berlin calendar date, through the same helper `classify_at` uses.
     // `[A1 3.1.b]`'s cutoff is 31.12.2023 and `[A1 10.1]`'s is 31.12.2028, and
@@ -311,6 +324,39 @@ pub fn assemble(
             ..Status::default()
         })),
     })
+}
+
+/// Refuse a Modbus driver that would never poll, or never wait for an answer.
+fn check_cadences(drivers: &[DriverSettings]) -> Result<(), StartError> {
+    for driver in drivers {
+        let (poll_ms, timeout_ms) = match driver {
+            DriverSettings::Sunspec(s) => (s.poll_ms, s.timeout_ms),
+            DriverSettings::Profile(s) => (s.poll_ms, s.timeout_ms),
+            DriverSettings::Registers(s) => (s.poll_ms, s.timeout_ms),
+            _ => continue,
+        };
+        if !(1..=3_600_000).contains(&poll_ms) || !(1..=60_000).contains(&timeout_ms) {
+            return Err(StartError::Driver {
+                asset: driver.asset().to_owned(),
+                detail: "poll_ms is 1 to 3600000 and timeout_ms 1 to 60000".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn check_levies(settings: &Settings, now: time::OffsetDateTime) -> Result<(), StartError> {
+    if let Some(field) = settings.tariff.levies.refused() {
+        return Err(StartError::Levies(field));
+    }
+    if let Some(published) = crate::home::stale_levies_year(now) {
+        tracing::warn!(
+            published,
+            "this year's levies are not in this version of the box; it prices on the last \
+             published year's until it is updated or `[tariff.levies]` states them"
+        );
+    }
+    Ok(())
 }
 
 /// The box's own two years, where it has a store to keep them in.
@@ -772,6 +818,11 @@ fn build_driver(
                 })?;
             Ok(Box::new(driver))
         }
+        DriverSettings::Profile(s) => Ok(Box::new(hybrid::profile_driver(
+            s,
+            site,
+            &asset(&s.asset)?,
+        )?)),
         DriverSettings::Registers(s) => register_map(s, asset(&s.asset)?),
         DriverSettings::EebusHeatPump(s) => {
             let identity = spine_identity(s.spine_vendor.as_deref(), s.spine_unique.as_deref());
@@ -798,6 +849,11 @@ fn sunspec_driver(
             timeout: time::Duration::milliseconds(s.timeout_ms.cast_signed()),
         },
     );
+    // A hybrid inverter publishes several assets at once; the site says which
+    // one this driver stands for.
+    if let Some(kind) = site.asset(id).and_then(hybrid::kind_of) {
+        driver = driver.reading_as(kind);
+    }
     if s.manage_storage {
         let Some(ems_core::prelude::Asset::Battery(pack)) = site.asset(id) else {
             return Err(StartError::Driver {
@@ -838,6 +894,7 @@ fn sunspec_driver(
 fn transport_address(settings: &DriverSettings) -> Option<String> {
     match settings {
         DriverSettings::Sunspec(s) => Some(s.address.clone()),
+        DriverSettings::Profile(s) => Some(s.endpoint()),
         DriverSettings::Registers(s) => Some(s.address.clone()),
         DriverSettings::SerialSunspec(_)
         | DriverSettings::EebusLpc(_)
@@ -996,7 +1053,12 @@ pub async fn run(
     running.plan = Arc::clone(&plan);
     running.prices = Arc::clone(&prices);
 
-    start_forwarding(settings, store.clone(), shutdown)?;
+    start_forwarding(
+        settings,
+        &running.household.site.id,
+        store.clone(),
+        shutdown,
+    )?;
 
     // The one task this box cannot do its job without. A control loop that has
     // panicked leaves a process answering every request and managing nothing —
@@ -1065,10 +1127,11 @@ pub async fn run(
 /// sending nothing.
 fn start_forwarding(
     settings: &Settings,
+    site: &ems_core::prelude::SiteId,
     store: Option<Arc<Mutex<crate::store::Store>>>,
     shutdown: &Shutdown,
 ) -> anyhow::Result<()> {
-    let to_histd = outbox::Outbox::new(&settings.histd, &settings.service.http)?;
+    let to_histd = outbox::Outbox::new(&settings.histd, site, &settings.service.http)?;
     let to_obsd = outbox::Reporter::new(&settings.obsd, &settings.service.http)?;
     match store {
         Some(store) if to_histd.is_some() || to_obsd.is_some() => {
@@ -1165,6 +1228,57 @@ fn announce_the_s2_surface(settings: &Settings) -> s2::Cem {
     s2::Cem::new()
 }
 
+/// Start the transports of every Modbus driver, over TCP and over RS-485.
+///
+/// Commissioning calls it as well, to show what a configuration reads before it
+/// is confirmed: the same drivers, on the same transports.
+fn start_modbus(
+    settings: &Settings,
+    running: &Running,
+    shutdown: &Shutdown,
+) -> Result<tokio::task::JoinSet<()>, StartError> {
+    let mut buses: BTreeMap<&str, Vec<serial::Meter>> = BTreeMap::new();
+    // By address: drivers of one device share its connection.
+    let mut addresses: BTreeMap<String, Vec<Attached>> = BTreeMap::new();
+    for (driver, id) in settings.drivers.iter().zip(running.drivers.iter().copied()) {
+        let asset = AssetId::new(driver.asset()).map_err(|e| StartError::Driver {
+            asset: driver.asset().to_string(),
+            detail: e.to_string(),
+        })?;
+        let on = Attached { driver: id, asset };
+        if let DriverSettings::SerialSunspec(m) = driver {
+            buses.entry(&m.bus).or_default().push(serial::Meter {
+                on,
+                unit: m.unit,
+                timeout: std::time::Duration::from_millis(m.timeout_ms),
+            });
+        } else if let Some(address) = transport_address(driver) {
+            addresses
+                .entry(hybrid::endpoint(&address))
+                .or_default()
+                .push(on);
+        }
+    }
+    let mut tasks = tokio::task::JoinSet::new();
+    for (address, devices) in addresses {
+        tasks.spawn(transport::modbus_tcp(
+            Arc::clone(&running.registry),
+            devices,
+            address,
+            shutdown.clone(),
+        ));
+    }
+    for (name, devices) in buses {
+        tasks.spawn(serial::run(
+            settings.serial_buses[name].clone(),
+            devices,
+            Arc::clone(&running.registry),
+            shutdown.clone(),
+        ));
+    }
+    Ok(tasks)
+}
+
 /// Give every configured driver whatever moves its bytes.
 ///
 /// Returns the asset of the EEBUS Controllable System where one is configured
@@ -1177,8 +1291,9 @@ fn start_drivers(
     health: &Health,
     shutdown: &Shutdown,
 ) -> Result<Sessions, StartError> {
+    // They end with the shutdown signal, like every transport here.
+    start_modbus(settings, running, shutdown)?.detach_all();
     let mut unreachable = Vec::new();
-    let mut serial_devices: BTreeMap<&str, Vec<serial::Meter>> = BTreeMap::new();
     let mut dialled = Vec::new();
     let mut eebus_asset = None;
     for (driver, id) in settings.drivers.iter().zip(running.drivers.iter().copied()) {
@@ -1186,22 +1301,9 @@ fn start_drivers(
             asset: driver.asset().to_string(),
             detail: e.to_string(),
         })?;
-        if let DriverSettings::SerialSunspec(m) = driver {
-            serial_devices
-                .entry(&m.bus)
-                .or_default()
-                .push(serial::Meter {
-                    on: Attached { driver: id, asset },
-                    unit: m.unit,
-                    timeout: std::time::Duration::from_millis(m.timeout_ms),
-                });
-        } else if let Some(address) = transport_address(driver) {
-            tokio::spawn(transport::tcp(
-                Arc::clone(&running.registry),
-                Attached { driver: id, asset },
-                address,
-                shutdown.clone(),
-            ));
+        if matches!(driver, DriverSettings::SerialSunspec(_)) || transport_address(driver).is_some()
+        {
+            // Started above.
         } else if matches!(driver, DriverSettings::EebusLpc(_)) && settings.ship.listen.is_some() {
             // The § 14a session. Started once, below, because the identity has
             // to be created before anything can accept on it.
@@ -1229,14 +1331,6 @@ fn start_drivers(
             ));
             unreachable.push(asset);
         }
-    }
-    for (name, devices) in serial_devices {
-        tokio::spawn(serial::run(
-            settings.serial_buses[name].clone(),
-            devices,
-            Arc::clone(&running.registry),
-            shutdown.clone(),
-        ));
     }
     if !unreachable.is_empty() {
         // The one state this daemon must never be quiet about: a § 14a
@@ -1529,6 +1623,27 @@ mod tests {
             st_ct_per_kwh: 10.0,
             nt_ct_per_kwh: 4.0,
             source: Some("https://example-netz.de/preisblatt-2026.pdf".into()),
+        }
+    }
+
+    #[test]
+    fn a_household_its_fleet_keeps_by_name_has_one_and_keeps_it() {
+        // `obsd` refuses a day whose site is not the one the signing key belongs
+        // to, so a name made up at start-up is a fleet that hears nothing.
+        let mut settings = Settings::default();
+        settings.obsd.url = Some("https://obsd.internal:7780".into());
+        assert!(matches!(
+            assemble(&settings, None, NOW),
+            Err(StartError::Unnamed)
+        ));
+        settings.site.id = Some("haus-1".parse().unwrap());
+        assert!(!matches!(
+            assemble(&settings, None, NOW),
+            Err(StartError::Unnamed)
+        ));
+        for _restart in 0..2 {
+            let household = Household::build(&settings.site.household().unwrap()).unwrap();
+            assert_eq!(household.site.id.as_str(), "haus-1");
         }
     }
 

@@ -190,7 +190,7 @@ pub struct Para9Status {
     /// household undescribable and quietly changes what every negative quarter
     /// hour is worth.
     ///
-    /// `ems_grid::para9::para51_applies_from` is what reads it.
+    /// `ems_grid::para9::negative_prices` is what reads it.
     #[cfg_attr(
         feature = "serde",
         serde(default, with = "crate::wire::iso_date::option")

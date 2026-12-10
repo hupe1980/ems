@@ -1,4 +1,4 @@
-"""Export the gateway's structured CloudEvents as portable JSON Schema 2020-12."""
+"""Export the schema of each event's `data` as portable JSON Schema 2020-12."""
 import argparse
 import json
 import sys
@@ -33,11 +33,15 @@ def standalone(document, kind):
         return result
 
     schema_uri = envelope["properties"]["dataschema"]["const"]
-    if not schema_uri.endswith("#/properties/data"):
-        raise ValueError(f"{kind} must identify its payload schema")
-    return {"$id": schema_uri.split("#")[0], "$schema": "https://json-schema.org/draft/2020-12/schema",
+    if not schema_uri.endswith(f"/{kind}.json"):
+        raise ValueError(f"{kind} must identify its own schema")
+    data = local(envelope["properties"]["data"])
+    # A payload that is a component of its own is written in place of the reference.
+    while set(data) == {"$ref"}:
+        data = definitions.pop(data["$ref"].removeprefix("#/$defs/"))
+    return {**data, "$id": schema_uri, "$schema": "https://json-schema.org/draft/2020-12/schema",
             "title": kind, "description": operation["summary"],
-            **local(envelope), "$defs": definitions}
+            **({"$defs": definitions} if definitions else {})}
 
 
 def main():

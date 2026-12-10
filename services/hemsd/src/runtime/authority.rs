@@ -105,6 +105,7 @@ pub(super) fn enter(
                 d,
                 crate::config::DriverSettings::Sunspec(_)
                     | crate::config::DriverSettings::SerialSunspec(_)
+                    | crate::config::DriverSettings::Profile(_)
                     | crate::config::DriverSettings::Registers(_)
             )
         })

@@ -58,6 +58,7 @@ const T = {
     steuerbox: "Steuerbox", waiting: "Möchte sich koppeln — SKI mit dem Etikett vergleichen.", approve: "Koppeln", refuse: "Ablehnen",
     trusted: "Gekoppelt", noPeer: "Noch keine Steuerbox gekoppelt.", handover: "Übergabeblatt drucken", signout: "Abmelden", language: "Sprache",
     approved: "Gekoppelt. Die Box folgt ab jetzt dieser Steuerbox.", refused: "Abgelehnt.",
+    levyReserved: "Im Preis für {y} steckt der Netznutzungsaufschlag mit {n} ct/kWh netto. Die Netzbetreiber haben ihn unter Vorbehalt veröffentlicht, er kann sich noch ändern.",
     leviesYear: "Die Umlagen für dieses Jahr sind noch nicht veröffentlicht — gerechnet wird mit denen von {y}.",
     transferMeter: "Die aktuelle Messung am Netzanschluss fehlt.", transferActuator: "Die Steuerfähigkeit aller Geräte muss vor der Übergabe nachgewiesen sein.",
     authorizeTransfer: "Übergabe freigeben", revokeTransfer: "Freigabe zurücknehmen", transferHelp: "Bis zur Übergabe durch den Installateur steuert {who}. Die Freigabe gilt eine Stunde.", transferConfirm: "Den Installateur für eine Stunde zur Übergabe an diese Box berechtigen?",
@@ -83,9 +84,9 @@ const T = {
     serialMeters:"Serielle Zähler", serialFresh:"Aktuell", serialSilent:"Keine aktuelle Messung", serialNever:"Noch kein Messwert", serialLast:"Letzte Messung", serialImport:"Bezug", serialExport:"Einspeisung", serialPower:"Wirkleistung",
     meter_restarting: "Gateway startet neu und wartet auf die gewählten Geräte.", meter_applied: "Einrichtung abgeschlossen · alle gewählten Geräte melden Messwerte.", meter_restored: "Vorherige Konfiguration wiederhergestellt. Gewählte Geräte und Modbus-Units prüfen.",
     applyPv: "Übernehmen und Gateway neu starten", applyConfirm: "Diesen Wechselrichter messen und begrenzen? Das Gateway startet neu.", change_restarting: "Gateway startet neu und wartet auf den Wechselrichter.", change_applied: "Wechselrichter eingerichtet · Messung empfangen.", change_restored: "Vorherige Konfiguration wiederhergestellt. Verbindung zum Wechselrichter prüfen.", change_superseded: "Die Konfiguration wurde außerhalb der Einrichtung geändert.", change_unknown: "Verbindung unterbrochen. Das Ergebnis wird beim Wiederverbinden angezeigt.",
-    deviceClaim: "Geräteangabe", reviewPv: "PV-Wechselrichter prüfen", reviewRole: "PV-Leistung messen und begrenzen", reviewOk: "Konfiguration gültig", reviewCancel: "Prüfung schließen", reviewUnsupported: "Für diese Einrichtung werden ein unterstütztes PV-Modell und SunSpec 123 benötigt.", unitLabel: "Modbus-Unit",
+    deviceClaim: "Geräteangabe", reviewPv: "PV-Wechselrichter prüfen", reviewRole: "PV-Leistung messen und begrenzen", reviewOk: "Konfiguration gültig", reviewCancel: "Prüfung schließen", reviewUnsupported: "Begrenzen lässt sich ein Wechselrichter nur mit SunSpec 123.", foundReads: "Lesbar als", foundAdd: "Messwerte kommen über die Konfiguration ins Gateway:", as_meter: "Anschlusszähler", as_pv: "PV-Anlage", as_battery: "Speicher", unitLabel: "Modbus-Unit", automatic: "automatisch",
     st_configured: "eingerichtet", st_missing: "eingerichtet, antwortet nicht", st_found: "gefunden, nicht eingerichtet", st_silent: "keine Antwort", st_waiting: "möchte sich koppeln",
-    hooks: "Andere Systeme", hooksHelp: "Home Assistant, Node-RED oder Ihr Installateur erfahren, was die Box Ihnen mitteilt — mit den Zahlen, signiert. Nur an Adressen, die Sie hier eintragen.", hookName: "Name", hookUrl: "Adresse (Webhook-URL)", hookWhat: "Was senden", hookGrid: "Dimmung und Failsafe", hookAll: "Alles", hookPublic: "Die Adresse liegt im Internet — die Ereignisse verlassen Ihr Netz", hookAdd: "Hinzufügen", hookTest: "Testen", hookRemove: "Entfernen", hookSecret: "Das Geheimnis für den Empfänger — es wird nur jetzt angezeigt:", hookCopy: "Kopieren", hookCopied: "Kopiert", hookOk: "Empfangen ({ms} ms)", hookOwed: "{n} noch in Zustellung", hookNone: "Noch kein System.",
+    hooks: "Andere Systeme", hooksHelp: "Home Assistant, Node-RED oder Ihr Installateur erfahren, was die Box Ihnen mitteilt — mit den Zahlen, signiert. Nur an Adressen, die Sie hier eintragen.", hookName: "Name", hookUrl: "Webhook-Adresse, mit http oder https davor", hookWhat: "Was senden", hookGrid: "Dimmung und Failsafe", hookAll: "Alles", hookPublic: "Die Adresse liegt im Internet — die Ereignisse verlassen Ihr Netz", hookAdd: "Hinzufügen", hookTest: "Testen", hookRemove: "Entfernen", hookSecret: "Das Geheimnis für den Empfänger — es wird nur jetzt angezeigt:", hookCopy: "Kopieren", hookCopied: "Kopiert", hookOk: "Empfangen ({ms} ms)", hookOwed: "{n} noch in Zustellung", hookNone: "Noch kein System.",
     notify: "Mitteilungen", notifyOn: "Mitteilungen einschalten", notifyHelp: "Die Box meldet sich bei vier Anlässen — und sonst nie. Der Mitteilungsdienst Ihres Telefons sieht, wann die Box etwas sendet, aber nicht was.", notifyHome: "Auf dem iPhone die Seite zuerst zum Home-Bildschirm hinzufügen, dann hier einschalten.",
     ev_reduction: "Netzbetreiber dimmt", evd_reduction: "Beginn und Ende", ev_goal: "Ziel in Gefahr", evd_goal: "Knapp oder nicht machbar", ev_device: "Gerät folgt nicht", evd_device: "Länger als zehn Minuten", ev_failsafe: "Failsafe", evd_failsafe: "Die Steuerbox schweigt",
     quiet: "Nachtruhe", quietHelp: "22 bis 7 Uhr still", pushTest: "Probe senden", pushOff: "Ausschalten", pushDenied: "Mitteilungen sind für diese Seite gesperrt.", pushSent: "Unterwegs.",
@@ -177,6 +178,7 @@ const T = {
     steuerbox: "Control box", waiting: "Asking to pair — compare the SKI with its label.", approve: "Pair", refuse: "Refuse",
     trusted: "Paired", noPeer: "No control box paired yet.", handover: "Print the handover sheet", signout: "Sign out", language: "Language",
     approved: "Paired. The box follows this control box from now on.", refused: "Refused.",
+    levyReserved: "Prices in {y} include the network-use surcharge at {n} ct/kWh net. The grid operators published it under reservation, so it may still change.",
     leviesYear: "This year's levies are not published yet — the box is pricing on those of {y}.",
     transferMeter: "Waiting for a current reading from the connection meter.", transferActuator: "The gateway cannot verify control of every actuator on this site.",
     authorizeTransfer: "Authorize handover", revokeTransfer: "Revoke authorization", transferHelp: "{who} remains in control until the installer completes the transfer. Authorization lasts one hour.", transferConfirm: "Authorize your installer to transfer control to this gateway within one hour?",
@@ -202,9 +204,9 @@ const T = {
     serialMeters:"Serial meters", serialFresh:"Live", serialSilent:"Reading unavailable", serialNever:"Awaiting first reading", serialLast:"Last reading", serialImport:"Import", serialExport:"Export", serialPower:"Active power",
     meter_restarting: "Gateway restarting · waiting for the selected devices.", meter_applied: "Setup complete · all selected devices are reporting.", meter_restored: "Previous configuration restored. Check the selected devices and Modbus units.",
     applyPv: "Apply and restart gateway", applyConfirm: "Measure and limit this inverter? The gateway will restart.", change_restarting: "Gateway restarting · waiting for the inverter.", change_applied: "Inverter configured · measurement received.", change_restored: "Previous configuration restored. Check the inverter connection.", change_superseded: "The configuration was changed outside Setup.", change_unknown: "Connection interrupted. The outcome will appear when the gateway reconnects.",
-    deviceClaim: "Reported by device", reviewPv: "Review PV inverter", reviewRole: "Measure and limit PV output", reviewOk: "Configuration valid", reviewCancel: "Close review", reviewUnsupported: "Setup requires a supported PV inverter model and SunSpec 123.", unitLabel: "Modbus unit",
+    deviceClaim: "Reported by device", reviewPv: "Review PV inverter", reviewRole: "Measure and limit PV output", reviewOk: "Configuration valid", reviewCancel: "Close review", reviewUnsupported: "An inverter can only be limited over SunSpec 123.", foundReads: "Readable as", foundAdd: "Its readings reach the gateway through the configuration:", as_meter: "connection meter", as_pv: "solar PV", as_battery: "battery", unitLabel: "Modbus unit", automatic: "automatic",
     st_configured: "configured", st_missing: "configured, not answering", st_found: "found, not configured", st_silent: "no answer", st_waiting: "asking to pair",
-    hooks: "Other systems", hooksHelp: "Home Assistant, Node-RED or your installer hear what the box tells you — with the numbers, signed. Only at addresses you enter here.", hookName: "Name", hookUrl: "Address (webhook URL)", hookWhat: "What to send", hookGrid: "Reductions and failsafe", hookAll: "Everything", hookPublic: "This address is on the internet — the events leave your network", hookAdd: "Add", hookTest: "Test", hookRemove: "Remove", hookSecret: "The secret for the receiver — shown only now:", hookCopy: "Copy", hookCopied: "Copied", hookOk: "Received ({ms} ms)", hookOwed: "{n} still being delivered", hookNone: "No system yet.",
+    hooks: "Other systems", hooksHelp: "Home Assistant, Node-RED or your installer hear what the box tells you — with the numbers, signed. Only at addresses you enter here.", hookName: "Name", hookUrl: "Webhook address, starting with http or https", hookWhat: "What to send", hookGrid: "Reductions and failsafe", hookAll: "Everything", hookPublic: "This address is on the internet — the events leave your network", hookAdd: "Add", hookTest: "Test", hookRemove: "Remove", hookSecret: "The secret for the receiver — shown only now:", hookCopy: "Copy", hookCopied: "Copied", hookOk: "Received ({ms} ms)", hookOwed: "{n} still being delivered", hookNone: "No system yet.",
     notify: "Notifications", notifyOn: "Turn on notifications", notifyHelp: "The box speaks up on four occasions — and never otherwise. Your phone's notification service sees when the box sends something, not what.", notifyHome: "On an iPhone, add the page to the home screen first, then turn them on here.",
     ev_reduction: "Operator reduces", evd_reduction: "When it begins and ends", ev_goal: "Goal at risk", evd_goal: "Tight or impossible", ev_device: "Device not following", evd_device: "For more than ten minutes", ev_failsafe: "Failsafe", evd_failsafe: "The control box is silent",
     quiet: "Quiet hours", quietHelp: "Silent from 22:00 to 07:00", pushTest: "Send a test", pushOff: "Turn off", pushDenied: "Notifications are blocked for this page.", pushSent: "On its way.",
@@ -668,7 +670,7 @@ function viewDay(h) {
   ${chosen ? `<p style="margin:10px 0 0"><button class="link" id="latest" type="button">${t("latestDay")}</button></p>` : ""}`;
   const coverage = day?.forecast;
   const comparison = coverage ? `<p class="cap">${t("forecastCoverage")} · ${t("forecastBands", {pv: num(coverage.pv_pct, 0), load: num(coverage.load_pct, 0)})}</p>` : "";
-  return `${bon}${watched}${comparison}${forecastLearning()}${h.levies_year ? `<p class="cap" style="margin:10px 16px 0;color:var(--warn)">${t("leviesYear", { y: h.levies_year })}</p>` : ""}${month()}
+  return `${bon}${watched}${comparison}${forecastLearning()}${h.levies_year ? `<p class="cap" style="margin:10px 16px 0;color:var(--warn)">${t("leviesYear", { y: h.levies_year })}</p>` : ""}${h.levy_reserved ? `<p class="cap" style="margin:10px 16px 0">${t("levyReserved", { y: h.levy_reserved.year, n: num(Number(h.levy_reserved.ct_per_kwh), 3) })}</p>` : ""}${month()}
   ${h.thermal_trial ? `<a class="link" href="/thermal-trial" hreflang="en">${lang === "de" ? "Wintertest: Wärme und Warmwasser (Englisch)" : "Winter trial: room comfort and hot water"} ›</a>` : ""}
   ${h.demo ? "" : `<details id="gridHistory"><summary>${t("gridHistory")}</summary><div class="history-body"></div></details>`}
   <details><summary>${t("method")}</summary><p>${t(h.demo ? "methodText" : "measuredMethod")}</p></details>
@@ -717,16 +719,19 @@ function notifications() {
 // Events out: CloudEvents, signed per Standard Webhooks, to URLs the household
 // adds. The secret is in the answer to the add and nowhere else, so it is shown
 // once, beside a copy button.
+const GRID_EVENTS = '[{"prefix":{"type":"de.ems.grid."}}]';
 async function loadHooks() { try { hooks = await api("/v1/subscriptions"); } catch { hooks = null; } render(); }
 function otherSystems() {
   if (!hooks) return "";
-  const what = (h) => (h.types.includes("de.ems.*") ? t("hookAll") : t("hookGrid"));
+  // A filter written through the API is shown as it is: a wrong summary of what
+  // leaves the house is worse than a technical one.
+  const what = (h) => !h.filters.length ? t("hookAll") : JSON.stringify(h.filters) === GRID_EVENTS ? t("hookGrid") : `<code>${esc(JSON.stringify(h.filters))}</code>`;
   const rows = hooks.map((h) => `<div class="slot"><b>${esc(h.name)}</b><small style="display:block;color:var(--ink2);word-break:break-all">${esc(h.url)} · ${what(h)}${h.owed ? ` · ${t("hookOwed", { n: h.owed })}` : ""}</small>
     <div class="peerbtns"><button data-hook-test="${esc(h.id)}" type="button">${t("hookTest")}</button><button data-hook-remove="${esc(h.id)}" type="button">${t("hookRemove")}</button></div></div>`).join("");
   const secret = hookSecret ? `<div class="slot"><p>${t("hookSecret")}</p><code class="secret">${esc(hookSecret)}</code><button class="link" id="hookCopy" type="button">${t("hookCopy")}</button></div>` : "";
   const form = hooks.length < 8 ? `<form class="slot" id="hookAdd"><label class="sec" for="hookName">${t("hookName")}</label><input id="hookName" required maxlength="64" placeholder="Home Assistant">
     <label class="sec" for="hookUrl">${t("hookUrl")}</label><input id="hookUrl" type="url" required inputmode="url" placeholder="homeassistant.local:8123/api/webhook/…">
-    <label class="sec" for="hookWhat">${t("hookWhat")}</label><select id="hookWhat"><option value="de.ems.grid.*">${t("hookGrid")}</option><option value="de.ems.*">${t("hookAll")}</option></select>
+    <label class="sec" for="hookWhat">${t("hookWhat")}</label><select id="hookWhat"><option value="${esc(GRID_EVENTS)}">${t("hookGrid")}</option><option value="[]">${t("hookAll")}</option></select>
     <label class="row sw"><span><small>${t("hookPublic")}</small></span><input type="checkbox" role="switch" id="hookPublic"></label>
     <button class="primary" type="submit">${t("hookAdd")}</button></form>` : "";
   return `<h2 class="sec">${t("hooks")}</h2><div class="group">${secret}${rows || (hookSecret ? "" : `<div class="slot"><p>${t("hookNone")}</p></div>`)}${form}</div><p class="cap" style="margin:8px 16px 0">${t("hooksHelp")}</p>`;
@@ -777,6 +782,13 @@ function trustLines() {
   return `${trust.identity !== "none" ? `<div class="slot"><span class="when ${trust.identity === "kept" ? "ok" : "no"}">${trust.identity === "kept" ? "✓" : "!"} ${t("id_" + trust.identity)}</span></div>` : ""}
   ${cb !== "none" ? `<div class="slot"><span class="when ${bad ? "no" : "ok"}">${bad ? "!" : "✓"} ${t("trust_" + cb)}</span>${trust.heartbeat_age_s != null ? `<span class="cap"> · ${t("heartbeatAge", {s: num(trust.heartbeat_age_s, 0)})}</span>` : ""}</div>` : ""}`;
 }
+// A device that was recognised and that this page cannot add by itself.
+function foundDevice(m) {
+  const id = m.identity, reads = id.reads.map((kind) => t("as_" + kind)).join(", ");
+  const where = `${m.address} · ${t("unitLabel")} ${m.unit}`;
+  const block = id.profile && `[[drivers]]\nkind = "profile"\nprofile = "${id.profile}"\nasset = "…"\naddress = "${m.address}"\nunit = ${m.unit}`;
+  return `<div class="slot"><p>${esc(where)}</p>${reads ? `<p>${t("foundReads")}: ${esc(reads)}</p>` : ""}${block ? `<p>${t("foundAdd")}</p><pre>${esc(block)}</pre>` : id.reads.includes("pv") ? `<p>${t("reviewUnsupported")}</p>` : ""}</div>`;
+}
 function discovery() {
   const line = (title, sub, state) => `<div class="slot"><b>${esc(title)}</b><span class="when" style="display:block">${esc(sub)}</span><span class="when ${state === "configured" ? "ok" : state === "found" || state === "waiting" ? "" : "no"}">${t("st_" + state)}</span></div>`;
   const rows = !found ? "" : [...found.ship.map((n) => line([n.brand, n.model].filter(Boolean).join(" ") || n.device_type || "SHIP", (n.asset ? n.asset + " · " : "") + n.ski.slice(0, 16) + "…", n.state)),
@@ -784,7 +796,7 @@ function discovery() {
       const title = m.identity ? `${t("deviceClaim")} · ${m.identity.manufacturer} ${m.identity.model}` : m.host;
       const row = line(title, (m.asset ? m.asset + " · " : "") + m.host, m.state);
       if (m.state !== "found") return row;
-      if (!m.review) return row + `<p class="slot">${t("reviewUnsupported")}</p>`;
+      if (!m.review) return row + foundDevice(m);
       const r = m.review;
       return row + `<details class="slot inverter-review"><summary>${t("reviewPv")}</summary>
         <p>${t("reviewRole")} · SunSpec ${esc(m.identity.inverter_model)}</p>
@@ -794,8 +806,8 @@ function discovery() {
     })].join("") || `<div class="slot"><p>${t("findNone")}</p></div>`;
   return `<h2 class="sec">${t("find")}</h2><div class="group" id="discovery"><form class="slot find" id="find">
     <input id="hosts" placeholder="${t("findHosts")}" aria-label="${t("findHosts")}"><button type="submit">${t("findGo")}</button>
-    <label>${t("unitLabel")} <input type="number" id="findUnit" min="0" max="255" value="1" required></label>
-    <label>Port <select id="findPort"><option>502</option><option>1502</option></select></label></form>${rows}</div>`;
+    <label>${t("unitLabel")} <input type="number" id="findUnit" min="0" max="255" placeholder="${t("automatic")}"></label>
+    <label>Port <select id="findPort"><option value="">${t("automatic")}</option><option>502</option><option>1502</option></select></label></form>${rows}</div>`;
 
 }
 
@@ -1172,7 +1184,7 @@ function wire() {
   const ha = $("#hookAdd"); if (ha) ha.onsubmit = async (e) => {
     e.preventDefault();
     try {
-      const made = await api("/v1/subscriptions", { method: "POST", body: JSON.stringify({ name: $("#hookName").value.trim(), url: $("#hookUrl").value.trim(), types: [$("#hookWhat").value], public: $("#hookPublic").checked }) });
+      const made = await api("/v1/subscriptions", { method: "POST", body: JSON.stringify({ name: $("#hookName").value.trim(), url: $("#hookUrl").value.trim(), filters: JSON.parse($("#hookWhat").value), public: $("#hookPublic").checked }) });
       hookSecret = made.secret; await loadHooks();
     } catch (err) { toast(err.message); }
   };
@@ -1204,7 +1216,7 @@ function wire() {
     finding = true;
     const button = fd.querySelector("button"); button.disabled = true;
     try {
-      const result = await api("/v1/discover", { method: "POST", body: JSON.stringify({ hosts: hosts.split(/[\s,;]+/).filter(Boolean), unit: Number(unit), port: Number(port) }) });
+      const result = await api("/v1/discover", { method: "POST", body: JSON.stringify({ hosts: hosts.split(/[\s,;]+/).filter(Boolean), unit: unit === "" ? null : Number(unit), port: Number(port) || null }) });
       if (!fd.isConnected) return;
       found = result; render(true);
       $("#hosts").value = hosts; $("#findUnit").value = unit; $("#findPort").value = port;

@@ -25,6 +25,8 @@ use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
 use crate::Driver;
+use crate::modbus::frame::Space;
+use crate::modbus::map::Order;
 
 /// Where the model chain starts. SunSpec allows 0, 40 000 and 50 000; a device
 /// answers on one of them, and 40 000 is the one most devices use.
@@ -35,6 +37,27 @@ const MARKER: [u16; 2] = [0x5375, 0x6e53];
 
 /// The most registers one read can return.
 const MAX_READ: u16 = 125;
+
+/// Where a model keeps a point, counted from the first register of its body.
+///
+/// # Panics
+/// When SunSpec defines no such model or point.
+#[must_use]
+pub fn offset(model: u16, point: &str) -> u16 {
+    crate::modbus::offset(model, point)
+        .unwrap_or_else(|| panic!("SunSpec model {model} has no point {point}"))
+}
+
+/// A body of this model with every register zero, its groups included once.
+///
+/// # Panics
+/// When SunSpec defines no such model.
+#[must_use]
+pub fn zeroed(model: u16) -> Vec<u16> {
+    let blank = sunspec_kit::Model::blank(model, 0)
+        .unwrap_or_else(|| panic!("SunSpec defines no model {model}"));
+    vec![0; usize::from(blank.len())]
+}
 
 /// A SunSpec device behind Modbus TCP framing.
 ///
@@ -263,6 +286,192 @@ impl FakeSunSpec {
                 let _ = driver.on_bytes(&answer, now);
             }
         }
+    }
+}
+
+/// A vendor's register map behind Modbus TCP framing.
+///
+/// Holds single registers in either space and answers reads only. A read that
+/// touches a register it does not hold answers exception 2, and a request for
+/// another unit gets no answer, as from a gateway with nobody there.
+#[derive(Debug, Clone)]
+pub struct FakeRegisters {
+    unit: u8,
+    map: BTreeMap<(Space, u16), u16>,
+    function_codes: Vec<u8>,
+}
+
+impl FakeRegisters {
+    /// A device without registers at `unit`.
+    #[must_use]
+    pub fn new(unit: u8) -> Self {
+        Self {
+            unit,
+            map: BTreeMap::new(),
+            function_codes: Vec::new(),
+        }
+    }
+
+    /// Put `words` at `address`, the address on the wire.
+    ///
+    /// # Panics
+    /// Where they run past the last register.
+    pub fn set(&mut self, space: Space, address: u16, words: &[u16]) {
+        for (i, word) in (0u16..).zip(words) {
+            let at = address.checked_add(i).expect("a register address");
+            self.map.insert((space, at), *word);
+        }
+    }
+
+    /// Put a 32-bit value at `address`, in `order`.
+    pub fn set_wide(&mut self, space: Space, address: u16, bits: u32, order: Order) {
+        let (high, low) = ((bits >> 16) as u16, (bits & 0xFFFF) as u16);
+        let words = match order {
+            Order::Big => [high, low],
+            Order::Little => [low, high],
+        };
+        self.set(space, address, &words);
+    }
+
+    /// Put a text of `length` registers at `address`, NUL-padded.
+    pub fn set_text(&mut self, space: Space, address: u16, length: u16, text: &str) {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.resize(usize::from(length) * 2, 0);
+        let words: Vec<u16> = bytes
+            .chunks(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        self.set(space, address, &words);
+    }
+
+    /// Take registers away, as on a firmware that does not have them.
+    pub fn remove(&mut self, space: Space, address: u16, count: u16) {
+        for at in address..address.saturating_add(count) {
+            self.map.remove(&(space, at));
+        }
+    }
+
+    /// Every function code received, in order.
+    #[must_use]
+    pub fn function_codes(&self) -> &[u8] {
+        &self.function_codes
+    }
+
+    /// A Sungrow SH10RT as its protocol document describes it: the roof makes
+    /// 4 000 W, the battery charges with 1 500 W at 55.5 %, 900 W are exported.
+    #[must_use]
+    pub fn sungrow_sh() -> Self {
+        let mut d = Self::new(1);
+        let input = Space::Input;
+        // The document's number less one.
+        d.set_text(input, 4989, 10, "A2290100001");
+        d.set(input, 4999, &[0xE03]);
+        for (number, value) in [
+            (5017, 4_000),
+            (5214, 1_500),
+            (5601, (-900_i32).cast_unsigned()),
+            (13003, 123_456),
+            (13010, 900),
+            (13027, 20_000),
+            (13037, 50_000),
+            (13041, 22_000),
+            (13046, 70_000),
+        ] {
+            d.set_wide(input, number - 1, value, Order::Little);
+        }
+        d.set(input, 13000, &[0b0001_0011]);
+        d.set(input, 13021, &[1_500, 555, 1000, 215]);
+        d.set(input, 5241, &[5_001]);
+        d
+    }
+
+    /// A KOSTAL PLENTICORE as its interface description describes it, with the
+    /// float registers set to `order`: the roof makes 4 000 W, the battery
+    /// discharges with 800 W at 55 %, 2 500 W are bought.
+    #[must_use]
+    pub fn kostal_plenticore(order: Order) -> Self {
+        let mut d = Self::new(71);
+        let holding = Space::Holding;
+        d.set(holding, 5, &[u16::from(order == Order::Big)]);
+        d.set_text(holding, 559, 16, "90212ABC00012");
+        d.set_text(holding, 768, 32, "PLENTICORE plus");
+        for (register, value) in [
+            (214, 24.5_f32),
+            (220, 50.01),
+            (252, 2_500.0),
+            (1046, 2_200_000.0),
+            (1048, 2_000_000.0),
+            (1056, 12_345_600.0),
+            (1066, 4_000.0),
+        ] {
+            d.set_wide(holding, register, value.to_bits(), order);
+        }
+        d.set(holding, 514, &[55]);
+        d.set(holding, 582, &[800]);
+        d.set_wide(holding, 588, 4, order);
+        d.set(holding, 1082, &[3]);
+        d
+    }
+
+    /// Answer one Modbus TCP request frame. Empty where nobody answers.
+    pub fn respond(&mut self, request: &[u8]) -> Vec<u8> {
+        if request.len() < 12 || request[6] != self.unit {
+            return Vec::new();
+        }
+        let function = request[7];
+        self.function_codes.push(function);
+        let address = u16::from_be_bytes([request[8], request[9]]);
+        let count = u16::from_be_bytes([request[10], request[11]]);
+        let space = match function {
+            0x03 => Some(Space::Holding),
+            0x04 => Some(Space::Input),
+            _ => None,
+        };
+        let pdu = match space {
+            None => vec![function | 0x80, 0x01],
+            Some(_) if count == 0 || count > MAX_READ => vec![function | 0x80, 0x03],
+            Some(space) => {
+                let words: Option<Vec<u16>> = (0..count)
+                    .map(|i| self.map.get(&(space, address.checked_add(i)?)).copied())
+                    .collect();
+                match words {
+                    None => vec![function | 0x80, 0x02],
+                    Some(words) => {
+                        let mut pdu = vec![function, u8::try_from(count * 2).unwrap_or(u8::MAX)];
+                        pdu.extend(words.iter().flat_map(|w| w.to_be_bytes()));
+                        pdu
+                    }
+                }
+            }
+        };
+        let mut out = vec![request[0], request[1], 0, 0];
+        let length = u16::try_from(pdu.len() + 1).unwrap_or(u16::MAX);
+        out.extend_from_slice(&length.to_be_bytes());
+        out.push(self.unit);
+        out.extend_from_slice(&pdu);
+        out
+    }
+
+    /// Exchange up to `rounds` frames with a driver at one instant. Returns
+    /// what the driver said about answers it could not use.
+    pub fn serve(
+        &mut self,
+        driver: &mut impl Driver,
+        now: OffsetDateTime,
+        rounds: usize,
+    ) -> Vec<crate::DriverError> {
+        driver.on_timeout(now);
+        let mut errors = Vec::new();
+        for _ in 0..rounds {
+            let Some(request) = driver.poll_transmit() else {
+                break;
+            };
+            let answer = self.respond(&request);
+            if !answer.is_empty() {
+                errors.extend(driver.on_bytes(&answer, now).err());
+            }
+        }
+        errors
     }
 }
 

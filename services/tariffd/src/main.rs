@@ -1,11 +1,14 @@
 //! `tariffd` — fetch, reconcile, serve.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use clap::Parser;
 use ems_service::{Health, Server, Shutdown, shutdown};
 use ems_tariff::cache::PriceCache;
+use ems_tariff::source::Source;
 use tariffd::api::{Prices, router};
 use tariffd::{Http, Poller, Settings, poller};
 use tokio::sync::RwLock;
@@ -14,50 +17,72 @@ use tokio::sync::RwLock;
 #[command(name = "tariffd", version, about = "The hems price service")]
 struct Cli {
     /// The configuration file. Absent, or absent from disk, means the defaults.
-    #[arg(long, env = "EMS_TARIFFD_CONFIG")]
+    #[arg(long, global = true, env = "EMS_TARIFFD_CONFIG")]
     config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
 }
 
-/// Every endpoint with its credentials resolved.
-///
-/// Read once, at startup, so `upstream` never touches the environment or the
-/// filesystem and a token cannot be re-read into a request that is already in
-/// flight. A reference that cannot be resolved stops the daemon: coming up and
-/// sending the literal string `env:ENTSOE_TOKEN` as a security token would look
-/// exactly like a source that had started rejecting us.
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Ask every configured source once and say what it covers, or why it fails.
+    Check,
+}
+
+/// Every endpoint with its credential read, or why it could not be.
 fn resolved_sources(
     settings: &Settings,
-) -> anyhow::Result<std::collections::BTreeMap<ems_tariff::source::Source, tariffd::config::Endpoint>>
-{
+) -> BTreeMap<Source, anyhow::Result<tariffd::config::Endpoint>> {
     settings
         .sources
         .iter()
-        .map(|(source, endpoint)| {
-            let headers = endpoint
-                .headers
-                .iter()
-                .map(|(name, value)| {
-                    let resolved = value
-                        .resolve_from_process()
-                        .map_err(|e| anyhow::anyhow!("{source:?} header {name}: {e}"))?;
-                    Ok((name.clone(), ems_service::Secret::literal(resolved)))
-                })
-                .collect::<anyhow::Result<_>>()?;
-            Ok((
-                *source,
-                tariffd::config::Endpoint {
-                    url: endpoint.url.clone(),
-                    headers,
-                },
-            ))
-        })
+        .map(|(source, endpoint)| (*source, endpoint.resolved(*source)))
         .collect()
+}
+
+/// `tariffd check`. Exits non-zero unless every source works.
+async fn check(settings: &Settings) -> anyhow::Result<()> {
+    if settings.sources.is_empty() {
+        anyhow::bail!("no source is configured: add `[sources.smard]`, which needs nothing else");
+    }
+    let sources = resolved_sources(settings);
+    let ready = sources
+        .iter()
+        .filter_map(|(source, endpoint)| Some((*source, endpoint.as_ref().ok()?.clone())))
+        .collect();
+    let upstream = http(settings, ready)?;
+    let reports = tariffd::check::check(&upstream, &sources, time::OffsetDateTime::now_utc()).await;
+    for report in &reports {
+        println!("{report}");
+    }
+    let failed = reports.iter().filter(|r| r.result.is_err()).count();
+    if failed > 0 {
+        anyhow::bail!("{failed} of {} sources do not work", reports.len());
+    }
+    if !sources.keys().any(|source| source.publishes_prices()) {
+        anyhow::bail!("no configured source publishes prices: add `[sources.smard]`");
+    }
+    Ok(())
+}
+
+fn http(
+    settings: &Settings,
+    sources: BTreeMap<Source, tariffd::config::Endpoint>,
+) -> anyhow::Result<Http> {
+    Http::new(
+        sources,
+        &settings.service.http,
+        std::time::Duration::from_secs(settings.request_timeout_s),
+    )
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let settings: Settings = ems_service::load(cli.config.as_deref(), "EMS_TARIFFD")?;
+    if let Some(Command::Check) = cli.command {
+        return check(&settings).await;
+    }
     ems_service::init_tracing(
         ems_service::identity!(),
         &settings.service.log_filter,
@@ -88,11 +113,14 @@ async fn main() -> anyhow::Result<()> {
     let health = Health::new();
     health.bad("prices", "no fetch has succeeded yet");
 
-    let upstream = Http::new(
-        resolved_sources(&settings)?,
-        &settings.service.http,
-        std::time::Duration::from_secs(settings.request_timeout_s),
-    )?;
+    let sources = resolved_sources(&settings)
+        .into_iter()
+        .map(|(source, endpoint)| {
+            let endpoint = endpoint.with_context(|| format!("[sources.{}]", source.name()))?;
+            Ok((source, endpoint))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    let upstream = http(&settings, sources)?;
     let poller = Poller::new(
         upstream,
         settings.sources.keys().copied(),
@@ -162,16 +190,15 @@ async fn fetch_loop(
 ) {
     loop {
         let now = time::OffsetDateTime::now_utc();
-        let outcome = {
-            let mut guard = cache.write().await;
-            let mut carbon_guard = carbon.write().await;
-            let outcome = poller.poll(&mut guard, &mut carbon_guard, now).await;
-            guard.prune(now);
-            carbon_guard.prune(now);
-            outcome
-        };
+        let answers = poller.ask(now).await;
+        let outcome = poller.take(
+            answers,
+            &mut *cache.write().await,
+            &mut *carbon.write().await,
+            now,
+        );
         for (source, why) in &outcome.failed {
-            tracing::warn!(?source, why, "a price source did not answer");
+            tracing::warn!(source = source.name(), why, "a price source did not answer");
         }
         if !outcome.stale.is_empty() {
             tracing::info!(sources = ?outcome.stale, "answered with nothing new");

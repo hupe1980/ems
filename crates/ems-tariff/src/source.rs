@@ -1,63 +1,48 @@
-//! Reading a price list somebody else published.
-//!
-//! Five sources cover every German household in 2026, and each publishes the
-//! same day-ahead auction in a different shape:
+//! Asking for a price list somebody else publishes, and reading the answer.
 //!
 //! | Source | Format | Unit | Needs |
 //! |---|---|---|---|
 //! | **ENTSO-E Transparency** (A44) | XML | €/MWh | a free API token |
 //! | **SMARD** (Bundesnetzagentur) | JSON | €/MWh | nothing |
 //! | **aWATTar** | JSON | €/MWh | nothing |
-//! | **Tibber** | GraphQL JSON | €/kWh **gross** | the customer's token |
 //! | **Energy-Charts** (Fraunhofer) | JSON | g CO₂/kWh | nothing |
 //!
-//! The **parsing** lives here, in a crate that does no I/O: a `&str` in, a
-//! series out. Fetching is `tariffd`'s job. That split is not tidiness — it is
-//! what lets every one of these be tested against a captured response, on a
-//! machine with no network, in a millisecond, including the two days a year that
-//! break everybody's price handling.
+//! Every one of them is a **net wholesale** figure (or an emission factor). A
+//! supplier's consumer price has markup, network charge, levies and VAT in it
+//! already, and [`crate::stack`] adds those, so no such source is offered.
 //!
-//! # Three things that are wrong in most implementations
+//! This crate does no I/O: [`Source::requests`] says what to fetch at an
+//! instant, and the parsers take the body that came back. Fetching is
+//! `tariffd`'s job. So the address, like the parser, is tested without a network.
 //!
-//! **The factor of ten.** Four of the five publish €/MWh and the household is
+//! # Four things that are wrong in most implementations
+//!
+//! **The factor of ten.** The publishers state €/MWh and the household is
 //! billed in ct/kWh. They differ by exactly 10, in the direction where a mistake
-//! looks plausible — 32 ct/kWh and 32 €/MWh are both ordinary numbers for the
-//! same hour. Every parser here converts once, in one place, and a test pins it.
+//! looks plausible: 32 ct/kWh and 32 €/MWh are both ordinary numbers for the
+//! same hour. Every parser here converts once, in one place, in decimal
+//! arithmetic, so the cents on a bill are the cents that were published.
 //!
 //! **The resolution.** The German day-ahead market time unit has been a quarter
-//! hour since 01.10.2025, but ENTSO-E still publishes `PT60M` for some areas and
-//! aWATTar's Austrian feed is hourly. An hourly price **expands** to four
-//! identical quarter hours — a price is a constant over its own interval, so
-//! this is exact — and a quarter-hourly one is never averaged up. Averaging four
-//! quarter hours into an hour throws away exactly the structure the whole
-//! workspace plans in.
+//! hour since 01.10.2025, but hourly series are still published beside it. An
+//! hourly price **expands** to four identical quarter hours (a price is a
+//! constant over its own interval, so this is exact) and a quarter-hourly one
+//! is never averaged up.
+//!
+//! **The auction.** An A44 answer for DE-LU holds the day-ahead coupling *and*
+//! a second auction with its own prices for the same quarter hours. Only the
+//! coupling's are kept.
 //!
 //! **The two days a year.** On the last Sunday in March a day has 92 quarter
-//! hours and on the last in October it has 100, with one local hour occurring
-//! twice. Positions are therefore resolved as **instants** — `start + (position
-//! − 1) × resolution` — and never as "the *n*th quarter hour of the day", which
-//! is the arithmetic that silently drops or duplicates an hour. `Slot` carries
-//! the Europe/Berlin calendar from `metering`, so a slot resolved this way lands
-//! in the right register on both days.
-//!
-//! # And one that is a decision rather than a bug
-//!
-//! Tibber publishes the **gross** consumer price, everything included; the other
-//! four publish the **net wholesale** price. They are not interchangeable, and
-//! adding a markup, network charges, levies and VAT to a Tibber figure prices a
-//! kilowatt-hour at roughly twice what it costs. So a series carries the
-//! [`PriceBasis`] it was published on, and [`crate::cache::PriceCache::merge`] —
-//! the only way a series reaches a [`crate::tariff::EnergyPrice::Dynamic`],
-//! which expects a wholesale price — **refuses** a gross one. The refusal lives
-//! at the cache rather than on the series because the cache is where the mistake
-//! would become permanent.
+//! hours and on the last in October it has 100. Positions are therefore
+//! resolved as **instants** and never as "the *n*th quarter hour of the day".
 
 use std::collections::BTreeMap;
 
 use ems_core::prelude::Slot;
 use rust_decimal::Decimal;
 use thiserror::Error;
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 
 /// Why a published price list could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -79,25 +64,14 @@ pub enum SourceError {
     /// The document parsed but carried no usable points.
     #[error("the document carries no prices")]
     Empty,
-    /// A series in the household's own currency was asked to act as a
-    /// wholesale one.
-    #[error("this series is a gross consumer price and cannot be used as a wholesale one")]
-    WrongBasis,
-}
-
-/// What a published number actually means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
-pub enum PriceBasis {
-    /// The wholesale auction price, net of everything — what
-    /// [`crate::tariff::EnergyPrice::Dynamic`] wants, because the markup,
-    /// network charge, levies and VAT are added on top of it by
-    /// [`crate::stack`].
-    Wholesale,
-    /// The price the household is actually charged, everything included.
-    /// Useful for a bill check; wrong as an input to the price stack.
-    GrossConsumer,
+    /// The publisher understood the request and refused it.
+    #[error("{text}")]
+    Refused {
+        /// The publisher's own words.
+        text: String,
+        /// Whether it refused the credential.
+        unauthorized: bool,
+    },
 }
 
 /// Where a series came from.
@@ -115,10 +89,144 @@ pub enum Source {
     Smard,
     /// aWATTar (DE and AT).
     Awattar,
-    /// Tibber's GraphQL API.
-    Tibber,
     /// Energy-Charts (Fraunhofer ISE).
     EnergyCharts,
+}
+
+/// One address to fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// The whole URL, credentials excepted.
+    pub url: String,
+    /// Whether "not found" is an answer rather than a failure: the file for a
+    /// period whose prices are not published yet.
+    pub may_be_missing: bool,
+}
+
+/// SMARD's filter for the day-ahead price and the bidding zone it is for.
+const SMARD_SERIES: (&str, &str) = ("4169", "DE-LU");
+
+impl Source {
+    /// Every source, in the order they are asked.
+    pub const ALL: [Self; 4] = [Self::Entsoe, Self::Smard, Self::Awattar, Self::EnergyCharts];
+
+    /// The name the configuration uses.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Entsoe => "entsoe",
+            Self::Smard => "smard",
+            Self::Awattar => "awattar",
+            Self::EnergyCharts => "energy_charts",
+        }
+    }
+
+    /// Where the publisher serves its API.
+    #[must_use]
+    pub const fn default_base(self) -> &'static str {
+        match self {
+            Self::Entsoe => entsoe::BASE_URL,
+            Self::Smard => "https://www.smard.de/app/chart_data",
+            Self::Awattar => "https://api.awattar.de/v1/marketdata",
+            Self::EnergyCharts => "https://api.energy-charts.info",
+        }
+    }
+
+    /// Whether it publishes prices. Energy-Charts is read for the grid's carbon
+    /// intensity.
+    #[must_use]
+    pub const fn publishes_prices(self) -> bool {
+        match self {
+            Self::Entsoe | Self::Smard | Self::Awattar => true,
+            Self::EnergyCharts => false,
+        }
+    }
+
+    /// The header that carries a credential, where the publisher wants one.
+    #[must_use]
+    pub const fn token_header(self) -> Option<&'static str> {
+        match self {
+            Self::Entsoe => Some(entsoe::TOKEN_HEADER),
+            Self::Smard | Self::Awattar | Self::EnergyCharts => None,
+        }
+    }
+
+    /// What to fetch at `now` to hold today's and tomorrow's quarter hours.
+    ///
+    /// `base` is the publisher's own address unless the operator runs a mirror.
+    /// Days are market days, Europe/Berlin.
+    #[must_use]
+    pub fn requests(self, base: Option<&str>, now: OffsetDateTime) -> Vec<Request> {
+        let base = base.unwrap_or(self.default_base()).trim_end_matches('/');
+        let today = Slot::containing(now).local_date();
+        let tomorrow = today.next_day().unwrap_or(today);
+        let needed = |url| Request {
+            url,
+            may_be_missing: false,
+        };
+        match self {
+            Self::Entsoe => {
+                let days = entsoe::TimeRange::market_days(civil(today), civil(tomorrow));
+                entsoe::Query::day_ahead_prices(entsoe::Area::DE_LU, days)
+                    .requests()
+                    .map(|request| needed(format!("{base}?{}", request.query())))
+                    .collect()
+            }
+            // One file a week, named for the instant its Monday begins. On a
+            // Sunday tomorrow is in the next file, which appears with it.
+            Self::Smard => {
+                let (filter, zone) = SMARD_SERIES;
+                let week = |day: Date, may_be_missing| Request {
+                    url: format!(
+                        "{base}/{filter}/{zone}/{filter}_{zone}_quarterhour_{}.json",
+                        midnight_ms(monday_of(day))
+                    ),
+                    may_be_missing,
+                };
+                let mut weeks = vec![week(today, false)];
+                if monday_of(tomorrow) != monday_of(today) {
+                    weeks.push(week(tomorrow, true));
+                }
+                weeks
+            }
+            Self::Awattar => {
+                let end = tomorrow.next_day().unwrap_or(tomorrow);
+                vec![needed(format!(
+                    "{base}?start={}&end={}",
+                    midnight_ms(today),
+                    midnight_ms(end)
+                ))]
+            }
+            Self::EnergyCharts => vec![needed(format!("{base}/co2eq?country=de"))],
+        }
+    }
+}
+
+/// The Monday of a date's week.
+fn monday_of(date: Date) -> Date {
+    let back = i64::from(date.weekday().number_days_from_monday());
+    date.checked_sub(time::Duration::days(back)).unwrap_or(date)
+}
+
+/// The instant a market day begins, in Unix milliseconds.
+fn midnight_ms(date: Date) -> i64 {
+    entsoe::TimeRange::market_day(civil(date))
+        .start()
+        .as_millisecond()
+}
+
+/// A date in the calendar types `entsoe` speaks.
+fn civil(date: Date) -> entsoe::jiff::civil::Date {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "a `time::Date` has a year within ±9999, a month to 12 and a day to 31"
+    )]
+    entsoe::jiff::civil::date(
+        date.year() as i16,
+        u8::from(date.month()) as i8,
+        date.day() as i8,
+    )
 }
 
 /// A parsed price list.
@@ -130,8 +238,6 @@ pub struct PriceSeries {
     pub points: BTreeMap<Slot, Decimal>,
     /// Where it came from.
     pub source: Source,
-    /// What the numbers mean.
-    pub basis: PriceBasis,
     /// The resolution the source published at, in minutes — 15 or 60. Kept
     /// because a household told "the price is negative from 13:00 to 14:00"
     /// should not be shown four separate quarter hours as though they were
@@ -155,14 +261,22 @@ impl PriceSeries {
 
 /// €/MWh to ct/kWh. One place, one factor, one test.
 ///
-/// `1 €/MWh = 100 ct / 1000 kWh = 0,1 ct/kWh`.
-fn eur_per_mwh_to_ct_per_kwh(value: f64) -> Result<Decimal, SourceError> {
-    Decimal::try_from(value / 10.0).map_err(|e| SourceError::Price(e.to_string()))
+/// `1 €/MWh = 100 ct / 1000 kWh = 0,1 ct/kWh`, in decimal arithmetic: a tenth
+/// has no binary representation, and −450.22 €/MWh divided as a float is
+/// −45.02200000000001 ct.
+fn eur_per_mwh_to_ct_per_kwh(value: Decimal) -> Result<Decimal, SourceError> {
+    value
+        .checked_mul(Decimal::new(1, 1))
+        .map(|ct| ct.normalize())
+        .ok_or_else(|| SourceError::Price(value.to_string()))
 }
 
-/// €/kWh to ct/kWh.
-fn eur_per_kwh_to_ct_per_kwh(value: f64) -> Result<Decimal, SourceError> {
-    Decimal::try_from(value * 100.0).map_err(|e| SourceError::Price(e.to_string()))
+/// A price out of a JSON number, as the decimal it was written as.
+///
+/// The conversion goes to the shortest decimal that reads back as the same
+/// float, which is the published one for every price an auction can clear at.
+fn decimal(value: f64) -> Result<Decimal, SourceError> {
+    Decimal::try_from(value).map_err(|e| SourceError::Price(e.to_string()))
 }
 
 /// Spread one interval's price over the quarter hours it covers.
@@ -236,7 +350,7 @@ pub fn awattar(json: &str) -> Result<PriceSeries, SourceError> {
             &mut points,
             start,
             minutes,
-            eur_per_mwh_to_ct_per_kwh(price)?,
+            eur_per_mwh_to_ct_per_kwh(decimal(price)?)?,
         );
     }
     if points.is_empty() {
@@ -245,7 +359,6 @@ pub fn awattar(json: &str) -> Result<PriceSeries, SourceError> {
     Ok(PriceSeries {
         points,
         source: Source::Awattar,
-        basis: PriceBasis::Wholesale,
         published_minutes: published,
     })
 }
@@ -307,7 +420,7 @@ pub fn smard(json: &str) -> Result<PriceSeries, SourceError> {
             &mut points,
             start,
             minutes,
-            eur_per_mwh_to_ct_per_kwh(price)?,
+            eur_per_mwh_to_ct_per_kwh(decimal(price)?)?,
         );
     }
     if points.is_empty() {
@@ -317,90 +430,6 @@ pub fn smard(json: &str) -> Result<PriceSeries, SourceError> {
     Ok(PriceSeries {
         points,
         source: Source::Smard,
-        basis: PriceBasis::Wholesale,
-        published_minutes: minutes as u16,
-    })
-}
-
-// ── Tibber ──────────────────────────────────────────────────────────────────
-
-/// Parse a Tibber `priceInfo` GraphQL response.
-///
-/// ```json
-/// {"data":{"viewer":{"homes":[{"currentSubscription":{"priceInfo":{
-///   "today":[{"total":0.324,"startsAt":"2026-01-01T00:00:00.000+01:00"}],
-///   "tomorrow":[]}}}]}}}
-/// ```
-///
-/// `total` is the **gross consumer** price in €/kWh, so the series comes back
-/// with [`PriceBasis::GrossConsumer`], and [`crate::cache::PriceCache::merge`]
-/// refuses to take it in.
-/// Tibber's own `energy` field is closer to a wholesale price but still carries
-/// the supplier's markup, so it is not one either.
-///
-/// # Errors
-/// [`SourceError`] when the response is not a `priceInfo` document, or carries
-/// no prices.
-pub fn tibber(json: &str) -> Result<PriceSeries, SourceError> {
-    let root: serde_json::Value = serde_json::from_str(json).map_err(|e| SourceError::Shape {
-        expected: "Tibber",
-        detail: e.to_string(),
-    })?;
-    let info = root
-        .pointer("/data/viewer/homes/0/currentSubscription/priceInfo")
-        .ok_or_else(|| SourceError::Shape {
-            expected: "Tibber",
-            detail: "no priceInfo for the first home".into(),
-        })?;
-
-    let mut points = BTreeMap::new();
-    let mut minutes = 60i64;
-    let mut stamps: Vec<OffsetDateTime> = Vec::new();
-    for day in ["today", "tomorrow"] {
-        let Some(entries) = info.get(day).and_then(|d| d.as_array()) else {
-            continue;
-        };
-        for entry in entries {
-            let starts_at = entry
-                .get("startsAt")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| SourceError::Timestamp("no `startsAt`".into()))?;
-            let start =
-                OffsetDateTime::parse(starts_at, &time::format_description::well_known::Rfc3339)
-                    .map_err(|e| SourceError::Timestamp(e.to_string()))?;
-            let total = entry
-                .get("total")
-                .and_then(serde_json::Value::as_f64)
-                .ok_or_else(|| SourceError::Price("no `total`".into()))?;
-            stamps.push(start);
-            points.insert(Slot::containing(start), eur_per_kwh_to_ct_per_kwh(total)?);
-        }
-    }
-    stamps.sort_unstable();
-    if let Some(step) = stamps
-        .windows(2)
-        .map(|w| (w[1] - w[0]).whole_minutes())
-        .filter(|m| *m > 0)
-        .min()
-    {
-        minutes = step.clamp(15, 60);
-    }
-    // Expand only after the resolution is known, because Tibber publishes
-    // hourly today and has said it will publish quarter hours.
-    if minutes > 15 {
-        let hourly: Vec<(Slot, Decimal)> = points.iter().map(|(s, p)| (*s, *p)).collect();
-        for (slot, price) in hourly {
-            expand(&mut points, slot.start(), minutes, price);
-        }
-    }
-    if points.is_empty() {
-        return Err(SourceError::Empty);
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(PriceSeries {
-        points,
-        source: Source::Tibber,
-        basis: PriceBasis::GrossConsumer,
         published_minutes: minutes as u16,
     })
 }
@@ -411,8 +440,11 @@ pub fn tibber(json: &str) -> Result<PriceSeries, SourceError> {
 /// hour per quarter hour.
 ///
 /// ```json
-/// {"unix_seconds":[1767222000,1767225600],"co2eq":[380.2,412.7]}
+/// {"unix_seconds":[1767222000,1767225600],"co2eq":[380.2,null],
+///  "co2eq_forecast":[null,412.7]}
 /// ```
+///
+/// Where a quarter hour has both, the measurement stands.
 ///
 /// Not a price: it is what [`crate::stack::SlotPrice::co2_g_per_kwh`] carries,
 /// and what turns a carbon preference into a term the objective can add up.
@@ -431,19 +463,22 @@ pub fn energy_charts_co2(json: &str) -> Result<BTreeMap<Slot, f64>, SourceError>
             expected: "Energy-Charts",
             detail: "no `unix_seconds`".into(),
         })?;
-    // The series is named for the quantity; take whichever of the known names
-    // is present rather than insisting on one.
-    let values = ["co2eq", "co2eq_forecast", "data"]
+    // Two series over the same stamps: what was measured, and what is forecast
+    // from there on. The planner needs the second, a report the first.
+    let series: Vec<&Vec<serde_json::Value>> = ["co2eq", "co2eq_forecast"]
         .iter()
-        .find_map(|k| root.get(*k).and_then(|v| v.as_array()))
-        .ok_or_else(|| SourceError::Shape {
-            expected: "Energy-Charts",
-            detail: "no `co2eq` array".into(),
-        })?;
-    if seconds.len() != values.len() {
+        .filter_map(|name| root.get(*name).and_then(|v| v.as_array()))
+        .collect();
+    if series.is_empty() {
         return Err(SourceError::Shape {
             expected: "Energy-Charts",
-            detail: format!("{} stamps against {} values", seconds.len(), values.len()),
+            detail: "no `co2eq` array".into(),
+        });
+    }
+    if let Some(odd) = series.iter().find(|values| values.len() != seconds.len()) {
+        return Err(SourceError::Shape {
+            expected: "Energy-Charts",
+            detail: format!("{} stamps against {} values", seconds.len(), odd.len()),
         });
     }
 
@@ -460,8 +495,9 @@ pub fn energy_charts_co2(json: &str) -> Result<BTreeMap<Slot, f64>, SourceError>
         .clamp(15, 60);
 
     let mut out = BTreeMap::new();
-    for (stamp, value) in seconds.iter().zip(values) {
-        let (Some(stamp), Some(value)) = (stamp.as_i64(), value.as_f64()) else {
+    for (i, stamp) in seconds.iter().enumerate() {
+        let value = series.iter().find_map(|values| values[i].as_f64());
+        let (Some(stamp), Some(value)) = (stamp.as_i64(), value) else {
             continue;
         };
         let start = OffsetDateTime::from_unix_timestamp(stamp)
@@ -481,209 +517,77 @@ pub fn energy_charts_co2(json: &str) -> Result<BTreeMap<Slot, f64>, SourceError>
 
 // ── ENTSO-E ─────────────────────────────────────────────────────────────────
 
+/// The classification sequence of the day-ahead coupling in DE-LU; 2 is the
+/// second auction.
+const DAY_AHEAD_COUPLING: u32 = 1;
+
+/// The most bytes and points a day-ahead answer is read to. Two days in every
+/// resolution of both auctions are a few hundred points and tens of kilobytes.
+const A44_LIMITS: (u64, u64) = (4 * 1024 * 1024, 20_000);
+
 /// Parse an ENTSO-E Transparency **A44** (day-ahead prices) document.
 ///
-/// The shape that matters:
-///
-/// ```xml
-/// <Publication_MarketDocument>
-///   <TimeSeries>
-///     <Period>
-///       <timeInterval><start>2026-01-01T23:00Z</start>…</timeInterval>
-///       <resolution>PT15M</resolution>
-///       <Point><position>1</position><price.amount>32.4</price.amount></Point>
-/// ```
-///
-/// Positions are resolved as `start + (position − 1) × resolution` — see the
-/// module note on the two days a year. A missing position is **carried forward**
-/// from the previous point, which is what the specification says a gap means: a
-/// curve is published sparsely and the last value stands until the next one.
-/// That is the one place where filling a hole is right rather than dishonest,
-/// because the publisher says so.
-///
-/// This is a targeted reader rather than a general XML deserialiser: A44 has one
-/// shape, and a hand-written scan over its elements is both smaller and easier
-/// to see the DST handling in.
+/// The reading is [`entsoe`]'s: an `A03` curve is published sparsely and a value
+/// stands until the next position or the end of the Period, and a gap between
+/// Periods stays a gap. This function picks the series: the day-ahead
+/// coupling's, priced in €/MWh, the finer resolution where a quarter hour is
+/// covered twice.
 ///
 /// # Errors
-/// [`SourceError`] when the document is not an A44 publication, or carries no
-/// points.
+/// [`SourceError::Refused`] with the platform's own words, [`SourceError::Shape`]
+/// when the document is anything but an A44 publication, and
+/// [`SourceError::Empty`] when it carries no usable price.
 pub fn entsoe_a44(xml: &str) -> Result<PriceSeries, SourceError> {
-    use quick_xml::events::Event;
+    use entsoe::xml;
 
-    let mut reader = quick_xml::Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
-
-    let mut scan = A44Scan::default();
-    let mut in_period = false;
-    let mut in_time_interval = false;
-    let mut text = String::new();
-
-    loop {
-        match reader.read_event() {
-            Err(e) => {
-                return Err(SourceError::Shape {
-                    expected: "ENTSO-E A44",
-                    detail: e.to_string(),
-                });
-            }
-            Ok(Event::Eof) => break,
-            Ok(Event::Start(e)) => {
-                match e.local_name().as_ref() {
-                    "Publication_MarketDocument" => scan.saw_document = true,
-                    "timeInterval" => in_time_interval = true,
-                    "Period" => {
-                        in_period = true;
-                        scan.begin_period();
-                    }
-                    "Point" => scan.begin_point(),
-                    _ => {}
-                }
-                text.clear();
-            }
-            Ok(Event::Text(t)) => {
-                let raw = t.xml10_content();
-                text = quick_xml::escape::unescape(&raw)
-                    .map_or_else(|_| raw.to_string(), std::borrow::Cow::into_owned);
-            }
-            Ok(Event::End(e)) => {
-                match e.local_name().as_ref() {
-                    // Only the *Period's* interval start matters; the document's
-                    // own outer interval covers the whole publication.
-                    "start" if in_time_interval && in_period => {
-                        scan.period_start = Some(parse_entsoe_instant(&text)?);
-                    }
-                    "timeInterval" => in_time_interval = false,
-                    "Period" => in_period = false,
-                    "resolution" => scan.resolution_minutes = parse_iso_minutes(&text),
-                    "position" => scan.position = text.trim().parse::<i64>().ok(),
-                    "price.amount" => scan.amount = text.trim().parse::<f64>().ok(),
-                    "Point" => scan.end_point()?,
-                    _ => {}
-                }
-                text.clear();
-            }
-            Ok(_) => {}
-        }
-    }
-    scan.finish()
-}
-
-/// The running state of a scan over one A44 document.
-///
-/// Split out so the event loop above stays readable: the interesting part of
-/// this parser is [`A44Scan::end_point`], which is where a position becomes an
-/// instant and a skipped position becomes a carried-forward price.
-struct A44Scan {
-    points: BTreeMap<Slot, Decimal>,
-    period_start: Option<OffsetDateTime>,
-    resolution_minutes: i64,
-    position: Option<i64>,
-    amount: Option<f64>,
-    last_amount: Option<f64>,
-    last_position: i64,
-    finest: i64,
-    saw_document: bool,
-}
-
-impl Default for A44Scan {
-    fn default() -> Self {
-        Self {
-            points: BTreeMap::new(),
-            period_start: None,
-            resolution_minutes: 60,
-            position: None,
-            amount: None,
-            last_amount: None,
-            last_position: 0,
-            finest: 60,
-            saw_document: false,
-        }
-    }
-}
-
-impl A44Scan {
-    fn begin_period(&mut self) {
-        self.period_start = None;
-        self.resolution_minutes = 60;
-        self.last_amount = None;
-        self.last_position = 0;
-    }
-
-    fn begin_point(&mut self) {
-        self.position = None;
-        self.amount = None;
-    }
-
-    /// One `<Point>` closed: place it, and fill in any positions the publisher
-    /// skipped with the value that was standing.
-    fn end_point(&mut self) -> Result<(), SourceError> {
-        let (Some(start), Some(pos)) = (self.period_start, self.position) else {
-            return Ok(());
-        };
-        let Some(value) = self.amount.or(self.last_amount) else {
-            return Ok(());
-        };
-        for p in (self.last_position + 1).max(1)..=pos {
-            let at = start + time::Duration::minutes((p - 1) * self.resolution_minutes);
-            let price = if p == pos {
-                eur_per_mwh_to_ct_per_kwh(value)?
-            } else {
-                eur_per_mwh_to_ct_per_kwh(self.last_amount.unwrap_or(value))?
-            };
-            expand(&mut self.points, at, self.resolution_minutes, price);
-        }
-        self.last_amount = Some(value);
-        self.last_position = pos;
-        self.finest = self.finest.min(self.resolution_minutes.max(15));
-        Ok(())
-    }
-
-    fn finish(self) -> Result<PriceSeries, SourceError> {
-        if !self.saw_document {
-            return Err(SourceError::Shape {
-                expected: "ENTSO-E A44",
-                detail: "no Publication_MarketDocument".into(),
-            });
-        }
-        if self.points.is_empty() {
-            return Err(SourceError::Empty);
-        }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        Ok(PriceSeries {
-            points: self.points,
-            source: Source::Entsoe,
-            basis: PriceBasis::Wholesale,
-            published_minutes: self.finest as u16,
-        })
-    }
-}
-
-/// `PT15M`, `PT30M`, `PT60M`, `PT1H` → minutes. Anything else is an hour, which
-/// is what the platform defaults to.
-fn parse_iso_minutes(text: &str) -> i64 {
-    // `PT1H` and `PT60M` are both an hour, and so is anything unrecognised:
-    // an hour is the platform's own default resolution, and guessing a quarter
-    // for a duration nobody recognised would quadruple a curve.
-    match text.trim() {
-        "PT15M" => 15,
-        "PT30M" => 30,
-        "P1D" => 1440,
-        _ => 60,
-    }
-}
-
-/// ENTSO-E stamps look like `2026-01-01T23:00Z` — RFC 3339 without seconds,
-/// which `time`'s RFC 3339 parser rejects.
-fn parse_entsoe_instant(text: &str) -> Result<OffsetDateTime, SourceError> {
-    let raw = text.trim();
-    let normalised = if raw.len() == 17 && raw.ends_with('Z') {
-        format!("{}:00Z", &raw[..raw.len() - 1])
-    } else {
-        raw.to_string()
+    let shape = |detail: String| SourceError::Shape {
+        expected: "ENTSO-E A44",
+        detail,
     };
-    OffsetDateTime::parse(&normalised, &time::format_description::well_known::Rfc3339)
-        .map_err(|_| SourceError::Timestamp(raw.to_string()))
+    let refused = |error: entsoe::Error| match &error {
+        entsoe::Error::Refused(ack) => SourceError::Refused {
+            text: ack.text.clone(),
+            unauthorized: ack.refusal == xml::Refusal::Unauthorized,
+        },
+        _ => shape(error.to_string()),
+    };
+    let (bytes, count) = A44_LIMITS;
+    let limits = xml::Limits::default()
+        .max_document_bytes(bytes)
+        .max_points(count);
+    let mut series = xml::read_with(xml.as_bytes(), limits)
+        .map_err(refused)?
+        .into_series()
+        .map_err(refused)?;
+    series.retain(|s| s.sequence.is_none_or(|n| n == DAY_AHEAD_COUPLING));
+    if let Some(other) = series.iter().find_map(|s| {
+        let unit = s.measure.map(|m| m.to_string());
+        (unit.as_deref() != Some("EUR/MWH")).then(|| unit.unwrap_or_else(|| "no unit".into()))
+    }) {
+        return Err(shape(format!("a series in {other}, not EUR/MWH")));
+    }
+
+    // Coarse first, so a finer price for the same quarter hour replaces it.
+    let mut priced: Vec<(i64, OffsetDateTime, Decimal)> = Vec::new();
+    for point in series.iter().flat_map(entsoe::xml::Series::points) {
+        let seconds = point.end.as_second() - point.start.as_second();
+        let start = OffsetDateTime::from_unix_timestamp(point.start.as_second())
+            .map_err(|e| SourceError::Timestamp(e.to_string()))?;
+        priced.push((seconds / 60, start, eur_per_mwh_to_ct_per_kwh(point.value)?));
+    }
+    priced.sort_by_key(|(minutes, start, _)| (std::cmp::Reverse(*minutes), *start));
+    let Some((finest, ..)) = priced.last().copied() else {
+        return Err(SourceError::Empty);
+    };
+    let mut points = BTreeMap::new();
+    for (minutes, start, price) in priced {
+        expand(&mut points, start, minutes, price);
+    }
+    Ok(PriceSeries {
+        points,
+        source: Source::Entsoe,
+        published_minutes: u16::try_from(finest).unwrap_or(60),
+    })
 }
 
 #[cfg(test)]
@@ -744,130 +648,248 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tibber_is_a_gross_price_and_refuses_to_be_a_wholesale_one() {
-        let json = r#"{"data":{"viewer":{"homes":[{"currentSubscription":{"priceInfo":{
-            "today":[{"total":0.3240,"startsAt":"2026-01-01T00:00:00.000+01:00"},
-                     {"total":0.2810,"startsAt":"2026-01-01T01:00:00.000+01:00"}],
-            "tomorrow":[]}}}]}}}"#;
-        let series = tibber(json).expect("a valid response");
-        assert_eq!(series.basis, PriceBasis::GrossConsumer);
-        assert_eq!(series.len(), 8);
-        let first = Slot::containing(datetime!(2026-01-01 00:00:00 +01:00));
-        assert_eq!(series.points.get(&first), Some(&dec!(32.40)));
-        // Tibber publishes what the household actually pays, and adding a
-        // markup, the network charge, the levies and the value added tax to it
-        // prices a kilowatt-hour at about twice what it costs. The series says
-        // so, and the refusal is enforced where such a series would otherwise
-        // become permanent — `PriceCache::merge`, which is the only route into
-        // a stack — rather than by a second guard nothing called.
-        let mut cache = crate::cache::PriceCache::new();
-        let merged = cache.merge(&series, datetime!(2026-01-01 00:00:00 UTC));
-        assert!(
-            merged.is_empty() && cache.is_empty(),
-            "a gross consumer series never reaches a price stack"
+    /// One A44 series: its classification sequence, its Period and its points.
+    fn a44_series(
+        sequence: Option<u32>,
+        (start, end): (&str, &str),
+        resolution: &str,
+        points: &[(u32, &str)],
+    ) -> String {
+        use std::fmt::Write;
+        let sequence = sequence.map_or_else(String::new, |n| {
+            format!(
+                "<classificationSequence_AttributeInstanceComponent.position>{n}\
+                 </classificationSequence_AttributeInstanceComponent.position>"
+            )
+        });
+        let mut xml = format!(
+            r#"<TimeSeries><mRID>1</mRID>
+            <auction.type>A01</auction.type><businessType>A62</businessType>
+            <in_Domain.mRID codingScheme="A01">10Y1001A1001A82H</in_Domain.mRID>
+            <out_Domain.mRID codingScheme="A01">10Y1001A1001A82H</out_Domain.mRID>
+            <contract_MarketAgreement.type>A01</contract_MarketAgreement.type>
+            <currency_Unit.name>EUR</currency_Unit.name>
+            <price_Measure_Unit.name>MWH</price_Measure_Unit.name>
+            {sequence}<curveType>A03</curveType>
+            <Period><timeInterval><start>{start}</start><end>{end}</end></timeInterval>
+            <resolution>{resolution}</resolution>"#
         );
+        for (position, amount) in points {
+            let _ = write!(
+                xml,
+                "<Point><position>{position}</position>\
+                 <price.amount>{amount}</price.amount></Point>"
+            );
+        }
+        xml + "</Period></TimeSeries>"
+    }
+
+    fn a44(series: &[String]) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <Publication_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-3:publicationdocument:7:3">
+            <mRID>a</mRID><revisionNumber>1</revisionNumber><type>A44</type>
+            {}</Publication_MarketDocument>"#,
+            series.concat()
+        )
+    }
+
+    const NEW_YEAR: (&str, &str) = ("2025-12-31T23:00Z", "2026-01-01T23:00Z");
+
+    fn at(series: &PriceSeries, minutes: i64) -> Decimal {
+        let first = datetime!(2026-01-01 00:00:00 +01:00);
+        series.points[&Slot::containing(first + time::Duration::minutes(minutes))]
     }
 
     #[test]
-    fn entsoe_reads_a_quarter_hourly_curve() {
-        let xml = r#"<?xml version="1.0"?>
-        <Publication_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-3:publicationdocument:7:3">
-          <TimeSeries>
-            <currency_Unit.name>EUR</currency_Unit.name>
-            <price_Measure_Unit.name>MWH</price_Measure_Unit.name>
-            <Period>
-              <timeInterval><start>2025-12-31T23:00Z</start><end>2025-12-31T23:45Z</end></timeInterval>
-              <resolution>PT15M</resolution>
-              <Point><position>1</position><price.amount>324.0</price.amount></Point>
-              <Point><position>2</position><price.amount>-50.0</price.amount></Point>
-              <Point><position>4</position><price.amount>10.0</price.amount></Point>
-            </Period>
-          </TimeSeries>
-        </Publication_MarketDocument>"#;
-        let series = entsoe_a44(xml).expect("a valid A44");
+    fn entsoe_prices_the_whole_day_from_a_sparse_curve() {
+        // A value stands until the next position, and the last one until the
+        // end of the Period: 90 is the last position published of 96.
+        let xml = a44(&[a44_series(
+            Some(1),
+            NEW_YEAR,
+            "PT15M",
+            &[(1, "324.0"), (2, "-50.0"), (4, "10.0"), (90, "77.70")],
+        )]);
+        let series = entsoe_a44(&xml).expect("a valid A44");
         assert_eq!(series.published_minutes, 15);
-        assert_eq!(
-            series.len(),
-            4,
-            "position 3 is carried forward, not dropped"
+        assert_eq!(series.len(), 96);
+        assert_eq!(at(&series, 0), dec!(32.4));
+        assert_eq!(at(&series, 15), dec!(-5.0));
+        assert_eq!(at(&series, 30), dec!(-5.0), "as before");
+        assert_eq!(at(&series, 45), dec!(1.0));
+        assert_eq!(at(&series, 95 * 15), dec!(7.77), "to the end of the day");
+    }
+
+    #[test]
+    fn entsoe_keeps_the_day_ahead_coupling_whatever_the_order() {
+        let coupling = a44_series(Some(1), NEW_YEAR, "PT15M", &[(1, "100.0")]);
+        let second = a44_series(Some(2), NEW_YEAR, "PT15M", &[(1, "999.0")]);
+        for order in [[coupling.clone(), second.clone()], [second, coupling]] {
+            let series = entsoe_a44(&a44(&order)).expect("a valid A44");
+            assert_eq!(series.len(), 96);
+            assert!(series.points.values().all(|p| *p == dec!(10.0)));
+        }
+    }
+
+    #[test]
+    fn entsoe_prefers_the_finer_of_two_resolutions() {
+        let hourly = a44_series(Some(1), NEW_YEAR, "PT60M", &[(1, "100.0")]);
+        let quarter = a44_series(
+            Some(1),
+            ("2025-12-31T23:00Z", "2026-01-01T00:00Z"),
+            "PT15M",
+            &[(1, "200.0")],
         );
-        let at = |m: i64| {
-            *series
-                .points
-                .get(&Slot::containing(
-                    datetime!(2026-01-01 00:00:00 +01:00) + time::Duration::minutes(m),
-                ))
-                .expect("in series")
-        };
-        assert_eq!(at(0), dec!(32.4));
-        assert_eq!(at(15), dec!(-5.0));
-        // The publisher skipped position 3, which means "as before".
-        assert_eq!(at(30), dec!(-5.0));
-        assert_eq!(at(45), dec!(1.0));
-        assert_eq!(
-            series
-                .points
-                .values()
-                .filter(|p| **p < Decimal::ZERO)
-                .count(),
-            2
-        );
+        for order in [[hourly.clone(), quarter.clone()], [quarter, hourly]] {
+            let series = entsoe_a44(&a44(&order)).expect("a valid A44");
+            assert_eq!(series.len(), 96);
+            assert_eq!(at(&series, 45), dec!(20.0));
+            assert_eq!(at(&series, 60), dec!(10.0));
+        }
     }
 
     #[test]
     fn entsoe_expands_an_hourly_curve_without_averaging_it() {
-        let xml = r"<Publication_MarketDocument>
-          <TimeSeries><Period>
-            <timeInterval><start>2025-12-31T23:00Z</start><end>2026-01-01T01:00Z</end></timeInterval>
-            <resolution>PT60M</resolution>
-            <Point><position>1</position><price.amount>100.0</price.amount></Point>
-            <Point><position>2</position><price.amount>200.0</price.amount></Point>
-          </Period></TimeSeries>
-        </Publication_MarketDocument>";
-        let series = entsoe_a44(xml).expect("a valid A44");
-        assert_eq!(series.len(), 8);
-        assert_eq!(series.published_minutes, 60);
-        let at = |m: i64| {
-            *series
-                .points
-                .get(&Slot::containing(
-                    datetime!(2026-01-01 00:00:00 +01:00) + time::Duration::minutes(m),
-                ))
-                .expect("in series")
-        };
+        let xml = a44(&[a44_series(
+            None,
+            ("2025-12-31T23:00Z", "2026-01-01T01:00Z"),
+            "PT60M",
+            &[(1, "100.0"), (2, "200.0")],
+        )]);
+        let series = entsoe_a44(&xml).expect("a valid A44");
+        assert_eq!((series.len(), series.published_minutes), (8, 60));
         // Every quarter of the first hour carries the hour's price, undivided.
         for m in [0, 15, 30, 45] {
-            assert_eq!(at(m), dec!(10.0));
+            assert_eq!(at(&series, m), dec!(10.0));
         }
-        assert_eq!(at(60), dec!(20.0));
+        assert_eq!(at(&series, 60), dec!(20.0));
     }
 
     #[test]
-    fn the_long_october_day_has_a_hundred_quarter_hours() {
-        // 2026-10-25 is the last Sunday in October: 03:00 CEST becomes 02:00
-        // CET, so the local day has 25 hours. Positions are resolved as
-        // instants, so both 02:00s get a slot of their own.
-        let mut xml = String::from(
-            r"<Publication_MarketDocument><TimeSeries><Period>
-            <timeInterval><start>2026-10-24T22:00Z</start><end>2026-10-25T23:00Z</end></timeInterval>
-            <resolution>PT60M</resolution>",
+    fn the_clock_change_days_have_92_and_100_quarter_hours() {
+        // The last Sundays of March and October: positions are instants, so the
+        // missing hour is missing and both 02:00s get slots of their own.
+        for (day, slots) in [
+            (("2026-03-28T23:00Z", "2026-03-29T22:00Z"), 92),
+            (("2026-10-24T22:00Z", "2026-10-25T23:00Z"), 100),
+        ] {
+            let xml = a44(&[a44_series(
+                Some(1),
+                day,
+                "PT15M",
+                &[(1, "10.0"), (50, "20.0")],
+            )]);
+            assert_eq!(entsoe_a44(&xml).expect("a valid A44").len(), slots);
+        }
+    }
+
+    #[test]
+    fn entsoe_refuses_what_is_not_a_euro_price() {
+        let xml = a44(&[a44_series(Some(1), NEW_YEAR, "PT15M", &[(1, "10.0")])])
+            .replace("<currency_Unit.name>EUR", "<currency_Unit.name>PLN");
+        let error = entsoe_a44(&xml).expect_err("zloty are not euros");
+        assert!(error.to_string().contains("PLN"), "{error}");
+    }
+
+    #[test]
+    fn entsoe_says_why_the_platform_refused() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+            <Acknowledgement_MarketDocument xmlns="urn:iec62325.351:tc57wg16:451-1:acknowledgementdocument:7:0">
+            <mRID>x</mRID><Reason><code>999</code>
+            <text>Unauthorized. Missing or invalid security token.</text></Reason>
+            </Acknowledgement_MarketDocument>"#;
+        let SourceError::Refused { text, unauthorized } = entsoe_a44(xml).unwrap_err() else {
+            panic!("a refusal");
+        };
+        assert!(unauthorized && text.contains("security token"), "{text}");
+    }
+
+    #[test]
+    fn a_document_with_its_own_entities_is_refused() {
+        let xml = a44(&[a44_series(Some(1), NEW_YEAR, "PT15M", &[(1, "&p;")])]).replace(
+            "<Publication_MarketDocument",
+            r#"<!DOCTYPE x [<!ENTITY p "1.0">]><Publication_MarketDocument"#,
         );
-        for position in 1..=25 {
-            use std::fmt::Write;
-            let _ = write!(
-                xml,
-                "<Point><position>{position}</position><price.amount>{}.0</price.amount></Point>",
-                position * 10
+        assert!(matches!(entsoe_a44(&xml), Err(SourceError::Shape { .. })));
+    }
+
+    /// Every cent an auction can clear at, through the two ways in.
+    #[test]
+    fn every_price_is_held_exactly() {
+        for cents in -50_000..=400_000_i64 {
+            let published = Decimal::new(cents, 2);
+            let ct = Decimal::new(cents, 3);
+            let json: f64 = published.to_string().parse().expect("a number");
+            assert_eq!(
+                eur_per_mwh_to_ct_per_kwh(decimal(json).unwrap()).unwrap(),
+                ct,
+                "{published} €/MWh"
             );
         }
-        xml.push_str("</Period></TimeSeries></Publication_MarketDocument>");
-        let series = entsoe_a44(&xml).expect("a valid A44");
-        assert_eq!(
-            series.len(),
-            100,
-            "a 25-hour day is 100 quarter hours, and each one is distinct"
+    }
+
+    #[test]
+    fn a_request_asks_for_today_and_tomorrow() {
+        // 00:30 local on 2 January is still 1 January in UTC.
+        let now = datetime!(2026-01-01 23:30:00 UTC);
+        let url = |source: Source| {
+            let requests = source.requests(None, now);
+            assert_eq!(requests.len(), 1, "{source:?}");
+            requests[0].url.clone()
+        };
+        let entsoe = url(Source::Entsoe);
+        assert!(
+            entsoe.starts_with("https://web-api.tp.entsoe.eu/api?"),
+            "{entsoe}"
         );
+        for part in [
+            "documentType=A44",
+            "in_Domain=10Y1001A1001A82H",
+            "periodStart=202601012300",
+            "periodEnd=202601032300",
+            "osition=1",
+        ] {
+            assert!(entsoe.contains(part), "{part} in {entsoe}");
+        }
+        assert_eq!(
+            url(Source::Awattar),
+            "https://api.awattar.de/v1/marketdata?start=1767308400000&end=1767481200000"
+        );
+        assert_eq!(
+            url(Source::Smard),
+            // Monday, 29 December 2025, 00:00 in Berlin.
+            "https://www.smard.de/app/chart_data/4169/DE-LU/4169_DE-LU_quarterhour_1766962800000.json"
+        );
+        assert_eq!(
+            url(Source::EnergyCharts),
+            "https://api.energy-charts.info/co2eq?country=de"
+        );
+    }
+
+    #[test]
+    fn smard_is_asked_for_the_next_week_on_a_sunday() {
+        let requests = Source::Smard.requests(
+            Some("https://mirror.example/"),
+            datetime!(2026-03-29 10:00:00 UTC),
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .map(|r| r.may_be_missing)
+                .collect::<Vec<_>>(),
+            [false, true]
+        );
+        // The clocks went forward that Sunday: Monday begins at 22:00 UTC.
+        assert!(
+            requests[0].url.ends_with("_1774220400000.json"),
+            "{requests:?}"
+        );
+        assert!(
+            requests[1].url.ends_with("_1774821600000.json"),
+            "{requests:?}"
+        );
+        assert!(requests[0].url.starts_with("https://mirror.example/4169/"));
     }
 
     #[test]
@@ -877,6 +899,17 @@ mod tests {
         assert_eq!(co2.len(), 8);
         let first = Slot::containing(datetime!(2026-01-01 00:00:00 +01:00));
         assert!((co2[&first] - 380.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_carbon_forecast_continues_the_measurement() {
+        let json = r#"{"unix_seconds":[1767222000,1767222900,1767223800],
+            "co2eq":[380.2,390.0,null],"co2eq_forecast":[null,400.0,412.7]}"#;
+        let co2 = energy_charts_co2(json).expect("a valid response");
+        assert_eq!(
+            co2.values().copied().collect::<Vec<_>>(),
+            [380.2, 390.0, 412.7]
+        );
     }
 
     #[test]

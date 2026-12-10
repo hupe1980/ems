@@ -5,11 +5,8 @@
 //! state of charge must come from either.
 
 use ems_drv::modbus::{Cadence, Kind, SunSpec};
-use ems_drv::testing::FakeSunSpec;
+use ems_drv::testing::{FakeSunSpec, offset, zeroed};
 use ems_drv::{AssetId, Driver, DriverEvent, LinkState, Measurement, OffsetDateTime};
-use sunspec::Group as _;
-use sunspec::models::model124::Model124;
-use sunspec::models::model802::Model802;
 
 const T0: OffsetDateTime = time::macros::datetime!(2026-05-15 12:00:00 UTC);
 
@@ -19,17 +16,17 @@ fn driver() -> SunSpec {
 
 /// A model 124 body with `ChaState` and its scale factor.
 fn model_124(state: u16, sf: i16) -> Vec<u16> {
-    let mut body = vec![0; usize::from(Model124::LEN)];
-    body[usize::from(Model124::CHA_STATE.offset)] = state;
-    body[usize::from(Model124::CHA_STATE_SF.offset)] = sf as u16;
+    let mut body = zeroed(124);
+    body[usize::from(offset(124, "ChaState"))] = state;
+    body[usize::from(offset(124, "ChaState_SF"))] = sf as u16;
     body
 }
 
 /// A model 802 body with `SoC` and its scale factor.
 fn model_802(soc: u16, sf: i16) -> Vec<u16> {
-    let mut body = vec![0; usize::from(Model802::LEN)];
-    body[usize::from(Model802::SOC.offset)] = soc;
-    body[usize::from(Model802::SOC_SF.offset)] = sf as u16;
+    let mut body = zeroed(802);
+    body[usize::from(offset(802, "SoC"))] = soc;
+    body[usize::from(offset(802, "SoC_SF"))] = sf as u16;
     body
 }
 

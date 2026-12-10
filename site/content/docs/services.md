@@ -21,7 +21,7 @@ The household gateway can enforce local limits without a fleet connection. Insta
 
 ## `tariffd` — the price stack
 
-Use `/v1/prices` for the requested time window and `/v1/prices/coverage` to inspect coverage. Carbon intensity and operator-specific Modul 3 windows have separate routes. The gateway combines these inputs with its effective retail contract. An absent wholesale price and a price of zero lead to different settlement outcomes. [Tariffs and contracts](@/docs/tariffs.md).
+Use `/v1/prices` for the requested time window and `/v1/prices/coverage` to inspect coverage. Carbon intensity and operator-specific Modul 3 windows have separate routes. The gateway combines these inputs with its effective retail contract. An absent wholesale price and a price of zero lead to different settlement outcomes. Run `tariffd check --config tariffd.toml` to ask every configured source once and see what it answers. [Sources and tokens](@/docs/tariffs.md#market-sources-and-units).
 
 ## Weather and site forecasts
 
@@ -51,7 +51,7 @@ Choose **First gap** to find a missing reading. **Open meter day** brings the se
 
 <a href="../../screens/metered-energy.png"><img src="../../screens/metered-energy.png" width="800" style="max-width:100%;height:auto" loading="lazy" alt="Operator meter day with directional import and export bars and a gap in the morning readings"></a>
 
-`obsd` authenticates signed day reports before accepting them. Fleet summaries keep outcome counts alongside averages. A single missed reduction warrants investigation even if the fleet-wide average is high. Coverage and missing quantities affect which sites can contribute to a cost or forecast metric. [Agent access](@/docs/agents.md).
+`obsd` authenticates signed day reports before accepting them. The report names its household by the gateway's `[site] id`, which must be the site the signing key belongs to. Fleet summaries keep outcome counts alongside averages. A single missed reduction warrants investigation even if the fleet-wide average is high. Coverage and missing quantities affect which sites can contribute to a cost or forecast metric. [Agent access](@/docs/agents.md).
 
 ### Review a gateway update rehearsal
 

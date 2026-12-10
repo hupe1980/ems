@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use ems_service::{McpAuth, McpSettings, Secret, Shutdown};
 use ems_tariff::cache::PriceCache;
-use ems_tariff::source::{PriceBasis, PriceSeries, Source};
+use ems_tariff::source::{PriceSeries, Source};
 use rust_decimal::Decimal;
 use tokio::sync::RwLock;
 
@@ -24,7 +24,6 @@ async fn cache() -> Arc<RwLock<PriceCache>> {
             .map(|i| (first.offset(i), Decimal::new(1250, 2)))
             .collect(),
         source: Source::Entsoe,
-        basis: PriceBasis::Wholesale,
         published_minutes: 15,
     };
     cache.merge(&series, now);

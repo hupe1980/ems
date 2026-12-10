@@ -14,27 +14,30 @@
 <label><span data-word="phases">Dreiphasiger Anschluss bestätigt</span> <input name="phases" type="checkbox" required></label>
 <label><span data-word="fuse">Hauptsicherung je Phase (A)</span> <input name="fuse" type="number" required min="1" max="400"></label></fieldset>
 <fieldset><legend data-word="device">Anschlusszähler</legend>
-<p data-word="meterHint">Gleichen Sie die erkannten Geräte mit den Typenschildern ab.</p>
+<p data-word="meterHint">Die Adresse des Zählers oder des Wechselrichters, an dem er angeschlossen ist. Das Gerät wird automatisch erkannt.</p>
 <label id="meter-connection" hidden><span data-word="linkType">Verbindung</span> <select name="link"><option value="tcp">Modbus TCP</option><option value="serial">RS-485 · Modbus RTU</option></select></label>
 <div id="meter-tcp">
-<label><span data-word="address">IP-Adresse</span> <input name="host" required placeholder="192.168.1.40"></label>
-<label>Port <select name="port"><option>502</option><option>1502</option></select></label>
+<label><span data-word="address">IP-Adresse</span> <input name="host" required placeholder="192.168.1.40" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
 </div>
 <label id="meter-bus" hidden><span data-word="serialBus">Serieller Bus</span> <select name="bus" disabled></select></label>
-<label>Modbus Unit <input type="number" name="unit" min="0" max="255" value="1" required></label></fieldset>
+<details><summary data-word="where">Port und Modbus-Unit</summary>
+<label>Port <select name="port"><option value="" data-word="auto">automatisch</option><option>502</option><option>1502</option></select></label>
+<label>Modbus Unit <input type="number" name="unit" min="0" max="255" data-hint="auto" placeholder="automatisch"></label></details></fieldset>
 <fieldset><legend><label><input type="checkbox" name="roof"><span data-word="roof">PV-Anlage beobachten</span></label></legend>
 <fieldset id="roof-fields" hidden disabled>
-<label><span data-word="address">IP-Adresse</span> <input name="roof_host" required placeholder="192.168.1.40"></label>
-<label>Port <select name="roof_port"><option>502</option><option>1502</option></select></label>
-<label>Modbus Unit <input type="number" name="roof_unit" value="1" required min="0" max="255"></label>
+<label><span data-word="address">IP-Adresse</span> <input name="roof_host" data-hint="same" placeholder="wie der Anschlusszähler" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<details><summary data-word="where">Port und Modbus-Unit</summary>
+<label>Port <select name="roof_port"><option value="" data-word="auto">automatisch</option><option>502</option><option>1502</option></select></label>
+<label>Modbus Unit <input type="number" name="roof_unit" min="0" max="255" data-hint="auto" placeholder="automatisch"></label></details>
 <label><span data-word="roofSize">PV-Leistung (kWp)</span> <input type="number" name="roof_size" step="any" min="0.001" max="1000" required></label>
 <label><span data-word="power">AC-Nennleistung (kW)</span> <input type="number" name="roof_power" step="any" min="0.001" max="1000" required></label>
 <label><span data-word="date">Inbetriebnahme laut Anlagenblatt</span> <input type="date" name="roof_date" required></label></fieldset></fieldset>
 <fieldset><legend><label><input type="checkbox" name="storage"><span data-word="storage">Speicher beobachten</span></label></legend>
 <fieldset id="storage-fields" hidden disabled>
-<label><span data-word="address">IP-Adresse</span> <input name="storage_host" required placeholder="192.168.1.40"></label>
-<label>Port <select name="storage_port"><option>502</option><option>1502</option></select></label>
-<label>Modbus Unit <input type="number" name="storage_unit" value="3" required min="0" max="255"></label>
+<label><span data-word="address">IP-Adresse</span> <input name="storage_host" data-hint="same" placeholder="wie der Anschlusszähler" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<details><summary data-word="where">Port und Modbus-Unit</summary>
+<label>Port <select name="storage_port"><option value="" data-word="auto">automatisch</option><option>502</option><option>1502</option></select></label>
+<label>Modbus Unit <input type="number" name="storage_unit" min="0" max="255" data-hint="auto" placeholder="automatisch"></label></details>
 <label><span data-word="storageSize">Nutzbare Kapazität (kWh)</span> <input type="number" name="storage_size" step="any" min="0.001" max="1000" required></label>
 <label><span data-word="power">AC-Nennleistung (kW)</span> <input type="number" name="storage_power" step="any" min="0.001" max="1000" required></label>
 <label><span data-word="date">Inbetriebnahme laut Anlagenblatt</span> <input type="date" name="storage_date" required></label></fieldset></fieldset>
@@ -47,6 +50,11 @@
 <label><span data-word="standing">Grundpreis (€/Jahr)</span> <input name="standing" type="number" step="any" min="0" max="100000" required></label></fieldset>
 <button class="primary" data-word="review">Geräte prüfen</button>
 </form>
-<section id="review" hidden><h2 id="device" tabindex="-1"></h2><pre id="block"></pre>
+<section id="review" hidden><h2 id="device" tabindex="-1" data-word="reads">Ihre Geräte messen gerade</h2>
+<p data-word="compare">Vergleichen Sie die Werte mit der Anzeige der Geräte.</p>
+<ul id="readings"></ul>
+<p id="evidence" hidden></p>
+<div id="questions"></div>
+<details><summary data-word="config">Konfiguration</summary><pre id="block"></pre></details>
 <button class="primary" id="apply" data-word="apply">Einrichten und Gateway neu starten</button> <button class="link" id="cancel" data-word="cancel">Zurück</button></section>
 </main><script src="/first-run.js"></script></body></html>

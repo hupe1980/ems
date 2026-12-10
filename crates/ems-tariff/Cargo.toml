@@ -15,7 +15,7 @@ rust-version.workspace = true
 [dependencies]
 ems-core    = { workspace = true }
 ems-grid    = { workspace = true }
-quick-xml    = { workspace = true }
+entsoe       = { workspace = true }
 rust_decimal = { workspace = true }
 serde_json   = { workspace = true }
 serde        = { workspace = true, optional = true }

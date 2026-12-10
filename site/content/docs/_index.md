@@ -1,6 +1,6 @@
 +++
 title = "Documentation"
-description = "Install an edge system, understand the German grid rules it follows, and connect meters, devices and services."
+description = "Guides to ems, the open-source energy manager for Germany: run a gateway, connect inverters and meters, and apply § 14a EnWG and § 9 EEG."
 sort_by = "weight"
 template = "section.html"
 +++

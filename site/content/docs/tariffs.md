@@ -1,9 +1,10 @@
 +++
 title = "Tariffs and prices"
-description = "Activate a signed electricity contract and trace the prices used in plans and settlement."
+description = "How dynamic tariffs, network charges with § 14a Modul 3, levies and feed-in prices make up the price the planner and the settlement use."
 weight = 7
 
 [extra]
+meta_title = "Dynamic electricity tariffs and § 14a Modul 3"
 group = "Control and metering"
 +++
 
@@ -117,6 +118,10 @@ gross, from 2026 to 2027. In a year nobody has published yet, the box prices on
 the last one that was and says so on the household page; it does not invent a
 figure.
 
+The transmission system operators published the 2027 Aufschlag für besondere
+Netznutzung under reservation, so it may still change. The household page says
+so while a price uses the published figure.
+
 The Konzessionsabgabe is the municipality's: 1,32, 1,59, 1,99 or 2,39 ct/kWh
 by its size (§ 2 KAV), 1,59 where nothing is configured. A supplier's price
 sheet is the authority for one customer, and `[tariff.levies]` takes any of
@@ -129,11 +134,34 @@ konzessionsabgabe = 1.32
 
 ## Market sources and units
 
-The tariff library parses ENTSO-E, SMARD, aWATTar, Tibber and Energy-Charts responses. The source determines the price basis. A gross consumer figure already includes charges that a wholesale price still needs. Keep the basis with each value to avoid applying levies twice.
+`tariffd` fetches four public sources: three publish prices, one the carbon intensity of the grid. Name the ones you want, at least one with prices; each has a working address.
+
+| `[sources.…]` | What it publishes | Access |
+|---|---|---|
+| `smard` | Day-ahead prices of the Bundesnetzagentur, in weekly files | open |
+| `energy_charts` | The grid's carbon intensity, measured and forecast. No prices | open |
+| `awattar` | Day-ahead prices of the aWATTar API | open |
+| `entsoe` | The day-ahead auction from the ENTSO-E Transparency Platform (document A44) | free security token |
+
+```toml
+[sources.smard]
+[sources.energy_charts]
+
+[sources.entsoe]
+token = "env:ENTSOE_TOKEN"
+```
+
+Check them before you start the service. Each line names the source, how many quarter hours it answered and for which days, or the publisher's reason and what to change:
+
+```sh
+tariffd check --config tariffd.toml
+```
+
+The price sources publish net wholesale prices in €/MWh; a document in another unit or currency is refused. Where a source publishes hours and quarter hours for the same time, the quarter hours win.
 
 Hourly observations expand to four equal quarter-hours. Source timestamps are resolved as instants so the repeated local hour in October can contain different prices on its two occurrences. A missing slot stays unknown.
 
-## § 51 EEG: negative prices earn nothing
+## § 51 EEG: negative prices can earn nothing
 
 § 51 Abs. 1 reduces the **anzulegender Wert** to zero in a quarter hour with a
 negative spot price. Both remuneration schemes are computed from it — § 53 Abs. 1
@@ -146,9 +174,11 @@ Direktvermarktung priced at `spot + Prämie` that still books the premium in a
 negative hour is being paid in exactly the hours the statute is paying it to
 stop.
 
-Whether the rule reaches a plant at all is a **date**, and it is deliberately not
-the same date that lifts the § 9 EEG cap — see
-[the grid rules](@/docs/grid-rules.md#ss-51-one-meter-two-rules-two-clocks).
+Whether the rule reaches a roof follows its commissioning date, its size and the
+date of its intelligent metering system. A roof commissioned in 2023 keeps its
+tariff in every negative hour; one commissioned in March 2025 does not once the
+year its meter was fitted is over.
+[Which version applies](@/docs/grid-rules.md#ss-51-which-version-governs-a-roof).
 
 ## Modul 3: time-variable network charges
 

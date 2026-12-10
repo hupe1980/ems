@@ -29,6 +29,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use base64::Engine as _;
+use ems_events::envelope::cloudevents_kit::{self, Limits, Refusal, filter::Filters};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 use tokio::sync::Mutex;
@@ -157,21 +158,96 @@ pub struct TestPing {
 // ── Subscriptions ───────────────────────────────────────────────────────────
 
 /// What a household asks for.
+///
+/// A field this does not know is refused: a misspelt `filters` would otherwise
+/// be a subscription to everything.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Asked {
     /// A name the household recognises: *Home Assistant*, *the installer*.
     pub name: String,
     /// Where to deliver.
     pub url: String,
-    /// The types wanted; a trailing `*` matches a family (`de.ems.grid.*`).
-    pub types: Vec<String>,
-    /// Narrow to these subjects — asset ids or the site; empty is all.
+    /// What to deliver: CloudEvents Subscriptions filters, all of which must
+    /// match. Absent or empty is everything the box sends.
     #[serde(default)]
-    pub subjects: Vec<String>,
+    #[schemars(with = "Vec<FilterExpression>")]
+    pub filters: serde_json::Value,
     /// Required, and `true`, for an address on the public internet: the
     /// household has been told the events leave its network.
     #[serde(default)]
     pub public: bool,
+}
+
+/// One filter of the CloudEvents Subscriptions API, as the interface
+/// description shows it. `cloudevents_kit` reads the real ones, because it says
+/// *where* a filter is wrong.
+#[derive(schemars::JsonSchema)]
+#[schemars(rename = "Filter", rename_all = "lowercase")]
+pub enum FilterExpression {
+    /// Attributes that equal these values, such as `subject`.
+    Exact(std::collections::BTreeMap<String, String>),
+    /// Attributes that start with these: `{"type": "de.ems.grid."}` is the
+    /// whole grid family.
+    Prefix(std::collections::BTreeMap<String, String>),
+    /// Attributes that end with these.
+    Suffix(std::collections::BTreeMap<String, String>),
+    /// Every one of these matches.
+    All(Vec<FilterExpression>),
+    /// At least one of these matches.
+    Any(Vec<FilterExpression>),
+    /// This one does not match.
+    Not(Box<FilterExpression>),
+    /// A CloudEvents SQL expression.
+    Sql(String),
+}
+
+/// How large a subscription's filters may be. They run against every event.
+const FILTER_LIMITS: Limits = Limits {
+    filter_depth: 8,
+    filter_nodes: 64,
+    ..Limits::DEFAULT
+};
+
+/// Read a subscription's filters.
+fn filters(asked: &serde_json::Value) -> Result<Filters, Refused> {
+    if asked.is_null() {
+        return Ok(Filters::default());
+    }
+    let filters = Filters::parse_with(&FILTER_LIMITS, &asked.to_string())
+        .map_err(|refusal| Refused::Filter(Box::new(refusal)))?;
+    match unsent_type(asked, "") {
+        Some((place, value)) => Err(Refused::UnknownType { place, value }),
+        None => Ok(filters),
+    }
+}
+
+/// The first `type` a filter asks for that this box never sends, and where.
+///
+/// A misspelt type is a valid filter that matches nothing for ever, which its
+/// author finds out on the day of the first reduction.
+fn unsent_type(filter: &serde_json::Value, at: &str) -> Option<(String, String)> {
+    use serde_json::Value;
+    let matches: fn(&str, &str) -> bool = match at.rsplit('/').next() {
+        Some("exact") => |sent, asked| sent == asked,
+        Some("prefix") => |sent, asked| sent.starts_with(asked),
+        Some("suffix") => |sent, asked| sent.ends_with(asked),
+        // Whatever it excludes, the rest is sent.
+        Some("not") => return None,
+        _ => {
+            let mut inside: Box<dyn Iterator<Item = (String, &Value)>> = match filter {
+                Value::Array(list) => {
+                    Box::new(list.iter().enumerate().map(|(i, f)| (i.to_string(), f)))
+                }
+                Value::Object(map) => Box::new(map.iter().map(|(k, f)| (k.clone(), f))),
+                _ => return None,
+            };
+            return inside.find_map(|(step, f)| unsent_type(f, &format!("{at}/{step}")));
+        }
+    };
+    let asked = filter["type"].as_str()?;
+    (!EMITTED.iter().any(|t| matches(t.as_str(), asked)))
+        .then(|| (format!("{at}/type"), asked.to_owned()))
 }
 
 /// One subscription as the box keeps it.
@@ -180,8 +256,7 @@ struct Kept {
     id: String,
     name: String,
     url: String,
-    types: Vec<String>,
-    subjects: Vec<String>,
+    filters: serde_json::Value,
     /// Whether the household said the events may leave its network. Checked
     /// again on every attempt: a private name that later resolves to a public
     /// address is refused then.
@@ -214,10 +289,9 @@ pub struct View {
     pub name: String,
     /// Where it delivers.
     pub url: String,
-    /// The types it takes.
-    pub types: Vec<String>,
-    /// The subjects it narrows to; empty is all.
-    pub subjects: Vec<String>,
+    /// What it takes; empty is everything.
+    #[schemars(with = "Vec<FilterExpression>")]
+    pub filters: serde_json::Value,
     /// The last four characters of its secret, to tell two apart.
     pub secret_hint: String,
     /// When it was made, RFC 3339.
@@ -281,9 +355,17 @@ pub enum Refused {
     /// Not a URL the box can deliver to.
     #[error("{0}")]
     Destination(String),
+    /// A filter that is not one, and where it is in the list.
+    #[error("{0}")]
+    Filter(Box<Refusal>),
     /// A type the box does not send.
-    #[error("the box sends no event of type {0}")]
-    UnknownType(String),
+    #[error("filter at `{place}`: the box sends no event of type `{value}`")]
+    UnknownType {
+        /// A JSON Pointer into the filters.
+        place: String,
+        /// The type, or the part of one, that was asked for.
+        value: String,
+    },
     /// There are [`AT_MOST`] already.
     #[error("this box already tells {AT_MOST} systems; revoke one first")]
     Full,
@@ -566,17 +648,7 @@ impl Webhooks {
     /// # Errors
     /// [`Refused`], each with the sentence the page shows.
     pub async fn subscribe(&self, asked: Asked, now: OffsetDateTime) -> Result<Created, Refused> {
-        for wanted in &asked.types {
-            if !EMITTED
-                .iter()
-                .any(|t| ems_events::matches(wanted, t.as_str()))
-            {
-                return Err(Refused::UnknownType(wanted.clone()));
-            }
-        }
-        if asked.types.is_empty() {
-            return Err(Refused::UnknownType("(none asked for)".into()));
-        }
+        filters(&asked.filters)?;
         let probe = reqwest::Url::parse(&asked.url)
             .map_err(|_| Refused::Destination(format!("{} is not a URL", asked.url)))?;
         let addresses: Vec<IpAddr> = resolve(&probe).await.iter().map(SocketAddr::ip).collect();
@@ -592,8 +664,10 @@ impl Webhooks {
             id: uuid::Uuid::new_v4().to_string(),
             name: asked.name.chars().take(64).collect(),
             url: asked.url,
-            types: asked.types,
-            subjects: asked.subjects,
+            filters: match asked.filters {
+                serde_json::Value::Null => serde_json::json!([]),
+                filters => filters,
+            },
             public: asked.public,
             key,
             created_at: now.unix_timestamp(),
@@ -679,7 +753,9 @@ impl Webhooks {
             self.site.clone(),
             TestPing { test: true },
         );
-        let body = event.to_bytes().unwrap_or_default();
+        let body = event
+            .to_bytes()
+            .map_err(|e| Refused::Store(e.to_string()))?;
         let started = std::time::Instant::now();
         let (status, error) = attempt(&kept, &event.id, &body, now, self.loopback).await;
         let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -832,8 +908,12 @@ impl Webhooks {
         now: OffsetDateTime,
     ) {
         let _writing = self.writing.lock().await;
-        let Ok(all) = self.all().await else {
-            return;
+        let all = match self.all().await {
+            Ok(all) => all,
+            Err(error) => {
+                tracing::error!(%error, r#type = %r#type, "an event reached no subscriber");
+                return;
+            }
         };
         let mut event = ems_events::envelope::Event::new(
             r#type,
@@ -846,25 +926,23 @@ impl Webhooks {
         if let Some(subject) = &subject {
             event = event.about(subject.clone());
         }
-        let Ok(body) = event.to_bytes() else {
-            return;
+        let event = match event.cloudevent() {
+            Ok(event) => event,
+            Err(error) => {
+                tracing::error!(%error, r#type = %r#type, "an event could not be built");
+                return;
+            }
         };
-        let body = String::from_utf8_lossy(&body).into_owned();
+        let body = String::from_utf8_lossy(&cloudevents_kit::json::to_vec(&event)).into_owned();
         for mut kept in all {
-            let wanted = kept
-                .types
-                .iter()
-                .any(|t| ems_events::matches(t, r#type.as_str()));
-            let about = kept.subjects.is_empty()
-                || subject.as_ref().is_some_and(|s| kept.subjects.contains(s));
-            if !wanted || !about {
+            if !filters(&kept.filters).is_ok_and(|wanted| wanted.matches(&event)) {
                 continue;
             }
             if kept.owed.len() >= MOST_OWED {
                 kept.owed.pop_front();
             }
             kept.owed.push_back(Owed {
-                id: event.id.clone(),
+                id: event.id().to_owned(),
                 r#type: r#type.as_str().into(),
                 body: body.clone(),
                 first: now.unix_timestamp(),
@@ -987,8 +1065,7 @@ fn view(kept: &Kept) -> View {
         id: kept.id.clone(),
         name: kept.name.clone(),
         url: kept.url.clone(),
-        types: kept.types.clone(),
-        subjects: kept.subjects.clone(),
+        filters: kept.filters.clone(),
         secret_hint: secret
             .chars()
             .rev()
@@ -1088,6 +1165,16 @@ pub async fn run(hooks: Webhooks, shutdown: ems_service::Shutdown) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let stop = shutdown.wait();
     tokio::pin!(stop);
+    if let Some(store) = &hooks.store {
+        match store.lock().await.forget_unreadable_webhooks::<Kept>() {
+            Ok(0) => {}
+            Ok(gone) => tracing::warn!(
+                gone,
+                "subscriptions this version cannot read were removed: add them again"
+            ),
+            Err(error) => tracing::error!(%error, "the subscriptions could not be read"),
+        }
+    }
     loop {
         tokio::select! {
             () = &mut stop => return,
@@ -1165,6 +1252,60 @@ mod tests {
         assert!(delivery_target(url, &[], true, false).is_err());
         for interface in if_addrs::get_if_addrs().unwrap() {
             assert!(destination(url, &[interface.ip()], true).is_err());
+        }
+    }
+
+    #[test]
+    fn a_filter_is_refused_with_its_place_and_a_typo_is_not_silence() {
+        use serde_json::json;
+        let refused = |asked| filters(&asked).unwrap_err().to_string();
+        for (asked, place) in [
+            (json!([{"prefix": {"type": ""}}]), "/0/prefix/type"),
+            (
+                json!([{"exact": {"type": "de.ems.device.lost"}}, {"like": {}}]),
+                "/1",
+            ),
+            (json!([{"sql": "type LIKE"}]), "/0/sql"),
+            // Valid filters, and no event would ever match them.
+            (
+                json!([{"exact": {"type": format!("{}grid.lpc.limit.recieved", ems_events::PREFIX)}}]),
+                "/0/exact/type",
+            ),
+            (
+                json!([{"any": [{"prefix": {"type": "com.example."}}]}]),
+                "/0/any/0/prefix/type",
+            ),
+            // A type that goes to the fleet and never to a subscriber.
+            (
+                json!([{"suffix": {"type": ".day.reported"}}]),
+                "/0/suffix/type",
+            ),
+        ] {
+            let refused = refused(asked);
+            assert!(
+                refused.contains(&format!("`{place}`")),
+                "{place}: {refused}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<Asked>(json!({
+                "name": "x", "url": "http://192.168.1.9/", "filter": []
+            }))
+            .is_err(),
+            "a misspelt field is not a subscription to everything"
+        );
+        let deep = (0..9).fold(
+            json!({"exact": {"subject": "wallbox"}}),
+            |f, _| json!({"not": f}),
+        );
+        assert!(filters(&json!([deep])).is_err(), "bounded");
+        for accepted in [
+            json!(null),
+            json!([]),
+            json!([{"not": {"exact": {"type": "com.example.never"}}}]),
+            json!([{"prefix": {"type": "de.ems.grid."}}, {"exact": {"subject": "wallbox"}}]),
+        ] {
+            assert!(filters(&accepted).is_ok(), "{accepted}");
         }
     }
 

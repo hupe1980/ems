@@ -500,9 +500,9 @@ impl TariffSettings {
     /// The tariff this describes, priced against `spot` where it has a price.
     ///
     /// `site` is read for one thing only and it is the one a tariff cannot know:
-    /// whether § 51 EEG has reached this plant, which turns on when its
-    /// intelligent metering system was **fitted** and not on anything the
-    /// supplier agreed (`ems_grid::para9::para51_applies_from`).
+    /// what § 51 EEG does to this plant, which turns on when the roof was
+    /// commissioned and its meter fitted, and not on anything the supplier
+    /// agreed (`ems_grid::para9::negative_prices`).
     #[must_use]
     pub fn tariff(&self, site: &Site, spot: BTreeMap<Slot, Decimal>) -> Tariff {
         let ct = |v: f64| Decimal::from_f64_retain(v).unwrap_or_default().round_dp(4);
@@ -571,16 +571,9 @@ impl TariffSettings {
             feed_in: if self.feed_in_ct_per_kwh > 0.0 {
                 FeedIn::eeg(ct(self.feed_in_ct_per_kwh))
             } else {
-                FeedIn {
-                    scheme: ems_tariff::tariff::Remuneration::None,
-                    para51_from: None,
-                }
+                FeedIn::NONE
             }
-            .under_para51_from(
-                ems_grid::para9::GenerationProfile::of_site(site)
-                    .as_ref()
-                    .and_then(ems_grid::para9::para51_applies_from),
-            ),
+            .under(crate::site::para51(site)),
             sharing: None,
             carbon_g_per_kwh: BTreeMap::new(),
             standing_charge_eur_per_year: ct(self.standing_charge_eur_per_year),
@@ -676,6 +669,11 @@ pub struct PlaneSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct SiteSettings {
+    /// The name the household's fleet knows it by: the key of its credentials in
+    /// `histd` and `obsd`, and the `source` of every event the box sends.
+    ///
+    /// Required where either is configured. A box on its own is `home`.
+    pub id: Option<ems_core::prelude::SiteId>,
     /// The inverter's alternating-current limit, kW.
     pub pv_ac_kw: f64,
     /// The planes of modules behind that inverter, one to four, each with its
@@ -871,6 +869,7 @@ impl Default for SiteSettings {
             .dhw
             .expect("the reference household has a hot-water tank");
         Self {
+            id: None,
             pv_ac_kw: pv.ac_nominal().kw(),
             pv_planes: pv
                 .plant
@@ -1375,6 +1374,7 @@ impl SiteSettings {
         // (see the field docs). This is the conversion where "no battery" stops
         // being a number and becomes an absence the type system carries.
         Ok(HouseholdConfig {
+            id: self.id.clone().unwrap_or_default(),
             pv: self
                 .pv_plant()?
                 .map(|plant| crate::site::PvConfig { plant, para9 }),
@@ -1632,6 +1632,8 @@ pub enum DriverSettings {
     /// Control the compressor over OHPCF. Read room temperatures over MRT and
     /// outdoor temperature over MOT when the peer reports it.
     EebusHeatPump(EebusHeatPumpSettings),
+    /// Read an inverter, its battery or its meter by device profile.
+    Profile(ProfileSettings),
     /// Vendor-specific Modbus TCP map. Measurements use declared points.
     /// Commands require explicit writable registers and allowed values.
     Registers(RegisterSettings),
@@ -1648,8 +1650,79 @@ impl DriverSettings {
             DriverSettings::EebusDhw(s) => &s.asset,
             DriverSettings::EebusEv(s) => &s.asset,
             DriverSettings::EebusHeatPump(s) => &s.asset,
+            DriverSettings::Profile(s) => &s.asset,
             DriverSettings::Registers(s) => &s.asset,
         }
+    }
+}
+
+/// A device read by its profile. `hemsd device list` names the profiles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileSettings {
+    /// Which profile.
+    pub profile: String,
+    /// Which asset of the site the device is read as. One hybrid inverter is
+    /// configured once for each of its assets.
+    pub asset: String,
+    /// The device's address. The port is the profile's where none is given.
+    pub address: String,
+    /// The Modbus unit, where it is not the profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<u8>,
+    /// Somebody checked what the device does not publish and the profile asks.
+    #[serde(default)]
+    pub confirmed: bool,
+    /// How often to read the device, milliseconds.
+    #[serde(default = "default_poll_ms")]
+    pub poll_ms: u64,
+    /// How long an unanswered read may stand before the link is stale.
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+impl ProfileSettings {
+    /// The profile itself.
+    ///
+    /// # Errors
+    /// Names the profiles there are, where this is none of them.
+    pub fn profile(&self) -> Result<&'static ems_drv::modbus::profile::Profile, String> {
+        ems_drv::modbus::profile::Profile::find(&self.profile).ok_or_else(|| {
+            format!(
+                "there is no device profile `{}`; there are: {}",
+                self.profile,
+                crate::runtime::profile_names()
+            )
+        })
+    }
+
+    /// `host:port`, with the profile's port where none is configured.
+    #[must_use]
+    pub fn endpoint(&self) -> String {
+        let address = self.address.trim();
+        let port = self
+            .profile()
+            .map_or(502, ems_drv::modbus::profile::Profile::port);
+        if let Ok(ip) = address.parse::<std::net::IpAddr>() {
+            return std::net::SocketAddr::new(ip, port).to_string();
+        }
+        let has_port = address
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+        if has_port {
+            address.to_owned()
+        } else {
+            format!("{address}:{port}")
+        }
+    }
+
+    /// The Modbus unit to ask for.
+    #[must_use]
+    pub fn unit(&self) -> u8 {
+        self.unit.unwrap_or_else(|| {
+            self.profile()
+                .map_or(1, ems_drv::modbus::profile::Profile::unit)
+        })
     }
 }
 
@@ -2200,6 +2273,33 @@ meter_id = "06855817"
     }
 
     #[test]
+    fn a_missing_fact_about_negative_prices_is_named_with_its_key() {
+        let missing = |toml: &str| {
+            let settings: SiteSettings = toml::from_str(toml).expect("a site");
+            let household =
+                crate::site::Household::build(&settings.household().expect("a household"))
+                    .expect("a site");
+            crate::site::para51_missing(&household.site)
+        };
+        let mut toml = "[para9]\nimsys_control_device = true\n".to_owned();
+        let message = missing(&toml).expect("the roof has no date");
+        assert!(
+            message.contains("`commissioned` in [site.declared.pv]"),
+            "{message}"
+        );
+
+        toml = format!("{toml}[declared.pv]\ncommissioned = \"2025-06-01\"\n");
+        let message = missing(&toml).expect("the meter has no date");
+        assert!(
+            message.contains("`imsys_since` in [site.para9]"),
+            "{message}"
+        );
+
+        let dated = toml.replace("= true", "= true\nimsys_since = \"2026-03-01\"");
+        assert_eq!(missing(&dated), None);
+    }
+
+    #[test]
     fn a_legacy_heat_pump_is_not_a_new_steuve() {
         // `[A1 10.1]`: a device commissioned before 2024 on the old reduced
         // network fee stays on it until 31.12.2028. Counting it as a new SteuVE
@@ -2383,6 +2483,27 @@ asset = "netzanschluss"
         let settings: Settings = toml::from_str(text).expect("a valid driver list");
         crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())
             .expect("the unit drives its compressor and reports its rooms");
+    }
+
+    #[test]
+    fn a_profiled_device_is_reached_where_its_manual_says_unless_told_otherwise() {
+        let at = |address: &str, unit| {
+            let settings = ProfileSettings {
+                profile: "kostal-plenticore".into(),
+                asset: "pv".into(),
+                address: address.into(),
+                unit,
+                confirmed: false,
+                poll_ms: 1_000,
+                timeout_ms: 5_000,
+            };
+            (settings.endpoint(), settings.unit())
+        };
+        assert_eq!(at("192.0.2.1", None), ("192.0.2.1:1502".into(), 71));
+        assert_eq!(at("192.0.2.1:502", Some(1)), ("192.0.2.1:502".into(), 1));
+        assert_eq!(at("fd00::7", None).0, "[fd00::7]:1502");
+        assert_eq!(at("[fd00::7]:502", None).0, "[fd00::7]:502");
+        assert_eq!(at("inverter.lan", None).0, "inverter.lan:1502");
     }
 
     #[test]

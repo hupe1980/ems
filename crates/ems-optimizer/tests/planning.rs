@@ -98,8 +98,9 @@ fn prices(h: Horizon, ct: &[i64]) -> PriceStack {
         // Below every import price used in these tests, as an EEG tariff is in
         // reality — so a plan that exports rather than storing is choosing to
         // lose money, not spotting an arbitrage.
-        feed_in: FeedIn::eeg(Decimal::new(4, 0))
-            .under_para51_from(Some(time::macros::date!(2020 - 01 - 01))),
+        feed_in: FeedIn::eeg(Decimal::new(4, 0)).under(ems_tariff::tariff::Para51::ZeroedFrom(
+            time::macros::date!(2020 - 01 - 01),
+        )),
         sharing: None,
         carbon_g_per_kwh: BTreeMap::new(),
         standing_charge_eur_per_year: Decimal::ZERO,
@@ -2290,8 +2291,9 @@ fn prices_in_community(h: Horizon, ct: &[i64], community_ct: i64) -> PriceStack 
             vat_rate: Decimal::ZERO,
         },
         levies_by_year: BTreeMap::new(),
-        feed_in: FeedIn::eeg(Decimal::new(4, 0))
-            .under_para51_from(Some(time::macros::date!(2020 - 01 - 01))),
+        feed_in: FeedIn::eeg(Decimal::new(4, 0)).under(ems_tariff::tariff::Para51::ZeroedFrom(
+            time::macros::date!(2020 - 01 - 01),
+        )),
         sharing: Some(ems_tariff::tariff::SharingTariff::at(Decimal::new(
             community_ct,
             0,

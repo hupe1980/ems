@@ -1,0 +1,105 @@
+# Registers as the document numbers them; on the wire each is one lower (4.1).
+
+id = "sungrow-sh"
+manufacturer = "Sungrow"
+name = "SH and MG hybrid inverters"
+
+[source]
+title = "Communication Protocol of Residential and Small Industrial Hybrid Inverter"
+version = "V1.1.17"
+date = "2026-09-30"
+url = "https://info-support.sungrowpower.com/general-material/2d6b9595-3579-4124-a82c-68482d545d8c.pdf"
+
+[wire]
+port = 502
+unit = 1
+space = "input"
+numbering = 1
+order = "little"
+
+# Appendix 1, without the commercial SH50–125CX.
+[identity.model]
+register = 5000
+codes = [
+  [0xD17, "SH3.0RS"],
+  [0xD0D, "SH3.6RS"],
+  [0xD18, "SH4.0RS"],
+  [0xD0F, "SH5.0RS"],
+  [0xD10, "SH6.0RS"],
+  [0xD1A, "SH8.0RS"],
+  [0xD1B, "SH10RS"],
+  [0xE00, "SH5.0RT"],
+  [0xE01, "SH6.0RT"],
+  [0xE02, "SH8.0RT"],
+  [0xE03, "SH10RT"],
+  [0xE10, "SH5.0RT-20"],
+  [0xE11, "SH6.0RT-20"],
+  [0xE12, "SH8.0RT-20"],
+  [0xE13, "SH10RT-20"],
+  [0xE0C, "SH5.0RT-V112"],
+  [0xE0D, "SH6.0RT-V112"],
+  [0xE0E, "SH8.0RT-V112"],
+  [0xE0F, "SH10RT-V112"],
+  [0xE08, "SH5.0RT-V122"],
+  [0xE09, "SH6.0RT-V122"],
+  [0xE0A, "SH8.0RT-V122"],
+  [0xE0B, "SH10RT-V122"],
+  [0xE20, "SH5T"],
+  [0xE21, "SH6T"],
+  [0xE22, "SH8T"],
+  [0xE23, "SH10T"],
+  [0xE24, "SH12T"],
+  [0xE25, "SH15T"],
+  [0xE26, "SH20T"],
+  [0xE28, "SH25T"],
+  [0xD27, "MG5RL"],
+  [0xD28, "MG6RL"],
+  [0xD31, "MG7.5RL"],
+  [0xD29, "MG8RL"],
+  [0xD2A, "MG10RL"],
+  [0xD2F, "MG12RL"],
+  [0xD41, "SH3RL"],
+  [0xD42, "SH3.6RL"],
+  [0xD43, "SH4RL"],
+  [0xD2B, "SH5RL"],
+  [0xD2C, "SH6RL"],
+  [0xD2D, "SH8RL"],
+  [0xD2E, "SH10RL"],
+  [0xE53, "MG10TL"],
+  [0xE54, "MG12TL"],
+  [0xE55, "MG15TL"],
+  [0xE56, "MG20TL"],
+  [0xE57, "MG25TL"],
+]
+
+[identity.serial]
+register = 4990
+length = 10
+
+[pv]
+points = [
+  { register = 5017, word = "u32", scale = -1.0, field = "power" },
+  { register = 13003, word = "u32", scale = 100.0, field = "energy_out" },
+]
+
+[battery]
+points = [
+  # The document states no sign for either battery power. The flags of 13001
+  # (appendix 3) state the direction. 13022 is the older register.
+  { register = 5214, word = "s32", field = "power", direction = { register = 13001, into = 1, out_of = 2 } },
+  { register = 13022, word = "u16", field = "power", direction = { register = 13001, into = 1, out_of = 2 } },
+  { register = 13023, word = "u16", scale = 0.001, field = "soc" },
+  { register = 13025, word = "s16", scale = 0.1, field = "temperature_c" },
+  { register = 13041, word = "u32", scale = 100.0, field = "energy_in" },
+  { register = 13027, word = "u32", scale = 100.0, field = "energy_out" },
+]
+
+[meter]
+points = [
+  # Above 0 is bought. 13010 is the older register and counts what is delivered.
+  { register = 5601, word = "s32", field = "power" },
+  { register = 13010, word = "s32", scale = -1.0, field = "power" },
+  { register = 13037, word = "u32", scale = 100.0, field = "energy_in" },
+  { register = 13046, word = "u32", scale = 100.0, field = "energy_out" },
+  { register = 5242, word = "u16", scale = 0.01, field = "frequency_hz" },
+]

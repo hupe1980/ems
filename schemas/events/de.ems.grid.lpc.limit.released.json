@@ -1,84 +1,17 @@
 {
-  "$defs": {
-    "LimitReleased": {
-      "description": "`de.ems.grid.lpc.limit.released`: the reduction ended.",
-      "properties": {
-        "lasted_s": {
-          "description": "How long it lasted, seconds, where the box saw it begin.",
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    }
-  },
   "$id": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.limit.released.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
   "description": "The reduction ended",
   "properties": {
-    "data": {
-      "$ref": "#/$defs/LimitReleased"
-    },
-    "datacategory": {
-      "const": "standard"
-    },
-    "dataclassification": {
-      "const": "confidential"
-    },
-    "datacontenttype": {
-      "const": "application/json"
-    },
-    "dataregulation": {
-      "const": "GDPR"
-    },
-    "dataschema": {
-      "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.limit.released.json#/properties/data"
-    },
-    "id": {
-      "description": "Unique per `source`; a receiver deduplicates on the pair.",
-      "type": "string"
-    },
-    "partitionkey": {
-      "description": "The site the event is about; events with one key are ordered.",
-      "type": "string"
-    },
-    "source": {
-      "description": "`ems://sites/<site>`",
-      "type": "string"
-    },
-    "specversion": {
-      "const": "1.0"
-    },
-    "subject": {
-      "type": "string"
-    },
-    "time": {
-      "format": "date-time",
-      "pattern": "Z$",
-      "type": "string"
-    },
-    "type": {
-      "const": "de.ems.grid.lpc.limit.released"
+    "lasted_s": {
+      "description": "How long it lasted, seconds, where the box saw it begin.",
+      "format": "int64",
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   },
-  "required": [
-    "specversion",
-    "id",
-    "source",
-    "type",
-    "time",
-    "datacontenttype",
-    "dataschema",
-    "partitionkey",
-    "dataclassification",
-    "data",
-    "dataregulation",
-    "datacategory"
-  ],
   "title": "de.ems.grid.lpc.limit.released",
   "type": "object"
 }

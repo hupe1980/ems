@@ -13,12 +13,14 @@
 //! is not a fallback: reading a model header from the wrong base returns whatever
 //! that register happens to hold, which decodes as a plausible model id.
 //!
-//! *An exception ends the walk.* A device that has run out of models answers a
+//! *One exception ends the walk.* A device that has run out of models answers a
 //! read past the end with `0x02`, illegal data address, rather than with a
-//! sentinel — so the walk has to treat a refusal as an ending and not as a
-//! fault.
+//! sentinel. Every other refusal (busy, device failure, not permitted) says
+//! nothing about what follows, and a chain cut there would hide a model the
+//! device has, the one that limits it among them. The walk then starts again.
 
-use super::Purpose;
+use super::decode::{LimitScale, offset};
+use super::{Kind, Purpose};
 use ems_core::prelude::Power;
 use std::collections::BTreeMap;
 
@@ -38,10 +40,12 @@ pub struct ModelMap {
     found: BTreeMap<u16, (u16, u16)>,
     /// The device's rated power, from the site's own configuration.
     rating: Option<Power>,
-    /// Model 123's `WMaxLimPct_SF`, once the device has been asked for it.
-    curtail_scale: Option<i16>,
+    /// Model 123's `WMaxLimPct_SF`, once the device has stated a usable one.
+    curtail_scale: Option<LimitScale>,
     /// Which model the current poll round is on.
     cursor: usize,
+    /// What the site reads this device as, where it says.
+    role: Option<Kind>,
 }
 
 /// The models worth reading every round, in the order a measurement wants them.
@@ -49,12 +53,30 @@ pub struct ModelMap {
 /// Deliberately short. A poll that read every model a device publishes would
 /// spend a control period on nameplate data that changes once a decade, and the
 /// guard is waiting.
-const POLLED: [u16; 11] = [103, 102, 101, 203, 201, 202, 204, 802, 124, 701, 704];
+///
+/// A device that publishes a model in both its integer and its floating-point
+/// form is read in the integer one only; see [`ModelMap::polled`].
+const POLLED: [u16; 18] = [
+    103, 102, 101, 113, 112, 111, 203, 201, 202, 204, 213, 211, 212, 214, 802, 124, 701, 704,
+];
+
+/// The models of a photovoltaic inverter, integer and floating point.
+pub(crate) const INVERTERS: [u16; 6] = [103, 102, 101, 113, 112, 111];
+
+/// The models of a meter, integer and floating point.
+pub(crate) const METERS: [u16; 8] = [203, 201, 202, 204, 213, 211, 212, 214];
+
+/// The multiple-MPPT extension: the device has photovoltaic inputs of its own.
+pub(crate) const PV_INPUTS: u16 = 160;
 
 impl ModelMap {
     /// Note a model at an address.
     pub(crate) fn insert(&mut self, id: u16, address: u16, len: u16) {
         let _ = self.found.insert(id, (address, len));
+    }
+
+    fn is_empty(&self) -> bool {
+        self.found.is_empty()
     }
 
     /// Whether the device publishes a model.
@@ -68,19 +90,54 @@ impl ModelMap {
         self.found.iter().map(|(id, (a, l))| (*id, *a, *l))
     }
 
+    /// Whether the device is a battery inverter with no roof behind it.
+    ///
+    /// Both a battery inverter and a hybrid publish 802 beside an inverter
+    /// model. Only the hybrid has photovoltaic inputs, and its alternating
+    /// current then carries the roof and the battery in one figure.
+    pub(crate) fn is_battery_only(&self) -> bool {
+        self.kind() == Kind::Battery && !self.has(PV_INPUTS)
+    }
+
+    /// What the device is read as: what the site says, else what it publishes.
+    pub(crate) fn role(&self) -> Kind {
+        self.role.unwrap_or_else(|| self.kind())
+    }
+
+    /// Read the device as `role`, whatever else it publishes.
+    pub(crate) fn set_role(&mut self, role: Kind) {
+        self.role = Some(role);
+    }
+
+    /// Whether a model says something about the asset the device is read as.
+    ///
+    /// One hybrid inverter publishes its own output, the meter at the grid
+    /// connection and the battery under one unit. They are three assets, and
+    /// folded into one measurement the last model read would win.
+    fn serves_role(&self, id: u16) -> bool {
+        match self.role() {
+            Kind::Inverter => INVERTERS.contains(&id) || matches!(id, 124 | 701),
+            Kind::Meter => METERS.contains(&id),
+            Kind::Battery => {
+                matches!(id, 802 | 124 | 704)
+                    || (self.is_battery_only() && (INVERTERS.contains(&id) || id == 701))
+            }
+        }
+    }
+
     /// What the device is, from what it publishes.
     #[must_use]
-    pub fn kind(&self) -> super::Kind {
+    pub fn kind(&self) -> Kind {
         // Model 124 is the older storage block, and hybrid inverters publish it
         // beside 103 for the battery behind them. Such a device is an inverter
         // that also reports a state of charge; only a device with 124 and no
         // inverter model is a battery.
-        if self.has(802) || (self.has(124) && !(101..=103).any(|id| self.has(id))) {
-            super::Kind::Battery
-        } else if (201..=204).any(|id| self.has(id)) {
-            super::Kind::Meter
+        if self.has(802) || (self.has(124) && !INVERTERS.iter().any(|id| self.has(*id))) {
+            Kind::Battery
+        } else if METERS.iter().any(|id| self.has(*id)) {
+            Kind::Meter
         } else {
-            super::Kind::Inverter
+            Kind::Inverter
         }
     }
 
@@ -102,12 +159,21 @@ impl ModelMap {
         self.rating = Some(rating);
     }
 
+    /// Whether a round reads a model: the device has it, it belongs to the
+    /// asset, and it is not the floating-point twin (id + 10) of an integer
+    /// model the round reads anyway.
+    fn polled(&self, id: u16) -> bool {
+        let twin = matches!(id, 111..=113 | 211..=214) && self.has(id - 10);
+        self.has(id) && !twin && self.serves_role(id)
+    }
+
     /// The next model to read this round.
     #[must_use]
     pub fn next_poll(&self) -> Option<(u16, u16, u16)> {
         POLLED
             .iter()
             .skip(self.cursor)
+            .filter(|id| self.polled(**id))
             .find_map(|id| self.found.get(id).map(|(a, l)| (*id, *a, *l)))
     }
 
@@ -117,7 +183,7 @@ impl ModelMap {
         // a device that publishes only 203 does not re-read it for ever.
         let from = self.cursor;
         for (i, id) in POLLED.iter().enumerate().skip(from) {
-            if self.found.contains_key(id) {
+            if self.polled(*id) {
                 self.cursor = i + 1;
                 return;
             }
@@ -133,26 +199,35 @@ impl ModelMap {
     /// `WMaxLimPct_SF`, if it has been read this session.
     #[must_use]
     pub fn curtail_scale(&self) -> Option<i16> {
-        self.curtail_scale
+        self.curtail_scale.map(LimitScale::exponent)
+    }
+
+    /// What one count of `WMaxLimPct` is worth, in per cent.
+    pub(crate) fn curtail_unit(&self) -> Option<f64> {
+        self.curtail_scale.map(LimitScale::unit)
     }
 
     /// Note the device's `WMaxLimPct_SF`.
-    pub(crate) fn set_curtail_scale(&mut self, scale: i16) {
-        self.curtail_scale = Some(scale);
+    ///
+    /// `false` where the register holds no scale factor, and then none is kept:
+    /// a limit cannot be written on a guessed one.
+    pub(crate) fn set_curtail_scale(&mut self, exponent: i16) -> bool {
+        self.curtail_scale = LimitScale::new(exponent);
+        self.curtail_scale.is_some()
     }
 
-    /// Discard all device-derived state while keeping the configured rating.
+    /// Discard all device-derived state while keeping the configured rating and role.
     pub(crate) fn restart(&mut self) {
         self.found.clear();
         self.curtail_scale = None;
         self.rewind();
     }
 
-    /// Where model 123 keeps `WMaxLimPct_SF` — the `sunspec` crate's offset.
+    /// Where model 123 keeps `WMaxLimPct_SF`, from the model's definition.
     #[must_use]
     pub fn curtail_scale_address(&self) -> Option<u16> {
         let (body, len) = *self.found.get(&123)?;
-        let offset = sunspec::models::model123::Model123::W_MAX_LIM_PCT_SF.offset;
+        let offset = offset(123, "WMaxLimPct_SF")?;
         if offset >= len {
             return None;
         }
@@ -168,19 +243,18 @@ impl ModelMap {
     #[must_use]
     pub fn curtailment_write(&self, ceiling: Power) -> Option<super::CurtailWrite> {
         let (body, len) = *self.found.get(&123)?;
-        if sunspec::models::model123::Model123::W_MAX_LIM_ENA.offset >= len {
+        if offset(123, "WMaxLim_Ena")? >= len {
             return None;
         }
-        let raw = super::curtail_register(ceiling, self.rating()?, self.curtail_scale?)?;
+        let raw = super::curtail_register(ceiling, self.rating()?, self.curtail_scale?.exponent())?;
         // `WMaxLimPct` is the **fourth** point of the model, after the three
         // `Conn` registers, and `WMaxLim_Ena` the fourth after it — the offset
-        // is the `sunspec` crate's, not a number typed here. The same five
+        // is the model definition's, not a number typed here. The same five
         // values written at the body's first register set `Conn` to zero, which
         // disconnects the inverter. Writing the value without enabling it is
         // the classic way to curtail nothing at all and believe otherwise, so
         // both go in one write.
-        let address =
-            body.checked_add(sunspec::models::model123::Model123::W_MAX_LIM_PCT.offset)?;
+        let address = body.checked_add(offset(123, "WMaxLimPct")?)?;
         Some(super::CurtailWrite {
             address,
             values: vec![raw, 0, 0, 0, 1],
@@ -192,7 +266,24 @@ impl ModelMap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
     state: State,
+    /// The walk went back to its start, so the next read is due after a pause.
+    begun_again: bool,
+    /// Where the last walks were refused, and how many in a row.
+    refused_at: Option<(u16, u8)>,
 }
+
+/// Illegal data address: the one refusal that says "nothing here".
+pub(crate) const ILLEGAL_DATA_ADDRESS: u8 = 0x02;
+
+/// Acknowledge and server device busy: "ask again", however often it is said.
+pub(crate) const ASK_AGAIN: [u8; 2] = [0x05, 0x06];
+
+/// How many walks in a row are refused at one address before that is its end.
+///
+/// The specification's answer past the end is 0x02, and devices and gateways
+/// answer 0x01, 0x03, 0x04 or 0x0B there. A fault passes; the end of a chain is
+/// in the same place every time.
+const REFUSALS_THAT_END_A_CHAIN: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -240,11 +331,21 @@ impl Discovery {
     pub fn new() -> Self {
         Self {
             state: State::Probing(0),
+            begun_again: false,
+            refused_at: None,
         }
     }
+
     /// Begin again — a device that went quiet may come back as something else.
     pub fn restart(&mut self) {
-        self.state = State::Probing(0);
+        *self = Self::new();
+    }
+
+    /// Whether the walk gave up and went back to its start since this was last
+    /// asked. The driver then waits a poll interval: a device that is busy is
+    /// not helped by being asked again at once.
+    pub(crate) fn take_begun_again(&mut self) -> bool {
+        core::mem::take(&mut self.begun_again)
     }
 
     /// The next read the walk wants, if it is not finished.
@@ -314,13 +415,33 @@ impl Discovery {
     /// The device refused a read.
     ///
     /// While probing, that is "not this base". While walking, it is the end of
-    /// the chain: a device that has run out of models answers `0x02` rather than
-    /// producing the sentinel.
-    pub(crate) fn refused(&mut self, purpose: Purpose, _models: &mut ModelMap) {
+    /// the chain where the device says there is no such address, or refuses the
+    /// same one walk after walk. Anything else is a reason to start over.
+    pub(crate) fn refused(&mut self, purpose: Purpose, code: u8, models: &mut ModelMap) {
         match purpose {
             Purpose::Marker(base) => self.try_next_base(base),
-            _ => self.state = State::Done,
+            _ if code == ILLEGAL_DATA_ADDRESS => self.state = State::Done,
+            Purpose::Header(address) if self.ends_here(address, code, models) => {
+                self.state = State::Done;
+            }
+            _ => {
+                models.restart();
+                self.state = State::Probing(0);
+                self.begun_again = true;
+            }
         }
+    }
+
+    fn ends_here(&mut self, address: u16, code: u8, models: &ModelMap) -> bool {
+        if ASK_AGAIN.contains(&code) {
+            return false;
+        }
+        let before = match self.refused_at {
+            Some((at, times)) if at == address => times,
+            _ => 0,
+        };
+        self.refused_at = Some((address, before.saturating_add(1)));
+        before + 1 >= REFUSALS_THAT_END_A_CHAIN && !models.is_empty()
     }
 
     fn try_next_base(&mut self, base: u16) {
@@ -330,6 +451,7 @@ impl Discovery {
         } else {
             // Nothing answered on any base. Starting again is the only useful
             // behaviour: the device may be booting.
+            self.begun_again = true;
             State::Probing(0)
         };
     }

@@ -1,16 +1,21 @@
-//! Commission a new household from verified SunSpec endpoints and installation facts.
+//! Commission a new household from recognised Modbus devices and installation facts.
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 
+use ems_drv::modbus::Kind;
+use ems_drv::modbus::profile::Question;
+
 use super::access::LocalAccess;
 use super::installation::{Device, DeviceRole, Installer, MeterEndpoint, Receipt};
+use super::recognise::{DeviceIdentity, Found, MODBUS_PORTS, is_private, recognise};
 
 #[derive(Clone)]
 struct Setup {
@@ -30,14 +35,20 @@ struct ProvisionedPorts {
     heat_meter: Option<crate::config::HeatMeterSettings>,
 }
 
-/// One observed asset, identified by its endpoint and installation sheet.
+/// How long the devices have to report once before the review is shown.
+const FIRST_READING: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// One observed asset, identified by its device and installation sheet.
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ObservedAsset {
-    /// Private Modbus endpoint.
-    pub address: SocketAddr,
-    /// Unit at the endpoint.
-    pub unit: u8,
+    /// Private address of its device. The connection meter's device where
+    /// absent: one hybrid inverter is a meter, a roof and a battery.
+    pub host: Option<IpAddr>,
+    /// Modbus port, 502 or 1502. Found where absent.
+    pub port: Option<u16>,
+    /// Modbus unit. Found where absent.
+    pub unit: Option<u8>,
     /// AC nameplate power in kW.
     pub power_kw: f64,
     /// PV array kWp or usable battery capacity in kWh, as labeled in Setup.
@@ -50,12 +61,14 @@ pub struct ObservedAsset {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FirstMeter {
-    /// Literal private IPv4 or IPv6 address and one supported Modbus port.
-    pub address: Option<SocketAddr>,
+    /// Private address of the meter, or of the inverter it is connected to.
+    pub host: Option<IpAddr>,
+    /// Modbus port, 502 or 1502. Found where absent.
+    pub port: Option<u16>,
     /// Name of an installer-provisioned serial bus, for an RTU meter.
     pub serial_bus: Option<String>,
-    /// Modbus unit selected by the installer.
-    pub unit: u8,
+    /// Modbus unit. Found where absent; 1 on a serial bus.
+    pub unit: Option<u8>,
     /// Household main fuse per phase.
     pub fuse_a: u16,
     /// Number of phases at this connection.
@@ -81,188 +94,293 @@ pub struct FirstMeter {
 pub struct MeterReview {
     /// Exact, validated configuration addition.
     pub toml: String,
-    /// Device-reported name shown separately from the candidate.
-    pub device: String,
+    /// What each device is and reads right now.
+    pub readings: Vec<LiveReading>,
+    /// What the devices do not publish and whoever confirms has checked.
+    #[schemars(with = "Vec<BTreeMap<String, String>>")]
+    pub questions: Vec<Question>,
     /// Server-issued id for confirmation.
     pub proposal: String,
 }
 
-type Refusal = (StatusCode, &'static str);
+/// One asset, the device it is read from, and what that says right now.
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct LiveReading {
+    /// `meter`, `pv` or `battery`.
+    pub asset: &'static str,
+    /// The device's manufacturer, model and serial number, as it states them.
+    pub device: String,
+    /// `manual` where the registers come from the manufacturer's document
+    /// alone, `recorded` where a real device was recorded as well. `None` for a
+    /// device read over SunSpec, or a meter on a serial bus.
+    pub evidence: Option<&'static str>,
+    /// Power into the asset, watts. For the meter, above 0 is bought and below
+    /// 0 is fed in. `None` where the device reported none.
+    pub power_w: Option<f64>,
+    /// State of charge, per cent.
+    pub soc_percent: Option<f64>,
+}
+
+/// One asset and the device that was recognised for it.
+struct Selected {
+    role: DeviceRole,
+    kind: Kind,
+    endpoint: MeterEndpoint,
+    unit: u8,
+    identity: DeviceIdentity,
+}
+
+impl Selected {
+    fn device(&self) -> Device {
+        Device::from_identity(self.role, self.endpoint.clone(), self.unit, &self.identity)
+    }
+}
+
+/// Where a device was asked for, with the port and the unit where given.
+type At = (IpAddr, Option<u16>, Option<u8>);
+
+type Refusal = (StatusCode, String);
+
+fn refuse(status: StatusCode, why: &str) -> Refusal {
+    (status, why.to_owned())
+}
 
 async fn preview(
     State(setup): State<Setup>,
     Json(ask): Json<FirstMeter>,
 ) -> Result<Json<MeterReview>, Refusal> {
-    if ask.phases != 3 || !(1..=400).contains(&ask.fuse_a) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Select a three-phase connection and enter its fuse rating (1–400 A).",
-        ));
-    }
-    if ![ask.energy_ct, ask.network_ct]
-        .iter()
-        .all(|v| (0.0..=1000.0).contains(v))
-        || !(0.0..=100_000.0).contains(&ask.standing_eur)
-        || ask.support.len() > 160
-        || ask.support.chars().any(char::is_control)
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Check the contract rates and contact details.",
-        ));
-    }
-    let endpoint = match (&ask.serial_bus, ask.address) {
-        (None, Some(address)) => MeterEndpoint::Tcp { address },
-        (Some(name), None) if (1..=247).contains(&ask.unit) => MeterEndpoint::Serial {
-            bus: setup
-                .ports
-                .serial_buses
-                .get(name)
-                .ok_or((StatusCode::BAD_REQUEST, "Choose a configured serial bus."))?
-                .clone(),
-        },
-        _ => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Choose one endpoint and a valid meter unit.",
-            ));
-        }
-    };
+    ask.check_facts()?;
     let _probe = setup
         .probing
         .try_lock()
-        .map_err(|_| (StatusCode::CONFLICT, "Device review already in progress."))?;
-    let (devices, labels) = ask.probe_devices(endpoint).await?;
-    let mut block = ask.block(
-        &setup.store_path,
-        devices.iter().any(|d| d.role == DeviceRole::Pv),
-    );
+        .map_err(|_| refuse(StatusCode::CONFLICT, "Device review already in progress."))?;
+    let devices = ask.select(&setup.ports).await?;
+    let mut block = ask.block(&setup.store_path, &devices);
     block.push_str(&toml::to_string(&setup.ports).map_err(|_| {
-        (
+        refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Invalid converter configuration.",
         )
     })?);
     let candidate: crate::Settings = toml::from_str(&block).map_err(|_| {
-        (
+        refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
             "This site configuration could not be read.",
         )
     })?;
-    super::assemble(&candidate, None, time::OffsetDateTime::now_utc()).map_err(|_| {
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "The gateway refused this configuration.",
-        )
-    })?;
+    let running =
+        super::assemble(&candidate, None, time::OffsetDateTime::now_utc()).map_err(|error| {
+            match error {
+                super::StartError::Driver { .. } | super::StartError::Drivers(_) => {
+                    (StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
+                }
+                _ => refuse(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "The gateway refused this configuration.",
+                ),
+            }
+        })?;
+    let readings = live_readings(&candidate, &running, &devices).await;
+    let questions = devices
+        .iter()
+        .filter_map(|d| d.identity.profile()?.question(d.kind).cloned())
+        .collect();
     let id = setup
         .installer
-        .offer_site(&block, devices)
+        .offer_site(&block, devices.iter().map(Selected::device).collect())
         .map_err(|_| {
-            (
+            refuse(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Configuration unavailable.",
             )
         })?
-        .ok_or((StatusCode::CONFLICT, "Configuration changed. Reload Setup."))?;
+        .ok_or_else(|| refuse(StatusCode::CONFLICT, "Configuration changed. Reload Setup."))?;
     Ok(Json(MeterReview {
         toml: block,
-        device: labels.join(" / "),
+        readings,
+        questions,
         proposal: id,
     }))
 }
 
-impl FirstMeter {
-    async fn probe_devices(
-        &self,
-        endpoint: MeterEndpoint,
-    ) -> Result<(Vec<Device>, Vec<String>), Refusal> {
-        let identity = endpoint.inspect(self.unit)
-        .await
-        .filter(|id| id.connection_meter)
-        .ok_or((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "No supported SunSpec connection meter (model 203) answered at this address and unit.",
-        ))?;
-        let mut devices = vec![Device::from_identity(
-            DeviceRole::ConnectionMeter,
-            endpoint,
-            self.unit,
-            &identity,
-        )];
-        let mut labels = vec![format!(
-            "{} {} · {}",
-            identity.manufacturer, identity.model, identity.serial
-        )];
-        let mut endpoints = self
-            .address
-            .map(|address| (address, self.unit))
-            .into_iter()
-            .collect::<Vec<_>>();
-        if self.roof.is_some() || self.storage.is_some() {
-            let controller = self
-                .external_limit_controller
-                .as_deref()
-                .unwrap_or_default()
-                .trim();
-            if controller.is_empty()
-                || controller.len() > 160
-                || controller.chars().any(char::is_control)
-            {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "Name the existing controller that independently enforces this site's limits.",
-                ));
+/// What the candidate's own drivers read, on the transports it would run them
+/// on. Nothing is commanded: the control loop is not started.
+async fn live_readings(
+    candidate: &crate::Settings,
+    running: &super::Running,
+    devices: &[Selected],
+) -> Vec<LiveReading> {
+    let mut out: Vec<LiveReading> = devices
+        .iter()
+        .map(|d| LiveReading {
+            asset: ems_drv::modbus::profile::kind_name(d.kind),
+            device: d.identity.label(),
+            evidence: d.identity.evidence,
+            power_w: None,
+            soc_percent: None,
+        })
+        .collect();
+    let (signal, stop) = ems_service::Shutdown::channel();
+    let Ok(mut tasks) = super::start_modbus(candidate, running, &signal) else {
+        return out;
+    };
+    let until = tokio::time::Instant::now() + FIRST_READING;
+    loop {
+        let observed = running
+            .registry
+            .lock()
+            .await
+            .observe(None, time::OffsetDateTime::now_utc());
+        let mut complete = true;
+        for (device, reading) in devices.iter().zip(&mut out) {
+            let measured = ems_drv::AssetId::new(device.role.asset())
+                .ok()
+                .and_then(|id| observed.state.asset(&id).copied());
+            if let Some(m) = measured.filter(|m| device.role.measured(m)) {
+                reading.power_w = m.power.map(ems_drv::Power::get);
+                reading.soc_percent = m.soc.map(ems_drv::Soc::percent);
+            } else {
+                complete = false;
             }
         }
-        for (role, asset) in [
-            (DeviceRole::ObservedPv, self.roof.as_ref()),
-            (DeviceRole::ObservedBattery, self.storage.as_ref()),
-        ] {
-            let Some(asset) = asset else { continue };
-            if endpoints.contains(&(asset.address, asset.unit))
-                || ![asset.size, asset.power_kw]
-                    .into_iter()
-                    .all(|v| v > 0.0 && v <= 1000.0)
+        if complete || tokio::time::Instant::now() >= until {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    stop.trigger();
+    // The connections are closed before the candidate is started: some of these
+    // devices serve one client.
+    while tasks.join_next().await.is_some() {}
+    out
+}
+
+impl FirstMeter {
+    /// What needs no device to be wrong.
+    fn check_facts(&self) -> Result<(), Refusal> {
+        let wrong = |why| Err(refuse(StatusCode::BAD_REQUEST, why));
+        if self.phases != 3 || !(1..=400).contains(&self.fuse_a) {
+            return wrong("Select a three-phase connection and enter its fuse rating (1–400 A).");
+        }
+        if ![self.energy_ct, self.network_ct]
+            .iter()
+            .all(|v| (0.0..=1000.0).contains(v))
+            || !(0.0..=100_000.0).contains(&self.standing_eur)
+            || self.support.len() > 160
+            || self.support.chars().any(char::is_control)
+        {
+            return wrong("Check the contract rates and contact details.");
+        }
+        if self.roof.is_none() && self.storage.is_none() {
+            return Ok(());
+        }
+        let controller = self
+            .external_limit_controller
+            .as_deref()
+            .unwrap_or_default()
+            .trim();
+        if controller.is_empty()
+            || controller.len() > 160
+            || controller.chars().any(char::is_control)
+        {
+            return wrong(
+                "Name the existing controller that independently enforces this site's limits.",
+            );
+        }
+        for asset in [&self.roof, &self.storage].into_iter().flatten() {
+            if ![asset.size, asset.power_kw]
+                .into_iter()
+                .all(|v| v > 0.0 && v <= 1000.0)
                 || asset.commissioned.len() != 10
             {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "Check the distinct device units, commissioning dates and nameplate values.",
-                ));
+                return wrong("Check the commissioning dates and nameplate values.");
             }
-            endpoints.push((asset.address, asset.unit));
-            let refusal = match role {
-                DeviceRole::ObservedPv => {
-                    "No supported inverter measurement model (101–103) answered at the roof address and unit."
-                }
-                _ => {
-                    "No supported battery measurement model (802) answered at the storage address and unit."
+        }
+        Ok(())
+    }
+
+    /// Recognise the device behind each asset. One that serves several is asked
+    /// once.
+    async fn select(&self, ports: &ProvisionedPorts) -> Result<Vec<Selected>, Refusal> {
+        let mut known: Vec<(At, Found)> = Vec::new();
+        let mut devices = vec![self.meter(ports, &mut known).await?];
+        for (role, kind, asset) in [
+            (DeviceRole::ObservedPv, Kind::Inverter, &self.roof),
+            (DeviceRole::ObservedBattery, Kind::Battery, &self.storage),
+        ] {
+            let Some(asset) = asset else { continue };
+            let at = match (asset.host, self.host) {
+                (Some(host), _) => (host, asset.port, asset.unit),
+                // The meter's own device, and so its port and unit.
+                (None, Some(host)) => (host, asset.port.or(self.port), asset.unit.or(self.unit)),
+                (None, None) => {
+                    return Err(refuse(
+                        StatusCode::BAD_REQUEST,
+                        "Enter the address of the roof and battery devices.",
+                    ));
                 }
             };
-            let id = super::handover::inspect(asset.address, asset.unit)
-                .await
-                .filter(|id| role.supports(id))
-                .ok_or((StatusCode::UNPROCESSABLE_ENTITY, refusal))?;
-            let role = if role == DeviceRole::ObservedPv && id.supports_pv_driver() {
+            let found = lookup(at, &mut known).await?;
+            let role = if role == DeviceRole::ObservedPv && found.identity.can_limit {
                 DeviceRole::Pv
             } else {
                 role
             };
-            devices.push(Device::from_identity(
-                role,
-                MeterEndpoint::Tcp {
-                    address: asset.address,
-                },
-                asset.unit,
-                &id,
-            ));
-            labels.push(format!("{} {} · {}", id.manufacturer, id.model, id.serial));
+            devices.push(accept(role, kind, found)?);
         }
-        Ok((devices, labels))
+        Ok(devices)
     }
 
-    fn block(&self, store_path: &str, verified_curtailment: bool) -> String {
+    async fn meter(
+        &self,
+        ports: &ProvisionedPorts,
+        known: &mut Vec<(At, Found)>,
+    ) -> Result<Selected, Refusal> {
+        let (role, kind) = (DeviceRole::ConnectionMeter, Kind::Meter);
+        match (&self.serial_bus, self.host) {
+            (None, Some(host)) => accept(
+                role,
+                kind,
+                lookup((host, self.port, self.unit), known).await?,
+            ),
+            (Some(name), None) => {
+                let unit = self.unit.unwrap_or(1);
+                if !(1..=247).contains(&unit) {
+                    return Err(refuse(
+                        StatusCode::BAD_REQUEST,
+                        "A unit on a serial bus is 1 to 247.",
+                    ));
+                }
+                let bus = ports.serial_buses.get(name).ok_or_else(|| {
+                    refuse(StatusCode::BAD_REQUEST, "Choose a configured serial bus.")
+                })?;
+                let endpoint = MeterEndpoint::Serial { bus: bus.clone() };
+                let identity = endpoint
+                    .inspect(unit, None)
+                    .await
+                    .filter(|id| role.supports(id))
+                    .ok_or_else(|| {
+                        refuse(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            "No supported SunSpec connection meter (model 203) answered on this bus and unit.",
+                        )
+                    })?;
+                Ok(Selected {
+                    role,
+                    kind,
+                    endpoint,
+                    unit,
+                    identity,
+                })
+            }
+            _ => Err(refuse(
+                StatusCode::BAD_REQUEST,
+                "Enter the meter's address or choose its serial bus.",
+            )),
+        }
+    }
+
+    fn block(&self, store_path: &str, devices: &[Selected]) -> String {
         let contact = toml::Value::String(self.support.trim().to_owned());
         let store = toml::Value::String(store_path.to_owned());
         let mut block = format!("store_path = {store}\n");
@@ -297,16 +415,6 @@ impl FirstMeter {
             .storage
             .as_ref()
             .map_or((0.0, 0.0), |r| (r.size, r.power_kw));
-        let endpoint = match &self.serial_bus {
-            Some(bus) => format!(
-                "kind = \"serial-sunspec\"\nbus = {}",
-                toml::Value::String(bus.clone())
-            ),
-            None => format!(
-                "kind = \"sunspec\"\naddress = \"{}\"\nlistens_only = true",
-                self.address.expect("TCP endpoint validated")
-            ),
-        };
         write!(
             &mut block,
             r#"
@@ -332,31 +440,128 @@ fixed_ct_per_kwh = {:?}
 network_ct_per_kwh = {:?}
 standing_charge_eur_per_year = {:?}
 modul = "none"
-
-[[drivers]]
-{endpoint}
-asset = "netzanschluss-zaehler"
-unit = {}
 "#,
-            self.fuse_a, self.energy_ct, self.network_ct, self.standing_eur, self.unit
+            self.fuse_a, self.energy_ct, self.network_ct, self.standing_eur
         )
         .expect("writing a String");
-        for (role, asset) in [
-            (DeviceRole::ObservedPv, self.roof.as_ref()),
-            (DeviceRole::ObservedBattery, self.storage.as_ref()),
-        ] {
+        for (id, asset) in [("pv", &self.roof), ("battery", &self.storage)] {
             if let Some(a) = asset {
-                let id = role.asset();
                 let date = toml::Value::String(a.commissioned.clone());
-                let capabilities = if role == DeviceRole::ObservedPv && verified_curtailment {
-                    format!("rating_kw = {:?}", a.power_kw)
-                } else {
-                    "listens_only = true".into()
-                };
-                writeln!(&mut block,"\n[site.declared.{id}]\ncommissioned = {date}\n\n[[drivers]]\nkind = \"sunspec\"\nasset = \"{id}\"\naddress = \"{}\"\nunit = {}\n{capabilities}",a.address,a.unit).expect("writing a String");
+                writeln!(&mut block, "\n[site.declared.{id}]\ncommissioned = {date}")
+                    .expect("writing a String");
             }
         }
+        for device in devices {
+            let rating = self.roof.as_ref().map(|r| r.power_kw);
+            block.push_str(&device.driver(self.serial_bus.as_deref(), rating));
+        }
         block
+    }
+}
+
+/// The device at an address, asked once however many assets name it.
+async fn lookup(at: At, known: &mut Vec<(At, Found)>) -> Result<Found, Refusal> {
+    let (host, port, unit) = at;
+    if !is_private(host) || port.is_some_and(|p| !MODBUS_PORTS.contains(&p)) {
+        return Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "Enter a private address. The port is 502 or 1502.",
+        ));
+    }
+    if let Some((_, found)) = known.iter().find(|(k, _)| *k == at) {
+        return Ok(found.clone());
+    }
+    let found = recognise(host, port, unit).await.ok_or_else(|| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "No device this gateway can read answered at {host}. Check that Modbus TCP is \
+                 switched on in the device, and enter its port and unit if they were changed."
+            ),
+        )
+    })?;
+    known.push((at, found.clone()));
+    Ok(found)
+}
+
+fn accept(role: DeviceRole, kind: Kind, found: Found) -> Result<Selected, Refusal> {
+    if !role.supports(&found.identity) {
+        let what = match kind {
+            Kind::Meter => "a three-phase connection meter",
+            Kind::Inverter => "a solar inverter",
+            Kind::Battery => "a battery",
+        };
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "The {} at {} does not publish {what}. Where several devices share an \
+                 address, enter the Modbus unit of the one you mean.",
+                found.identity.label(),
+                found.address
+            ),
+        ));
+    }
+    Ok(Selected {
+        role,
+        kind,
+        endpoint: MeterEndpoint::Tcp {
+            address: found.address,
+        },
+        unit: found.unit,
+        identity: found.identity,
+    })
+}
+
+impl Selected {
+    /// The `[[drivers]]` entry of this asset.
+    fn driver(&self, bus: Option<&str>, rating_kw: Option<f64>) -> String {
+        let asset = self.role.asset();
+        let mut out = String::from("\n[[drivers]]\n");
+        let mut line = |key: &str, value: toml::Value| {
+            writeln!(&mut out, "{key} = {value}").expect("writing a String");
+        };
+        let unit = toml::Value::Integer(self.unit.into());
+        match (&self.endpoint, self.identity.profile()) {
+            (MeterEndpoint::Serial { .. }, _) => {
+                line("kind", "serial-sunspec".into());
+                line("bus", bus.unwrap_or_default().into());
+                line("asset", asset.into());
+                line("unit", unit);
+            }
+            (MeterEndpoint::Tcp { address }, Some(profile)) => {
+                line("kind", "profile".into());
+                line("profile", profile.id.as_str().into());
+                line("asset", asset.into());
+                line("address", address_of(*address, profile.port()).into());
+                if self.unit != profile.unit() {
+                    line("unit", unit);
+                }
+                if profile.question(self.kind).is_some() {
+                    line("confirmed", true.into());
+                }
+            }
+            (MeterEndpoint::Tcp { address }, None) => {
+                line("kind", "sunspec".into());
+                line("asset", asset.into());
+                line("address", address.to_string().into());
+                line("unit", unit);
+                match rating_kw.filter(|_| self.role == DeviceRole::Pv) {
+                    Some(kw) => line("rating_kw", kw.into()),
+                    None => line("listens_only", true.into()),
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The address as a profile's configuration states it: without the port where
+/// that is the profile's own.
+fn address_of(address: SocketAddr, usual: u16) -> String {
+    if address.port() == usual {
+        address.ip().to_string()
+    } else {
+        address.to_string()
     }
 }
 
@@ -468,12 +673,34 @@ async fn apply(
 mod tests {
     use super::*;
 
-    #[test]
-    fn meter_bootstrap_validates_without_inheriting_reference_devices_or_declarations() {
-        let input = FirstMeter {
-            address: Some("127.0.0.1:1502".parse().unwrap()),
+    fn selected(role: DeviceRole, kind: Kind, profile: Option<&'static str>) -> Selected {
+        Selected {
+            role,
+            kind,
+            endpoint: MeterEndpoint::Tcp {
+                address: "127.0.0.1:1502".parse().unwrap(),
+            },
+            unit: if profile.is_some() { 71 } else { 2 },
+            identity: DeviceIdentity {
+                manufacturer: "virtual".into(),
+                model: "device".into(),
+                version: String::new(),
+                serial: "1".into(),
+                reads: vec!["meter", "pv", "battery"],
+                profile,
+                evidence: None,
+                inverter_model: None,
+                can_limit: false,
+            },
+        }
+    }
+
+    fn facts() -> FirstMeter {
+        FirstMeter {
+            host: Some("127.0.0.1".parse().unwrap()),
+            port: None,
             serial_bus: None,
-            unit: 2,
+            unit: None,
             fuse_a: 35,
             phases: 3,
             energy_ct: 20.0,
@@ -483,8 +710,13 @@ mod tests {
             storage: None,
             external_limit_controller: None,
             support: "Installer \"A\"".into(),
-        };
-        let config: crate::Settings = toml::from_str(&input.block("home.redb", false)).unwrap();
+        }
+    }
+
+    #[test]
+    fn meter_bootstrap_validates_without_inheriting_reference_devices_or_declarations() {
+        let meter = [selected(DeviceRole::ConnectionMeter, Kind::Meter, None)];
+        let config: crate::Settings = toml::from_str(&facts().block("home.redb", &meter)).unwrap();
         let running =
             super::super::assemble(&config, None, time::OffsetDateTime::now_utc()).unwrap();
         assert!(running.household.pv.is_none());
@@ -493,5 +725,71 @@ mod tests {
         assert!(config.site.declared.is_empty());
         assert_eq!(config.drivers.len(), 1);
         assert_eq!(config.support_contact.as_deref(), Some("Installer \"A\""));
+    }
+
+    /// SC-004: one hybrid inverter, entered once, is three assets.
+    #[tokio::test]
+    async fn one_hybrid_inverter_is_meter_roof_and_battery() {
+        let asset = |size| {
+            Some(ObservedAsset {
+                host: None,
+                port: None,
+                unit: None,
+                power_kw: 10.0,
+                size,
+                commissioned: "2025-03-01".into(),
+            })
+        };
+        let ask = FirstMeter {
+            roof: asset(9.8),
+            storage: asset(10.2),
+            external_limit_controller: Some("Steuerbox".into()),
+            ..facts()
+        };
+        ask.check_facts().unwrap();
+        let mut device =
+            ems_drv::testing::FakeRegisters::kostal_plenticore(ems_drv::modbus::map::Order::Little);
+        let address = super::super::recognise::tests::serve(move |r| device.respond(r)).await;
+        let devices = [
+            (DeviceRole::ConnectionMeter, Kind::Meter),
+            (DeviceRole::ObservedPv, Kind::Inverter),
+            (DeviceRole::ObservedBattery, Kind::Battery),
+        ]
+        .map(|(role, kind)| Selected {
+            endpoint: MeterEndpoint::Tcp { address },
+            ..selected(role, kind, Some("kostal-plenticore"))
+        });
+        let block = ask.block("home.redb", &devices);
+        let config: crate::Settings = toml::from_str(&block).unwrap();
+        let running = super::super::assemble(&config, None, time::OffsetDateTime::now_utc())
+            .unwrap_or_else(|e| panic!("{e}\n{block}"));
+        assert_eq!(block.matches("confirmed = true").count(), 1, "{block}");
+
+        let readings = live_readings(&config, &running, &devices).await;
+        let power: Vec<_> = readings.iter().map(|r| (r.asset, r.power_w)).collect();
+        assert_eq!(
+            power,
+            [
+                ("meter", Some(2_500.0)),
+                ("pv", Some(-4_000.0)),
+                ("battery", Some(-800.0)),
+            ]
+        );
+        assert_eq!(readings[2].soc_percent.map(f64::round), Some(55.0));
+    }
+
+    #[tokio::test]
+    async fn a_device_is_refused_for_what_it_does_not_publish() {
+        let mut found = Found {
+            address: "127.0.0.1:1502".parse().unwrap(),
+            unit: 1,
+            identity: selected(DeviceRole::Pv, Kind::Inverter, None).identity,
+        };
+        found.identity.reads = vec!["pv"];
+        let refused = accept(DeviceRole::ConnectionMeter, Kind::Meter, found).err();
+        assert!(refused.unwrap().1.contains("connection meter"));
+        let public = ("192.0.2.1".parse().unwrap(), None, None);
+        let refused = lookup(public, &mut Vec::new()).await.unwrap_err();
+        assert_eq!(refused.0, StatusCode::BAD_REQUEST);
     }
 }

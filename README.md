@@ -43,7 +43,7 @@ For a new installation, start the gateway with an empty or missing configuration
 cargo run -p hemsd -- run --config house.toml
 ```
 
-Open the local address printed by the gateway and sign in with its access code. Setup walks you through identifying a SunSpec connection meter and reviewing the installation settings before activation. For an RS-485 meter, provision the adapter once and select its bus and unit in Setup. [Serial meter guide](https://hupe1980.github.io/ems/docs/devices/#commission-a-serial-grid-meter)
+Open the local address printed by the gateway and sign in with its access code. Enter the address of your connection meter or hybrid inverter: Setup recognises SunSpec devices and [profiled inverters](https://hupe1980.github.io/ems/docs/devices/#read-a-hybrid-inverter-through-a-profile) and shows what they measure before you activate anything. For an RS-485 meter, provision the adapter once and select its bus and unit in Setup. [Serial meter guide](https://hupe1980.github.io/ems/docs/devices/#commission-a-serial-grid-meter)
 
 With a dedicated M-Bus converter, Setup shows cumulative heat in Wh after a complete reply from the commissioned meter. [Wired heat-meter guide](https://hupe1980.github.io/ems/docs/devices/#read-a-wired-heat-meter)
 
@@ -66,19 +66,21 @@ Gateway-to-fleet reports use the official Standard Webhooks SDK and one Base64-e
 
 ## Workspace
 
-The [crates](crates) implement grid rules, tariffs, forecasting, scheduling, device protocols, simulation and fleet interfaces. The domain crates and the [event catalogue](crates/ems-events/README.md) are published on crates.io. The daemon shell [`ems-service`](crates/ems-service/README.md) is published too, with a [guide](https://hupe1980.github.io/ems/docs/service-shell/) for writing your own service on it; the [event catalogue](crates/ems-events/README.md) carries the CloudEvents envelope, so your service reads EMS events with the code that sends them. The seven [fleet services](https://hupe1980.github.io/ems/docs/services/) handle prices, weather, evidence, enrolment, reporting and advisory findings. The [operator desk](services/fleetd/README.md#operator-desk) shows gateway freshness and up to 90 days of quarter-hour import and export per site. The [household portal](services/portald/README.md) shows daily energy history and simulated charging receipts. Both browser interfaces support [OIDC sign-in](deploy/oidc/README.md).
+The [crates](crates) implement grid rules, tariffs, forecasting, scheduling, device protocols, simulation and fleet interfaces. The domain crates, the [event catalogue](crates/ems-events/README.md) and the daemon shell [`ems-service`](crates/ems-service/README.md) are published on crates.io. [Write your own service](https://hupe1980.github.io/ems/docs/service-shell/)
+
+The seven [fleet services](https://hupe1980.github.io/ems/docs/services/) handle prices, weather, evidence, enrolment, reporting and advisory findings. The [operator desk](services/fleetd/README.md#operator-desk) shows gateway freshness and up to 90 days of quarter-hour import and export per site. The [household portal](services/portald/README.md) shows daily energy history and simulated charging receipts. Both browser interfaces support [OIDC sign-in](deploy/oidc/README.md).
 
 Build the site with `just site-build` (Rust via rustup, Node, Python 3.11+ and Zola). The build embeds the choices evaluated by `ems-sim` and `ems-device`, compares the Wasm exports with native results, and verifies the generated site. Preview it with `just site`.
 
 ## ✅ Quality
 
-1 597 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
+1 695 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
 check that keeps clocks and sockets out of the domain crates, the whole suite,
 the workspace guards, `cargo-deny` and the docs. Workspace guards include:
 
-- `check-citations` — 465 citations across five document families; all 465 of them against an index of primary sources resolve, or the build fails.
+- `check-citations` — 466 citations across five document families, all 466 of them against an index of primary sources.
 - `check-wire` — the 171 quantities and instants, each of which becomes money or evidence, say how they travel.
-- `check-deps-used` — 337 declared dependencies, every one reached from source.
+- `check-deps-used` — 340 declared dependencies, every one reached from source.
 - `check-actions` — every GitHub Action pinned by commit.
 
 Regulatory citations identify a decision, annex and clause, for example `[BK6-22-300 A1 4.5.2]`. See the [threat model](THREAT_MODEL.md) for trust boundaries and deployment assumptions.
@@ -88,10 +90,8 @@ Regulatory citations identify a decision, annex and clause, for example `[BK6-22
 ems is the platform for energy management behind the meter in the [Open Utility
 Stack](https://hupe1980.github.io/open-utility-stack/), open source for energy, e-mobility
 and telco. Its services are a reference implementation: run them as they are, or build
-your own on `ems-events`, `ems-service` and the domain crates. It speaks the stack's role
-contracts (today its event
-conventions; the role contracts follow), so any system that speaks them
-can work beside it or take its place. See the
+your own on `ems-events`, `ems-service` and the domain crates. It speaks the stack's event
+conventions, so a system that speaks them can work beside it. See the
 [platforms](https://hupe1980.github.io/open-utility-stack/docs/platforms/) and the
 [contracts](https://hupe1980.github.io/open-utility-stack/docs/contracts/).
 

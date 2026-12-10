@@ -4,6 +4,7 @@ description = "Run the home, building or industrial demo, validate a configurati
 weight = 1
 
 [extra]
+meta_title = "Install and run an open-source HEMS"
 group = "Start"
 +++
 

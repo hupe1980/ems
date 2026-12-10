@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/ems-core", "crates/ems-device", "crates/ems-drv", "crates/ems-flex", "crates/ems-grid", "crates/ems-realtime", "crates/ems-tariff", "crates/ems-forecast", "crates/ems-optimizer", "crates/ems-events", "crates/ems-service", "crates/ems-sim", "services/agentd", "services/fleetd", "services/forecastd", "services/hemsd", "services/bemsd", "services/cemsd", "services/histd", "services/obsd", "services/portald", "services/tariffd", "tools/ems-wasm", "xtask"]
 
 [workspace.package]
-version      = "0.15.0"
+version      = "0.16.0"
 authors      = ["hupe1980"]
 edition      = "2024"
 license      = "MIT OR Apache-2.0"
@@ -16,7 +16,7 @@ opcua-kit = { version = "0.2", default-features = false }
 openadr = { version = "0.14", default-features = false }
 mbus-kit = { version = "0.4.0", default-features = false }
 # Modbus TCP and RTU framing, client and server: sans-I/O, no_std, no allocation, no dependencies.
-modbus-kit = { version = "0.2", default-features = false }
+modbus-kit = { version = "0.3", default-features = false }
 # Solar position (NREL SPA), irradiance and the PV system chain: no_std, no dependencies.
 renewables = { version = "0.4", default-features = false, features = ["std"] }
 matter-kit = { version = "0.4", default-features = false }
@@ -25,7 +25,7 @@ ocpp-kit = { version = "0.9", default-features = false, features = ["v1_6"] }
 thiserror    = "2"
 serde        = { version = "1", features = ["derive"] }
 # Preserve f64 values across serialized forecasts and persisted controller state.
-serde_json   = { version = "1", features = ["float_roundtrip"] }
+serde_json   = { version = "1.0.157", features = ["float_roundtrip"] }
 time         = { version = "0.3", features = ["std", "macros", "parsing", "formatting", "serde-well-known"] }
 # Use PostgreSQL NUMERIC for exact settlement quantities.
 rust_decimal = { version = "1", features = ["macros", "db-tokio-postgres"] }
@@ -36,11 +36,17 @@ agentplane   = { version = "0.62", default-features = false, features = ["redb"]
 anyhow       = "1"
 toml         = { version = "1", default-features = false, features = ["parse", "serde"] }
 
-# Parse market feeds in ems-tariff. Fetching belongs to tariffd.
-quick-xml    = { version = "0.42", default-features = false }
+# Read ENTSO-E day-ahead documents and build their queries. No I/O: fetching belongs to tariffd.
+entsoe       = { version = "0.1" }
 
 # Berlin settlement calendar, OBIS identifiers and metering rules.
-metering     = { version = "0.29", features = ["serde"] }
+metering     = { version = "0.36", features = ["serde"] }
+
+# The negative-price rule of § 51 EEG for one plant.
+eeg          = { version = "0.1", features = ["time"] }
+
+# Read, build and filter CloudEvents.
+cloudevents-kit = { version = "0.2", default-features = false }
 
 # Keep transport and TLS in the edge daemon.
 eebus        = { version = "0.16", default-features = false, features = ["std"] }
@@ -52,29 +58,25 @@ s2-kit       = { version = "0.8", default-features = false, features = ["std", "
 # Select local interfaces for mDNS announcements.
 if-addrs     = { version = "0.15" }
 
-# Decode the supported SunSpec register models without a networking client.
-sunspec      = { version = "0.9", default-features = false, features = [
-    "model1", "model101", "model102", "model103", "model123", "model124",
-    "model201", "model202", "model203", "model204",
-    "model701", "model702", "model704", "model802",
-] }
+# Decode SunSpec models: a point or scale factor the device does not implement is an error, never a number.
+sunspec-kit  = { version = "0.3", default-features = false }
 
 # microlp is the default pure-Rust solver.
 good_lp      = { version = "1.15", default-features = false }
 
 # ── Internal (path + version so the domain crates can be published) ─────────
-ems-core      = { path = "crates/ems-core",      version = "0.15" }
-ems-device    = { path = "crates/ems-device",    version = "0.15" }
-ems-drv       = { path = "crates/ems-drv",       version = "0.15" }
-ems-flex      = { path = "crates/ems-flex",      version = "0.15" }
-ems-grid      = { path = "crates/ems-grid",      version = "0.15" }
-ems-tariff    = { path = "crates/ems-tariff",    version = "0.15" }
-ems-forecast  = { path = "crates/ems-forecast",  version = "0.15" }
-ems-optimizer = { path = "crates/ems-optimizer", version = "0.15" }
-ems-realtime  = { path = "crates/ems-realtime",  version = "0.15" }
-ems-events    = { path = "crates/ems-events",    version = "0.15" }
-ems-service   = { path = "crates/ems-service",   version = "0.15" }
-ems-sim       = { path = "crates/ems-sim",       version = "0.15" }
+ems-core      = { path = "crates/ems-core",      version = "0.16" }
+ems-device    = { path = "crates/ems-device",    version = "0.16" }
+ems-drv       = { path = "crates/ems-drv",       version = "0.16" }
+ems-flex      = { path = "crates/ems-flex",      version = "0.16" }
+ems-grid      = { path = "crates/ems-grid",      version = "0.16" }
+ems-tariff    = { path = "crates/ems-tariff",    version = "0.16" }
+ems-forecast  = { path = "crates/ems-forecast",  version = "0.16" }
+ems-optimizer = { path = "crates/ems-optimizer", version = "0.16" }
+ems-realtime  = { path = "crates/ems-realtime",  version = "0.16" }
+ems-events    = { path = "crates/ems-events",    version = "0.16" }
+ems-service   = { path = "crates/ems-service",   version = "0.16" }
+ems-sim       = { path = "crates/ems-sim",       version = "0.16" }
 
 # Shared runtime dependencies
 
@@ -92,7 +94,7 @@ tokio-util   = { version = "0.7", default-features = false }
 # Household evidence and its outbox entry share one transaction.
 redb         = { version = "4" }
 # Local measurement series and rollups. SQL and analytics are optional upstream features.
-chronix      = { version = "0.11", default-features = false }
+chronix      = { version = "0.12", default-features = false }
 # Match the Arrow major returned by chronix and read timestamps as integers.
 arrow        = { version = "59", default-features = false }
 # Fleet persistence uses PostgreSQL NUMERIC and TIMESTAMPTZ.
@@ -117,7 +119,7 @@ sha2          = { version = "0.11", default-features = false, features = ["alloc
 http         = "1"
 hex           = { version = "0.4", default-features = false, features = ["std"] }
 # Authenticate box-to-fleet messages with Standard Webhooks.
-standardwebhooks = "1.3"
+standardwebhooks = "1.4.2"
 base64        = { version = "0.23", default-features = false, features = ["std"] }
 # Generate credentials from operating-system entropy.
 getrandom     = { version = "0.4", default-features = false, features = ["std"] }

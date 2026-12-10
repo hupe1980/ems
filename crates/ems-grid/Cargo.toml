@@ -15,6 +15,7 @@ rust-version = "1.89"
 
 [dependencies]
 ems-core    = { workspace = true }
+eeg          = { workspace = true }
 metering     = { workspace = true }
 rust_decimal = { workspace = true }
 serde        = { workspace = true, optional = true }

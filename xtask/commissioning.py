@@ -16,7 +16,7 @@ from pathlib import Path
 from doctor import ports, running, wait_for
 
 
-def test(binary, directory):
+def house(binary, directory):
     api, ship = ports(2)
     config = directory / "house.toml"
     token = secrets.token_hex(24)
@@ -87,27 +87,43 @@ def test(binary, directory):
             assert any(device["asset"] == "pv" and device["state"] == "responding"
                        for device in json.loads(request("/v1/trust"))["devices"])
 
-        first_api, = ports(1)
-        new_config = directory / "new.toml"
-        first_env = dict(env, EMS_HEMSD_LISTEN=f"127.0.0.1:{first_api}")
-        log_file = directory / "first-run.log"
-        with log_file.open("w") as first_log, running([binary, "run", "--config", str(new_config)],
-                                                     directory, first_env, first_log) as fresh:
-            pem.write_text(wait_for(lambda: ssl.get_server_certificate(("127.0.0.1", first_api), timeout=2), fresh))
-            match = wait_for(lambda: re.search(r"API  ([a-f0-9]{64})", log_file.read_text()), fresh)
-            subprocess.run(["node", str(Path(__file__).with_name("media.mjs")), "first-run-install", f"https://127.0.0.1:{first_api}"],
-                           check=True, env=dict(first_env, HEMS_TOKEN=match[1], GATEWAY_CERT=str(pem)), timeout=90)
-            saved = tomllib.loads(new_config.read_text())
-            assert saved["drivers"][0]["unit"] == 2 and saved["drivers"][0]["listens_only"]
-            assert saved["site"]["pv_planes"][0]["kwp"] == 8 and saved["site"]["battery_kwh"] == 10
-            assert saved["mode"] == "shadow"
-            by_asset = {d["asset"]: d for d in saved["drivers"]}
-            assert by_asset["pv"]["rating_kw"] == 8
-            assert by_asset["battery"]["listens_only"]
-            assert {d["asset"] for d in saved["drivers"]} == {"netzanschluss-zaehler", "pv", "battery"}
-        subprocess.run([binary, "run", "--config", str(new_config), "--check"], check=True, env=first_env, stdout=subprocess.DEVNULL)
+        saved = first_run(binary, directory, env, "first-run-install")
+        assert saved["drivers"][0]["unit"] == 2 and saved["drivers"][0]["listens_only"]
+        by_asset = {d["asset"]: d for d in saved["drivers"]}
+        assert by_asset["pv"]["rating_kw"] == 8
+        assert by_asset["battery"]["listens_only"]
+
+
+def first_run(binary, directory, env, mode):
+    """Commission an empty gateway through the browser and return what it saved."""
+    api, = ports(1)
+    config, log_file, pem = (directory / f"{mode}.{end}" for end in ("toml", "log", "pem"))
+    env = dict(env, EMS_HEMSD_LISTEN=f"127.0.0.1:{api}")
+    with log_file.open("w") as log, running([binary, "run", "--config", str(config)], directory, env, log) as fresh:
+        pem.write_text(wait_for(lambda: ssl.get_server_certificate(("127.0.0.1", api), timeout=2), fresh))
+        match = wait_for(lambda: re.search(r"API  ([a-f0-9]{64})", log_file.read_text()), fresh)
+        subprocess.run(["node", str(Path(__file__).with_name("media.mjs")), mode, f"https://127.0.0.1:{api}",
+                        *filter(None, [os.environ.get("SCREENS")])],
+                       check=True, env=dict(env, HEMS_TOKEN=match[1], GATEWAY_CERT=str(pem)), timeout=90)
+        saved = tomllib.loads(config.read_text())
+    assert saved["site"]["pv_planes"][0]["kwp"] == 8 and saved["site"]["battery_kwh"] == 10
+    assert saved["mode"] == "shadow"
+    assert {d["asset"] for d in saved["drivers"]} == {"netzanschluss-zaehler", "pv", "battery"}
+    subprocess.run([binary, "run", "--config", str(config), "--check"], check=True, env=env, stdout=subprocess.DEVNULL)
+    return saved
+
+
+def hybrid(binary, inverter, directory):
+    with (directory / "inverter.log").open("w") as log, running([inverter, "kostal"], directory, dict(os.environ), log) as peer:
+        wait_for(lambda: "1502" in (directory / "inverter.log").read_text(), peer)
+        saved = first_run(binary, directory, dict(os.environ), "first-run-hybrid")
+    for driver in saved["drivers"]:
+        assert driver["profile"] == "kostal-plenticore" and driver["address"] == "127.0.0.1"
+    assert [d.get("confirmed") for d in saved["drivers"]] == [True, None, None]
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temporary:
-        test(str(Path(sys.argv[1]).resolve()), Path(temporary))
+        binary, inverter = (str(Path(arg).resolve()) for arg in sys.argv[1:])
+        house(binary, Path(temporary))
+        hybrid(binary, inverter, Path(temporary))

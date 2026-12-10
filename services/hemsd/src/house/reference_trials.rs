@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration as Period;
 
 use ems_core::prelude::Slot;
+use ems_drv::testing::offset;
 use ems_realtime::arbiter::{Arbiter, ArbiterConfig, CemRequest, Tick};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
@@ -675,16 +676,31 @@ async fn set_battery_watts(controller: &mut super::modbus::Client, enable: u16, 
         .unwrap();
 }
 
+/// The active setting in a model 704 body: mode, switch, scale, watts and
+/// seconds to reversion.
+fn active_setting(body: &[u16]) -> (u16, u16, u16, i32, i32) {
+    let word = |point| body[usize::from(offset(704, point))];
+    let wide = |point| {
+        let at = usize::from(offset(704, point));
+        (i32::from(body[at].cast_signed()) << 16) | i32::from(body[at + 1])
+    };
+    (
+        word("WSetMod"),
+        word("WSetEna"),
+        word("WSet_SF"),
+        wide("WSet"),
+        wide("WSetRvrtRem"),
+    )
+}
+
 /// An independent Modbus controller drives unit 3 while the gateway's own
 /// meter driver observes the resulting flow at unit 2.
 #[tokio::test]
 async fn signed_battery_power_reverts_on_the_wire() {
-    use sunspec::Model as _;
-    use sunspec::models::model704::{Model704, WSetEna, WSetMod};
     let scenario = Scenario::winter_with_grid_event(HouseholdConfig::default());
     let mut wire = Participant::new(&scenario, true).await;
     let (mut controller, body, length) = battery_controller(wire.socket.peer_addr().unwrap()).await;
-    let enable = body + Model704::W_SET_ENA.offset;
+    let enable = body + offset(704, "WSetEna");
     let mut now = scenario.start();
     for watts in [-2000_i32, 1500] {
         set_battery_watts(&mut controller, enable, watts).await;
@@ -709,12 +725,7 @@ async fn signed_battery_power_reverts_on_the_wire() {
             .await
             .unwrap()
             .unwrap();
-        let active = Model704::parse(&words).unwrap();
-        assert_eq!(active.w_set_mod, Some(WSetMod::Watts));
-        assert_eq!(active.w_set_ena, Some(WSetEna::Enabled));
-        assert_eq!(active.w_set_sf, Some(0));
-        assert_eq!(active.w_set, Some(watts));
-        assert_eq!(active.w_set_rvrt_rem, Some(29));
+        assert_eq!(active_setting(&words), (1, 1, 0, watts, 29));
         for invalid in [&[1, 1, 0x7fff, 0xffff][..], &[1, 1, 0], &[1, 0, 0, 0]] {
             let refused = controller
                 .write_multiple_registers(enable, invalid)
@@ -742,16 +753,12 @@ async fn signed_battery_power_reverts_on_the_wire() {
         );
         plant.step(now + Duration::SECOND, Duration::seconds(29));
     }
-    let expired = Model704::parse(
-        &controller
-            .read_holding_registers(body, length)
-            .await
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(expired.w_set_ena, Some(WSetEna::Disabled));
-    assert_eq!(expired.w_set_rvrt_rem, Some(0));
+    let expired = controller
+        .read_holding_registers(body, length)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active_setting(&expired), (1, 0, 0, 0, 0));
     // A single plant step can straddle expiry. Charge for 30 seconds, then
     // cover the house autonomously during the final second.
     set_battery_watts(&mut controller, enable, -2000).await;

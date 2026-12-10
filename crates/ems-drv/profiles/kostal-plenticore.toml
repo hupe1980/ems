@@ -1,0 +1,63 @@
+# Registers as the document numbers them; they are used on the wire unchanged.
+
+id = "kostal-plenticore"
+manufacturer = "KOSTAL"
+name = "PLENTICORE"
+
+[source]
+title = "KOSTAL Interface description MODBUS (TCP) & SunSpec with control information"
+version = "2.10"
+date = "2026-11-12"
+url = "https://www.kostal-solar-electric.com/fileadmin/downloadcenter/kse/BA/Protokollbeschreibung/BA_KOSTAL_Interface_MODBUS-TCP_SunSpec_with_Control.pdf"
+
+# 3.1: port 1502, unit 71.
+[wire]
+port = 1502
+unit = 71
+space = "holding"
+numbering = 0
+# 3.2, note 7: the owner can change the order of float registers.
+order = { register = 5, big = 1, little = 0 }
+
+[identity.model]
+register = 768
+length = 32
+starts_with = "PLENTICORE"
+
+[identity.serial]
+register = 559
+length = 16
+
+[pv]
+points = [
+  { register = 1066, word = "f32", scale = -1.0, field = "power" },
+  { register = 1056, word = "f32", field = "energy_out" },
+]
+
+[battery]
+# 3.2, note 6: type 0 is "No battery". One register on older firmware, two
+# since 3.07.03, so both have to be 0.
+presence = { register = 588, length = 2, absent = [0], missing = "no battery" }
+points = [
+  # The document gives every battery quantity minus for charging and plus for
+  # discharging (register 200; 3.4, note 2).
+  { register = 582, word = "s16", scale = -1.0, field = "power" },
+  { register = 514, word = "u16", scale = 0.01, field = "soc" },
+  { register = 214, word = "f32", field = "temperature_c" },
+  { register = 1046, word = "f32", field = "energy_in" },
+  { register = 1048, word = "f32", field = "energy_out" },
+]
+
+[meter]
+# 3.4, note 6.
+presence = { register = 1082, absent = [0xFF], missing = "no energy meter" }
+points = [
+  { register = 252, word = "f32", field = "power" },
+  { register = 220, word = "f32", field = "frequency_hz" },
+]
+
+# Register 252 is the grid's power only with the sensor at position 2. In
+# position 1 it is the household's consumption, and no register says which.
+[meter.confirm]
+en = "the KOSTAL energy meter is installed at the grid connection (sensor position 2), not in the consumption line"
+de = "der KOSTAL-Energiezähler am Netzanschluss sitzt (Sensorposition 2) und nicht im Verbrauchszweig"

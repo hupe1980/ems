@@ -1,15 +1,60 @@
 //! Commissioned model 704 watt-mode profile used by the virtual house.
+use super::decode;
 use super::{
     Command, CommandOutcome, DriverError, DriverEvent, Kind, LinkState, Pending, Power, Purpose,
     Request, Response, ResponseBody, SunSpec,
 };
-use sunspec::models::model704::{
-    Model704 as M, PfwAbs, PfwAbsRvrt, PfwInj, PfwInjRvrt, WSetEna, WSetEnaRvrt, WSetMod,
-};
-use sunspec::{Group, Model};
 use time::{Duration, OffsetDateTime};
 
-const LEN: u16 = M::LEN + PfwAbs::LEN + PfwAbsRvrt::LEN + PfwInj::LEN + PfwInjRvrt::LEN;
+/// The registers of model 704's body: its points and the four power-factor groups.
+const LEN: u16 = 65;
+
+/// The enable register, which the three setpoint registers follow.
+fn enable_offset() -> Option<u16> {
+    decode::offset(704, "WSetEna")
+}
+
+/// What model 704 says about the active-power setpoint. `None` for a point the
+/// device does not implement, or whose scale factor is not zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Setpoint {
+    enabled: Option<bool>,
+    mode: Option<u32>,
+    watts: Option<i32>,
+    reverts_enabled: Option<bool>,
+    revert_after: Option<u32>,
+    reverts_in: Option<u32>,
+}
+
+/// `WSetMod`: the setpoint is in watts rather than in per cent.
+const WATTS: u32 = 1;
+
+impl Setpoint {
+    fn parse(body: &[u16]) -> Option<Self> {
+        let model = decode::model(704, body)?;
+        let state = |name| match model.get(name).ok()?.as_enum()?.value() {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        let count = |name| {
+            let value = model.get(name).ok()?.as_decimal()?;
+            (value.exponent() == 0).then(|| value.mantissa())
+        };
+        Some(Self {
+            enabled: state("WSetEna"),
+            mode: model
+                .get("WSetMod")
+                .ok()
+                .and_then(|v| v.as_enum())
+                .map(sunspec_kit::Enum::value),
+            watts: count("WSet").and_then(|w| w.try_into().ok()),
+            reverts_enabled: state("WSetEnaRvrt"),
+            revert_after: count("WSetRvrtTms").and_then(|s| s.try_into().ok()),
+            reverts_in: count("WSetRvrtRem").and_then(|s| s.try_into().ok()),
+        })
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Control {
@@ -30,7 +75,7 @@ impl Control {
 
     pub(super) fn observe(&mut self, words: &[u16], now: OffsetDateTime) {
         self.profile_at = None;
-        let Ok(m) = M::parse(words) else {
+        let Some(m) = Setpoint::parse(words) else {
             self.confirmed = None;
             return;
         };
@@ -39,21 +84,21 @@ impl Control {
             return;
         }
         self.profile_at = Some(now);
-        self.release_needed = m.w_set_ena == Some(WSetEna::Enabled);
-        if !self.release_needed || self.confirmed.is_some_and(|(w, _)| Some(w) != m.w_set) {
+        self.release_needed = m.enabled == Some(true);
+        if !self.release_needed || self.confirmed.is_some_and(|(w, _)| Some(w) != m.watts) {
             self.confirmed = None;
         }
     }
 }
 
-fn eligible(m: &M) -> bool {
+fn eligible(m: &Setpoint) -> bool {
     matches!(
-        (m.w_set_ena, m.w_set_rvrt_rem),
-        (Some(WSetEna::Disabled), Some(0)) | (Some(WSetEna::Enabled), Some(1..=30))
-    ) && m.w_set_mod == Some(WSetMod::Watts)
-        && m.w_set_sf == Some(0)
-        && m.w_set_ena_rvrt == Some(WSetEnaRvrt::Disabled)
-        && m.w_set_rvrt_tms == Some(30)
+        (m.enabled, m.reverts_in),
+        (Some(false), Some(0)) | (Some(true), Some(1..=30))
+    ) && m.mode == Some(WATTS)
+        && m.watts.is_some()
+        && m.reverts_enabled == Some(false)
+        && m.revert_after == Some(30)
 }
 
 impl SunSpec {
@@ -157,7 +202,7 @@ impl SunSpec {
             .find_map(|(id, base, len)| (id == 704 && len >= LEN).then_some(base))
             .ok_or(DriverError::NotConnected)?;
         let address = body
-            .checked_add(M::W_SET_ENA.offset)
+            .checked_add(enable_offset().ok_or(DriverError::NotConnected)?)
             .ok_or(DriverError::NotConnected)?;
         let values = target.map_or_else(
             || vec![0],
@@ -178,6 +223,7 @@ impl SunSpec {
             transaction,
             at: now,
             purpose: Purpose::StorageWrite { address, target },
+            rebased: false,
         });
         Ok(())
     }
@@ -191,9 +237,11 @@ impl SunSpec {
         let target = match pending.purpose {
             Purpose::StorageWrite { address, target } => {
                 let count = if target.is_some() { 4 } else { 1 };
-                if response.body == (ResponseBody::WriteAccepted { address, count }) {
+                if response.body == (ResponseBody::WriteAccepted { address, count })
+                    && let Some(body) = enable_offset().and_then(|o| address.checked_sub(o))
+                {
                     self.read(
-                        address - M::W_SET_ENA.offset,
+                        body,
                         LEN,
                         Purpose::StorageReadback {
                             target,
@@ -209,18 +257,16 @@ impl SunSpec {
                 if let ResponseBody::Registers(words) = &response.body
                     && response.function == 3
                     && words.len() == usize::from(LEN)
-                    && let Ok(m) = M::parse(words)
+                    && let Some(m) = Setpoint::parse(words)
                     && eligible(&m)
                 {
                     let confirmed = match target {
                         Some(w) => {
-                            m.w_set_ena == Some(WSetEna::Enabled)
-                                && m.w_set == Some(w)
-                                && m.w_set_rvrt_rem.is_some_and(|t| t > 0)
+                            m.enabled == Some(true)
+                                && m.watts == Some(w)
+                                && m.reverts_in.is_some_and(|t| t > 0)
                         }
-                        None => {
-                            m.w_set_ena == Some(WSetEna::Disabled) && m.w_set_rvrt_rem == Some(0)
-                        }
+                        None => m.enabled == Some(false) && m.reverts_in == Some(0),
                     };
                     if confirmed {
                         let state = self.storage.as_mut().expect("storage readback");
@@ -255,12 +301,13 @@ mod tests {
     use super::*;
     use crate::Driver;
     use crate::modbus::Cadence;
+    use crate::testing::offset;
     use ems_core::prelude::AssetId;
 
     fn profile() -> Vec<u16> {
         let mut words = vec![0; usize::from(LEN)];
-        words[usize::from(M::W_SET_MOD.offset)] = 1;
-        words[usize::from(M::W_SET_RVRT_TMS.offset + 1)] = 30;
+        words[usize::from(offset(704, "WSetMod"))] = 1;
+        words[usize::from(offset(704, "WSetRvrtTms") + 1)] = 30;
         words
     }
 
@@ -276,10 +323,10 @@ mod tests {
         driver.models.insert(704, 300, LEN);
         let setpoint = Command::ActivePower(power);
         for point in [
-            M::W_SET_SF.offset,
-            M::W_SET_RVRT_TMS.offset + 1,
-            M::W_SET_MOD.offset,
-            M::W_SET_ENA_RVRT.offset,
+            offset(704, "WSet_SF"),
+            offset(704, "WSetRvrtTms") + 1,
+            offset(704, "WSetMod"),
+            offset(704, "WSetEnaRvrt"),
         ] {
             let mut wrong = profile();
             wrong[usize::from(point)] = 2;

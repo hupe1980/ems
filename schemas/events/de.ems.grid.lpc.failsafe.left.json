@@ -1,82 +1,15 @@
 {
-  "$defs": {
-    "FailsafeLeft": {
-      "description": "Whether a reduction remains after the failsafe ended.",
-      "properties": {
-        "reduced": {
-          "description": "True when a reduction still applies.",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "reduced"
-      ],
-      "type": "object"
-    }
-  },
   "$id": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.failsafe.left.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
   "description": "Control-box contact restored or failsafe expired",
   "properties": {
-    "data": {
-      "$ref": "#/$defs/FailsafeLeft"
-    },
-    "datacategory": {
-      "const": "standard"
-    },
-    "dataclassification": {
-      "const": "confidential"
-    },
-    "datacontenttype": {
-      "const": "application/json"
-    },
-    "dataregulation": {
-      "const": "GDPR"
-    },
-    "dataschema": {
-      "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.failsafe.left.json#/properties/data"
-    },
-    "id": {
-      "description": "Unique per `source`; a receiver deduplicates on the pair.",
-      "type": "string"
-    },
-    "partitionkey": {
-      "description": "The site the event is about; events with one key are ordered.",
-      "type": "string"
-    },
-    "source": {
-      "description": "`ems://sites/<site>`",
-      "type": "string"
-    },
-    "specversion": {
-      "const": "1.0"
-    },
-    "subject": {
-      "type": "string"
-    },
-    "time": {
-      "format": "date-time",
-      "pattern": "Z$",
-      "type": "string"
-    },
-    "type": {
-      "const": "de.ems.grid.lpc.failsafe.left"
+    "reduced": {
+      "description": "True when a reduction still applies.",
+      "type": "boolean"
     }
   },
   "required": [
-    "specversion",
-    "id",
-    "source",
-    "type",
-    "time",
-    "datacontenttype",
-    "dataschema",
-    "partitionkey",
-    "dataclassification",
-    "data",
-    "dataregulation",
-    "datacategory"
+    "reduced"
   ],
   "title": "de.ems.grid.lpc.failsafe.left",
   "type": "object"

@@ -1,6 +1,6 @@
 +++
 title = "Household energy forecasts"
-description = "How the gateway learns rooftop output and household demand, and how to read its forecast scores."
+description = "How the gateway forecasts PV output and household demand, and how to read its forecast scores."
 weight = 9
 
 [extra]

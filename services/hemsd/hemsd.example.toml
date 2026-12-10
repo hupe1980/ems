@@ -52,6 +52,10 @@ autarky_eur_per_kwh = 0.0
 #
 # Set the capacity of an absent asset to zero. A driver referring to it fails validation.
 [site]
+# The name the household's fleet knows it by: the key of its credentials in histd
+# and obsd, and the source of every event it sends. Lower case, digits, `.`, `_`, `-`.
+id = "reference-household"
+
 # The inverter, then each plane of modules behind it (one to four). Tilt: 0° flat,
 # 90° vertical. Azimuth clockwise from north: 90° east, 180° south, 270° west.
 # An east–west roof is two planes:
@@ -127,6 +131,8 @@ dishwasher_kw_steps = [2.0, 0.2, 0.2, 0.2, 1.8, 0.1]
 # Set true after the network operator’s first successful controllability test (§ 9 Abs. 2 EEG).
 imsys_control_device = false
 # Date the intelligent metering system was installed. Omit if none is installed.
+# § 51 Abs. 2 Nr. 1 EEG: a roof below 100 kW commissioned from 25.02.2025 keeps
+# its tariff at negative prices until the end of that calendar year.
 imsys_since = "2024-06-01"
 # § 9 Abs. 2 S. 4: a Steckersolargerät within **both** size tests — 2 kW DC and
 # 800 W AC — is outside the cap altogether.
@@ -243,7 +249,6 @@ request_timeout_s = 10
 # Grid-control evidence is recorded locally before delivery. Pending batches remain in the outbox.
 [histd]
 url = "https://histd.internal:7580"
-site = "reference-household"
 # Reference a credential provisioned outside this file.
 token = "env:EMS_HISTD_TOKEN"
 # Seconds between outbox deliveries.
@@ -351,12 +356,23 @@ listens_only = true
 # address = "192.168.1.40:4712"
 # ski = "0000000000000000000000000000000000000000"
 
+# A hybrid inverter the gateway knows: `hemsd device list`. One entry per asset;
+# entries with the same address share its connection. A profile only reads, so
+# PV and battery need mode = "shadow". `confirmed = true` says the installation
+# was checked where the profile asks; `hemsd run --check` prints the question.
+#
+# [[drivers]]
+# kind = "profile"
+# profile = "sungrow-sh"
+# asset = "netzanschluss-zaehler"
+# address = "192.168.1.50"
+
 # Vendor-specific Modbus map. Use the manufacturer’s addresses for the exact
 # model. Read points cannot issue commands. Declare permitted writes separately.
 #
 # For each point, choose "holding" (default) or "input", a word format
-# (u16, s16, u32, s32, u32_swapped, s32_swapped), and a scale that converts
-# the raw value to watts, °C or state-of-charge fraction. Power is positive
+# (u16, s16, u32, s32, f32; order = "little" where the low word comes first),
+# and a scale that converts the raw value to the field's unit. Power is positive
 # into the asset. A read-only map can accompany a separate actuator, provided
 # the two drivers do not both claim the measurement role.
 #

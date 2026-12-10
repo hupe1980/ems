@@ -126,13 +126,13 @@ impl SteuVe {
     #[must_use]
     pub fn minimum_power_direct(&self) -> Power {
         m14a::steuerbare_verbrauchseinrichtungen(&[self.as_metering()])
-            .and_then(|steuve| steuve.first().copied())
-            .map_or(Power::ZERO, |steuve| {
-                from_minimum(m14a::mindestleistung_direktansteuerung(
-                    &steuve,
-                    &Para14aConfig::VERMUTUNG,
-                ))
+            .and_then(|steuve| {
+                m14a::mindestleistung_direktansteuerung(
+                    steuve.first()?,
+                    &Para14aConfig::bk6_22_300(),
+                )
             })
+            .map_or(Power::ZERO, from_minimum)
     }
 
     /// This device as `metering` counts it: one Anlage, which `metering`
@@ -152,7 +152,7 @@ impl SteuVe {
 #[must_use]
 pub fn gleichzeitigkeitsfaktor(n: usize) -> f64 {
     use rust_decimal::prelude::ToPrimitive;
-    Para14aConfig::VERMUTUNG
+    Para14aConfig::bk6_22_300()
         .gleichzeitigkeitsfaktor(n)
         .and_then(|d| d.to_f64())
         .unwrap_or(1.0)
@@ -190,7 +190,7 @@ pub fn minimum_power(devices: &[SteuVe], mode: ControlMode) -> Power {
         ControlMode::Direct => devices.iter().map(SteuVe::minimum_power_direct).sum(),
         ControlMode::Ems => {
             let anlagen: Vec<m14a::Anlage> = devices.iter().map(SteuVe::as_metering).collect();
-            m14a::mindestleistung_ems(&anlagen, &Para14aConfig::VERMUTUNG)
+            m14a::mindestleistung_ems(&anlagen, &Para14aConfig::bk6_22_300())
                 .map_or(Power::ZERO, from_minimum)
         }
     }

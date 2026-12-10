@@ -1,91 +1,24 @@
 {
-  "$defs": {
-    "LimitReceived": {
-      "description": "`de.ems.grid.lpc.limit.received`: the network operator reduced the\nconnection.",
-      "properties": {
-        "limit_w": {
-          "description": "The ceiling on the controllable devices, W.",
-          "format": "double",
-          "type": "number"
-        },
-        "minimum_w": {
-          "description": "What § 14a guarantees the household meanwhile, W.",
-          "format": "double",
-          "type": [
-            "number",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "limit_w"
-      ],
-      "type": "object"
-    }
-  },
   "$id": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.limit.received.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
   "description": "The network operator reduced the connection (§ 14a)",
   "properties": {
-    "data": {
-      "$ref": "#/$defs/LimitReceived"
+    "limit_w": {
+      "description": "The ceiling on the controllable devices, W.",
+      "format": "double",
+      "type": "number"
     },
-    "datacategory": {
-      "const": "standard"
-    },
-    "dataclassification": {
-      "const": "confidential"
-    },
-    "datacontenttype": {
-      "const": "application/json"
-    },
-    "dataregulation": {
-      "const": "GDPR"
-    },
-    "dataschema": {
-      "const": "https://hupe1980.github.io/ems/contracts/events/v1/de.ems.grid.lpc.limit.received.json#/properties/data"
-    },
-    "id": {
-      "description": "Unique per `source`; a receiver deduplicates on the pair.",
-      "type": "string"
-    },
-    "partitionkey": {
-      "description": "The site the event is about; events with one key are ordered.",
-      "type": "string"
-    },
-    "source": {
-      "description": "`ems://sites/<site>`",
-      "type": "string"
-    },
-    "specversion": {
-      "const": "1.0"
-    },
-    "subject": {
-      "type": "string"
-    },
-    "time": {
-      "format": "date-time",
-      "pattern": "Z$",
-      "type": "string"
-    },
-    "type": {
-      "const": "de.ems.grid.lpc.limit.received"
+    "minimum_w": {
+      "description": "What § 14a guarantees the household meanwhile, W.",
+      "format": "double",
+      "type": [
+        "number",
+        "null"
+      ]
     }
   },
   "required": [
-    "specversion",
-    "id",
-    "source",
-    "type",
-    "time",
-    "datacontenttype",
-    "dataschema",
-    "partitionkey",
-    "dataclassification",
-    "data",
-    "dataregulation",
-    "datacategory"
+    "limit_w"
   ],
   "title": "de.ems.grid.lpc.limit.received",
   "type": "object"

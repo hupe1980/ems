@@ -166,10 +166,15 @@ struct ControlBox {
 pub async fn run(config: &Path, certificate: Option<&Path>) -> anyhow::Result<()> {
     ensure!(config.is_file(), "household configuration file is missing");
     let settings: crate::Settings = ems_service::load(Some(config), "EMS_HEMSD")?;
-    crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())?;
+    let running = crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())?;
     let listen = settings.service.listen;
     let tls = settings.api.tls_on(listen).map_err(anyhow::Error::msg)?;
     println!("configuration  valid");
+    if settings.tariff.feed_in_ct_per_kwh > 0.0
+        && let Some(missing) = crate::site::para51_missing(&running.household.site)
+    {
+        println!("feed-in at negative prices  unknown: {missing}");
+    }
     let ip = match listen.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
         IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),

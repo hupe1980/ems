@@ -55,6 +55,7 @@
 
 use ems_core::asset::{Asset, PvArray};
 use ems_core::prelude::{Power, Site};
+use rust_decimal::Decimal;
 use time::Date;
 
 pub use ems_core::asset::{CapRelief, Para9Status};
@@ -386,61 +387,132 @@ impl GenerationProfile {
     }
 }
 
-/// The day § 51 EEG starts to reduce this plant's anzulegender Wert to zero in a
-/// quarter hour with a negative spot price, if it ever does.
-///
-/// `None` is "not yet, and possibly never" — and for a German household roof
-/// that is the ordinary answer, which is why the rule is worth stating carefully
-/// rather than as a boolean somebody sets by hand.
-///
-/// § 51 Abs. 1 zeroes the anzulegender Wert whenever the spot price is negative,
-/// and § 51 Abs. 2 then takes most household systems back out of it:
-///
-/// * **Nr. 1** — a plant below 100 kW is exempt for every period *before the end
-///   of the calendar year in which it is fitted with an intelligent metering
-///   system*. So the trigger is not the day the meter went in: it is the first
-///   of January after it, and a household that gets an iMSys in March keeps the
-///   remuneration for the negative hours of that whole year. It asks about the
-///   **fitting** and nothing about the Ansteuerbarkeit test § 9 Abs. 2 wants,
-///   which is why [`Para9Status::imsys_since`] is a separate fact from
-///   [`CapRelief::ImsysWithControl`].
-/// * **Nr. 2** — a plant below 2 kW is exempt until the end of the year the
-///   Bundesnetzagentur makes its § 85 Abs. 2 Nr. 12 Festlegung in. It has not,
-///   so such a plant is exempt indefinitely and this returns `None` for it
-///   whatever else is true. The day the Festlegung lands, that is one constant
-///   here.
-///
-/// At 100 kW and above neither exemption applies and the rule has always been in
-/// force, so the answer is the plant's own commissioning date.
-///
-/// The value goes on [`ems_tariff::FeedIn::para51_from`], where it reaches both
-/// remuneration schemes — because § 51 reduces the *anzulegender Wert*, which is
-/// what the Einspeisevergütung (§ 53 Abs. 1) and the Marktprämie (Anlage 1 zu
-/// § 23a Nr. 1) are both computed from.
-///
-/// [`ems_tariff::FeedIn::para51_from`]: https://docs.rs/ems-tariff
-#[must_use]
-pub fn para51_applies_from(profile: &GenerationProfile) -> Option<Date> {
-    if profile.installed_dc < PARA51_FESTLEGUNG_SIZE {
-        return None;
-    }
-    if profile.installed_dc >= PARA51_IMSYS_SIZE {
-        return profile.commissioned_at;
-    }
-    let since = profile.para9.imsys_since?;
-    // "vor dem Ablauf des Kalenderjahres, in dem die Anlage mit einem
-    // intelligenten Messsystem ausgestattet wird" — so the first period the rule
-    // reaches is the first of January following.
-    Date::from_calendar_date(since.year() + 1, time::Month::January, 1).ok()
+/// What § 51 EEG does to this plant in a quarter hour with a negative spot price.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NegativePrices {
+    /// The support is paid. The ordinary answer for a German household roof:
+    /// commissioned before 2016, or under a version of the rule that exempts
+    /// its size, or below 2 kW.
+    Paid,
+    /// From this day on, the anzulegender Wert is zero in every quarter hour
+    /// with a negative spot price.
+    ZeroedFrom(Date),
+    /// It cannot be said, and why.
+    Unknown(Para51Gap),
 }
 
-/// The size at or above which § 51 Abs. 2 Nr. 1 EEG's iMSys exemption stops
-/// applying.
-pub const PARA51_IMSYS_SIZE: Power = Power::new_const(100_000.0);
+/// What is missing to say whether a negative quarter hour is paid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Para51Gap {
+    /// The version of the rule follows the commissioning date.
+    #[error(
+        "the roof has no commissioning date, and the version of § 51 EEG that governs it follows \
+         that date"
+    )]
+    Commissioned,
+    /// A control device is declared in operation and the meter's date is not.
+    #[error(
+        "an intelligent metering system is declared in operation without the date it was \
+         installed, and § 51 Abs. 2 Nr. 1 EEG exempts the roof until the end of that year"
+    )]
+    MeterInstalled,
+    /// The version that governs a large plant looks at runs of hours.
+    #[error(
+        "a roof of this size and year loses its support only in long runs of negative hours \
+         (§ 100 EEG), which this box does not settle"
+    )]
+    RunsOfHours,
+    /// Commissioned after the last promulgated version.
+    #[error("no version of the EEG is promulgated for a plant commissioned on this date")]
+    NoLaw,
+}
 
-/// The size below which § 51 Abs. 2 Nr. 2 EEG exempts a plant until the
-/// Bundesnetzagentur's § 85 Abs. 2 Nr. 12 Festlegung, which has not been made.
-pub const PARA51_FESTLEGUNG_SIZE: Power = Power::new_const(2_000.0);
+/// What § 51 EEG does to this plant, under the version that governs it.
+///
+/// The rule is [`eeg`]'s, which cites each version and checks it against the
+/// transmission system operators' published tables. What decides it for a
+/// household roof:
+///
+/// * **The commissioning date** picks the version. § 51 as it reads today
+///   zeroes every negative quarter hour, for a plant commissioned from
+///   25.02.2025. The versions before it look at runs of hours and exempt every
+///   plant below 400 kW (2023 and 2024) or 500 kW (2016 to 2022), so a roof of
+///   2022 keeps its tariff whatever its meter does.
+/// * **The size and the meter** exempt a plant under today's version: below
+///   2 kW (§ 51 Abs. 2 Nr. 2), and below 100 kW *until the end of the calendar
+///   year in which it is fitted with an intelligent metering system* (Nr. 1). A
+///   meter fitted in March leaves that whole year paid. Nr. 1 asks about the
+///   **fitting** and not about the Ansteuerbarkeit test § 9 Abs. 2 wants, which
+///   is why [`Para9Status::imsys_since`] is a separate fact from
+///   [`CapRelief::ImsysWithControl`]. A roof that declares neither has no such
+///   meter.
+///
+/// The answer goes on `ems_tariff::FeedIn`, where it reaches both remuneration
+/// schemes, because § 51 reduces the *anzulegender Wert* both are computed from
+/// (§ 53 Abs. 1 and Anlage 1 zu § 23a Nr. 1).
+#[must_use]
+pub fn negative_prices(profile: &GenerationProfile) -> NegativePrices {
+    use eeg::{Granularity, Kilowatt, Plant, SmartMeter, Solar};
+
+    let Some(commissioned) = profile.commissioned_at else {
+        return NegativePrices::Unknown(Para51Gap::Commissioned);
+    };
+    // A date `eeg` cannot hold lies centuries away from any version of the law.
+    let Ok(since_day) = eeg::Date::try_from(commissioned) else {
+        return NegativePrices::Unknown(Para51Gap::NoLaw);
+    };
+    let installed = profile
+        .para9
+        .imsys_since
+        .and_then(|since| eeg::Date::try_from(since).ok());
+    let meter = match installed {
+        Some(since) => Some(SmartMeter::Installed(since)),
+        None if profile.para9.relief == CapRelief::ImsysWithControl => None,
+        None => Some(SmartMeter::None),
+    };
+    // Full or partial feed-in sets the tariff and not this rule.
+    let building = Solar::Building {
+        full_feed_in: false,
+    };
+    let Ok(capacity) = Decimal::try_from(profile.installed_dc.kw())
+        .map_err(|_| ())
+        .and_then(|kw| Kilowatt::new(kw.round_dp(3)).map_err(|_| ()))
+    else {
+        // No roof, so nothing it could earn.
+        return NegativePrices::Paid;
+    };
+    let mut plant = Plant::solar(building, capacity, since_day);
+    if let Some(meter) = meter {
+        plant = plant.with_smart_meter(meter);
+    }
+    let rule = match plant.negative_price_rule() {
+        Ok(rule) => rule,
+        Err(eeg::Error::MissingFact { .. }) => {
+            return NegativePrices::Unknown(Para51Gap::MeterInstalled);
+        }
+        Err(_) => return NegativePrices::Unknown(Para51Gap::NoLaw),
+    };
+    // The rule changes on the plant's first day or on the first of January the
+    // meter's exemption ends, and on no other day.
+    let after_the_meter = profile
+        .para9
+        .imsys_since
+        .and_then(|since| Date::from_calendar_date(since.year() + 1, time::Month::January, 1).ok());
+    for day in [Some(commissioned), after_the_meter].into_iter().flatten() {
+        let day = day.max(commissioned);
+        let Ok(on) = eeg::Date::try_from(day) else {
+            continue;
+        };
+        match rule.granularity_on(on) {
+            Granularity::NotApplicable => {}
+            Granularity::PerQuarterHour => return NegativePrices::ZeroedFrom(day),
+            // Runs of hours, and any measure a later release of `eeg` adds:
+            // neither can be settled from one quarter hour's price.
+            _ => return NegativePrices::Unknown(Para51Gap::RunsOfHours),
+        }
+    }
+    NegativePrices::Paid
+}
 
 /// The ceiling § 9 EEG, the EEBUS `MGCP` factor and an LPP session together put
 /// on this site's feed-in, and which of them set it.
@@ -473,6 +545,114 @@ mod tests {
             commissioned_at: commissioned,
             para9: Para9Status::default(),
         }
+    }
+
+    /// § 51 EEG by plant, written from the statute and its transitional rules
+    /// (§ 100 EEG) rather than from the implementation that answers.
+    #[test]
+    fn negative_hours_are_paid_as_the_version_of_the_commissioning_year_says() {
+        use NegativePrices::{Paid, Unknown, ZeroedFrom};
+        use time::macros::date;
+        let meter_2024 = Some(date!(2024 - 06 - 01));
+        let meter_2025 = Some(date!(2025 - 06 - 15));
+        let meter_2026 = Some(date!(2026 - 03 - 01));
+        for (kwp, commissioned, meter, expected) in [
+            // Every version before 25.02.2025 exempts a household's size,
+            // whatever its meter does.
+            (9.8, date!(2010 - 05 - 01), meter_2024, Paid),
+            (9.8, date!(2015 - 12 - 31), meter_2024, Paid),
+            (9.8, date!(2016 - 01 - 01), meter_2024, Paid),
+            (9.8, date!(2020 - 12 - 31), meter_2024, Paid),
+            (9.8, date!(2022 - 07 - 01), meter_2024, Paid),
+            (99.0, date!(2023 - 01 - 01), meter_2024, Paid),
+            (399.0, date!(2025 - 02 - 24), meter_2024, Paid),
+            (499.0, date!(2022 - 12 - 31), meter_2024, Paid),
+            // Today's version, from the day it came into force: paid until the
+            // end of the year the meter was fitted in.
+            (
+                9.8,
+                date!(2025 - 02 - 25),
+                meter_2024,
+                ZeroedFrom(date!(2025 - 02 - 25)),
+            ),
+            (
+                9.8,
+                date!(2025 - 06 - 15),
+                meter_2025,
+                ZeroedFrom(date!(2026 - 01 - 01)),
+            ),
+            (
+                9.8,
+                date!(2025 - 06 - 15),
+                meter_2026,
+                ZeroedFrom(date!(2027 - 01 - 01)),
+            ),
+            (9.8, date!(2026 - 04 - 01), None, Paid),
+            // The two size limits of § 51 Abs. 2.
+            (1.9, date!(2025 - 06 - 15), meter_2025, Paid),
+            (
+                2.0,
+                date!(2025 - 06 - 15),
+                meter_2025,
+                ZeroedFrom(date!(2026 - 01 - 01)),
+            ),
+            (
+                100.0,
+                date!(2025 - 06 - 15),
+                None,
+                ZeroedFrom(date!(2025 - 06 - 15)),
+            ),
+            // Large plants of the older versions, and a year without a law.
+            (
+                400.0,
+                date!(2023 - 06 - 01),
+                None,
+                Unknown(Para51Gap::RunsOfHours),
+            ),
+            (
+                500.0,
+                date!(2021 - 06 - 01),
+                None,
+                Unknown(Para51Gap::RunsOfHours),
+            ),
+            (
+                9.8,
+                date!(2027 - 01 - 01),
+                meter_2024,
+                Unknown(Para51Gap::NoLaw),
+            ),
+        ] {
+            let mut p = profile(kwp, Some(commissioned));
+            p.para9.imsys_since = meter;
+            assert_eq!(
+                negative_prices(&p),
+                expected,
+                "{kwp} kWp of {commissioned}, meter {meter:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_fact_is_named_only_where_the_rule_asks_for_it() {
+        assert_eq!(
+            negative_prices(&profile(9.8, None)),
+            NegativePrices::Unknown(Para51Gap::Commissioned)
+        );
+        // A control device in operation says there is a meter; the rule needs
+        // the year it was fitted in.
+        let with_control = |commissioned| {
+            let mut p = profile(9.8, Some(commissioned));
+            p.para9.relief = CapRelief::ImsysWithControl;
+            negative_prices(&p)
+        };
+        assert_eq!(
+            with_control(time::macros::date!(2025 - 06 - 01)),
+            NegativePrices::Unknown(Para51Gap::MeterInstalled)
+        );
+        assert_eq!(
+            with_control(time::macros::date!(2022 - 06 - 01)),
+            NegativePrices::Paid
+        );
     }
 
     #[test]

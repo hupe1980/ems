@@ -12,7 +12,7 @@
 //! service against somebody else's free API.
 //!
 //! **Reconcile.** Merge what arrives into the cache, under the trust order of
-//! `ems-tariff::cache`, so a Tibber curve arriving after an ENTSO-E one does
+//! `ems-tariff::cache`, so an aWATTar curve arriving after an ENTSO-E one does
 //! not overwrite it.
 //!
 //! **Serve.** Answer the box's question — "what do you have for this horizon" —
@@ -42,6 +42,7 @@
 )]
 
 pub mod api;
+pub mod check;
 pub mod config;
 pub mod mcp_server;
 pub mod modul3;

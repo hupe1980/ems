@@ -89,8 +89,7 @@ async fn a_reduction_reaches_a_receiver_signed_and_nothing_else_does() {
             Asked {
                 name: "Home Assistant".into(),
                 url,
-                types: vec!["de.ems.grid.*".into()],
-                subjects: vec![],
+                filters: serde_json::json!([{"prefix": {"type": "de.ems.grid."}}]),
                 public: false,
             },
             now,
@@ -162,8 +161,7 @@ async fn a_receiver_that_fails_gets_the_same_event_again_later() {
             Asked {
                 name: "Node-RED".into(),
                 url,
-                types: vec!["de.ems.grid.lpc.limit.received".into()],
-                subjects: vec![],
+                filters: serde_json::json!([{"exact": {"type": "de.ems.grid.lpc.limit.received"}}]),
                 public: false,
             },
             now,
@@ -219,8 +217,7 @@ async fn a_test_ping_says_what_the_receiver_answered() {
             Asked {
                 name: "the installer".into(),
                 url,
-                types: vec!["de.ems.test.ping".into()],
-                subjects: vec![],
+                filters: serde_json::json!([{"exact": {"type": "de.ems.test.ping"}}]),
                 public: false,
             },
             now,
@@ -242,30 +239,23 @@ async fn a_test_ping_says_what_the_receiver_answered() {
 async fn the_box_refuses_to_send_where_the_household_did_not_point_it() {
     let hooks = Webhooks::new("haus-1", None);
     let now = time::OffsetDateTime::now_utc();
-    let to = |url: &str, types: &[&str]| Asked {
+    let to = |url: &str, filter: serde_json::Value| Asked {
         name: "x".into(),
         url: url.into(),
-        types: types.iter().map(|t| (*t).to_owned()).collect(),
-        subjects: vec![],
+        filters: serde_json::json!([filter]),
         public: false,
     };
+    let grid = serde_json::json!({"prefix": {"type": "de.ems.grid."}});
+    let weather =
+        serde_json::json!({"prefix": {"type": format!("{}weather.", ems_events::PREFIX)}});
     for (what, asked) in [
+        ("loopback", to("http://127.0.0.1:9/hook", grid.clone())),
+        ("link-local", to("http://169.254.10.1/hook", grid)),
+        ("an unknown type", to("http://192.168.1.20/hook", weather)),
         (
-            "loopback",
-            to("http://127.0.0.1:9/hook", &["de.ems.grid.*"]),
+            "no filter at all",
+            to("http://192.168.1.20/hook", serde_json::json!({})),
         ),
-        (
-            "link-local",
-            to("http://169.254.10.1/hook", &["de.ems.grid.*"]),
-        ),
-        (
-            "an unknown type",
-            to(
-                "http://192.168.1.20/hook",
-                &[format!("{}weather.*", ems_events::PREFIX).as_str()],
-            ),
-        ),
-        ("no type", to("http://192.168.1.20/hook", &[])),
     ] {
         assert!(hooks.subscribe(asked, now).await.is_err(), "{what}");
     }
@@ -282,8 +272,7 @@ async fn a_ninth_system_is_refused() {
                 Asked {
                     name: format!("system {i}"),
                     url: format!("http://192.168.1.{}/hook", 10 + i),
-                    types: vec!["de.ems.*".into()],
-                    subjects: vec![],
+                    filters: serde_json::json!([{"prefix": {"type": "de.ems."}}]),
                     public: false,
                 },
                 now,
@@ -296,8 +285,7 @@ async fn a_ninth_system_is_refused() {
             Asked {
                 name: "one too many".into(),
                 url: "http://192.168.1.99/hook".into(),
-                types: vec!["de.ems.*".into()],
-                subjects: vec![],
+                filters: serde_json::json!([{"prefix": {"type": "de.ems."}}]),
                 public: false,
             },
             now,
@@ -330,8 +318,7 @@ async fn a_revoke_during_a_slow_delivery_holds() {
             Asked {
                 name: "slow".into(),
                 url,
-                types: vec!["de.ems.grid.*".into()],
-                subjects: vec![],
+                filters: serde_json::json!([{"prefix": {"type": "de.ems.grid."}}]),
                 public: false,
             },
             now,
@@ -368,8 +355,7 @@ async fn export_limit_lost_device_and_failsafe_exit_each_arrive_once() {
             Asked {
                 name: "Recorder".into(),
                 url,
-                types: vec!["de.ems.*".into()],
-                subjects: vec![],
+                filters: serde_json::json!([{"prefix": {"type": "de.ems."}}]),
                 public: false,
             },
             now,
@@ -416,6 +402,18 @@ async fn export_limit_lost_device_and_failsafe_exit_each_arrive_once() {
 }
 
 #[tokio::test]
+async fn a_subscription_that_cannot_be_read_does_not_silence_the_others() {
+    let store = hemsd::store::Store::in_memory().unwrap();
+    let kept = serde_json::json!({"name": "current"});
+    store.put_webhook("new", &kept, 8).unwrap();
+    store.put_webhook("old", &"another version's", 8).unwrap();
+    type Current = std::collections::BTreeMap<String, String>;
+    assert!(store.webhooks::<Current>().is_err());
+    assert_eq!(store.forget_unreadable_webhooks::<Current>().unwrap(), 1);
+    assert_eq!(store.webhooks::<Current>().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn a_restart_drops_expired_deliveries_and_a_reset_erases_the_subscription() {
     let (url, seen) = receiver().await;
     let store = Arc::new(Mutex::new(hemsd::store::Store::in_memory().unwrap()));
@@ -427,8 +425,7 @@ async fn a_restart_drops_expired_deliveries_and_a_reset_erases_the_subscription(
             Asked {
                 name: "Recorder".into(),
                 url,
-                types: vec!["de.ems.*".into()],
-                subjects: vec![],
+                filters: serde_json::json!([{"prefix": {"type": "de.ems."}}]),
                 public: false,
             },
             now,
@@ -534,8 +531,7 @@ async fn a_redirect_and_a_stalled_receiver_have_bounded_outcomes() {
                 Asked {
                     name: path.into(),
                     url: format!("http://{addr}/{path}"),
-                    types: vec![ems_events::TEST_PING.as_str().into()],
-                    subjects: vec![],
+                    filters: serde_json::json!([{"exact": {"type": ems_events::TEST_PING.as_str()}}]),
                     public: false,
                 },
                 now,
@@ -572,8 +568,7 @@ async fn only_the_affected_asset_gets_its_goal_or_deviation() {
             Asked {
                 name: "EV monitor".into(),
                 url,
-                types: vec!["de.ems.*".into()],
-                subjects: vec!["wallbox".into()],
+                filters: serde_json::json!([{"exact": {"subject": "wallbox"}}]),
                 public: false,
             },
             now,

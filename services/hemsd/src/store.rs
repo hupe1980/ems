@@ -49,12 +49,15 @@
 //! same value in every row is a join key for a join nobody makes. The site's
 //! name belongs to the report that leaves the box, not to its own record.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use ems_core::prelude::Power;
 use ems_grid::evidence::{ComplianceSample, ControlEvent};
 use ems_grid::mispel::{QuarterHour, RegisterAssertion};
-use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use redb::{
+    Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, TableHandle,
+};
 use thiserror::Error;
 use time::OffsetDateTime;
 
@@ -237,6 +240,26 @@ pub enum StoreError {
 macro_rules! sql {
     ($e:expr) => {
         ($e).map_err(|e| StoreError::Sql(e.to_string()))
+    };
+}
+
+/// Run a block once for every table but [`META`].
+///
+/// One list, because opening and erasing must name the same tables: a table
+/// added to the first and forgotten in the second is what a resold box carries
+/// to its next household.
+macro_rules! for_each_table {
+    ($table:ident => $body:block) => {
+        for_each_table!(@each $table $body
+            REGISTERS REGISTERS_OWED EVENTS EVENTS_BY_RECEIVED EVENTS_OWED SAMPLES LEARNED
+            IDENTITY FAILSAFE OUTBOUND OUTBOUND_OWED OUTBOUND_BY_EVENT MANAGERS GOALS
+            PRICE_SHEETS PUSH WEBHOOKS DAYS)
+    };
+    (@each $table:ident $body:block $($name:ident)+) => {
+        $({
+            let $table = $name;
+            $body
+        })+
     };
 }
 
@@ -496,24 +519,9 @@ impl Store {
         let store = Self { db };
         let write = sql!(store.db.begin_write())?;
         {
-            sql!(write.open_table(REGISTERS))?;
-            sql!(write.open_table(REGISTERS_OWED))?;
-            sql!(write.open_table(EVENTS))?;
-            sql!(write.open_table(EVENTS_BY_RECEIVED))?;
-            sql!(write.open_table(EVENTS_OWED))?;
-            sql!(write.open_table(SAMPLES))?;
-            sql!(write.open_table(LEARNED))?;
-            sql!(write.open_table(IDENTITY))?;
-            sql!(write.open_table(FAILSAFE))?;
-            sql!(write.open_table(OUTBOUND))?;
-            sql!(write.open_table(OUTBOUND_OWED))?;
-            sql!(write.open_table(OUTBOUND_BY_EVENT))?;
-            sql!(write.open_table(MANAGERS))?;
-            sql!(write.open_table(GOALS))?;
-            sql!(write.open_table(PRICE_SHEETS))?;
-            sql!(write.open_table(PUSH))?;
-            sql!(write.open_table(WEBHOOKS))?;
-            sql!(write.open_table(DAYS))?;
+            for_each_table!(table => {
+                sql!(write.open_table(table))?;
+            });
 
             let mut meta = sql!(write.open_table(META))?;
             let found = sql!(meta.get("schema"))?.map(|v| v.value());
@@ -864,6 +872,28 @@ impl Store {
             out.push(decode(0, subscription.value())?);
         }
         Ok(out)
+    }
+
+    /// Remove the subscriptions that are not a `T`, and say how many. One that
+    /// stayed would keep every other from being read.
+    ///
+    /// # Errors
+    /// [`StoreError`] where the store cannot be read or written.
+    pub fn forget_unreadable_webhooks<T: serde::de::DeserializeOwned>(
+        &self,
+    ) -> Result<usize, StoreError> {
+        let write = sql!(self.db.begin_write())?;
+        let mut gone = 0;
+        {
+            let mut table = sql!(write.open_table(WEBHOOKS))?;
+            sql!(table.retain(|_, kept| {
+                let readable = decode::<T>(0, kept).is_ok();
+                gone += usize::from(!readable);
+                readable
+            }))?;
+        }
+        sql!(write.commit())?;
+        Ok(gone)
     }
 
     /// Keep one under `id`, or replace it — unless that would make more than
@@ -1542,6 +1572,39 @@ impl Store {
         })
     }
 
+    /// How many entries each table holds, empty tables left out.
+    ///
+    /// # Errors
+    /// [`StoreError`].
+    pub fn contents(&self) -> Result<BTreeMap<String, u64>, StoreError> {
+        let read = sql!(self.db.begin_read())?;
+        let mut held = BTreeMap::new();
+        for_each_table!(table => {
+            let entries = sql!(sql!(read.open_table(table))?.len())?;
+            if entries > 0 {
+                held.insert(table.name().to_owned(), entries);
+            }
+        });
+        Ok(held)
+    }
+
+    /// Refuse while the fleet is owed anything: unforwarded evidence exists
+    /// only here, and `[A1 7.3]` asks for it for two years.
+    ///
+    /// # Errors
+    /// [`StoreError::EvidenceNotForwarded`], or [`StoreError::Sql`].
+    pub fn nothing_owed(&self) -> Result<(), StoreError> {
+        let owed = self.backlog()?;
+        if owed.is_empty() {
+            return Ok(());
+        }
+        Err(StoreError::EvidenceNotForwarded {
+            events: owed.events,
+            quarter_hours: owed.quarter_hours,
+            outbound: owed.outbound,
+        })
+    }
+
     /// Put the box back the way it left the factory.
     ///
     /// Two callers want the same operation. `ATC_LPC_COM_PT_CSInit_002` and its
@@ -1555,28 +1618,14 @@ impl Store {
     /// changed hands carrying it would leave the previous household's operator
     /// controlling the new one.
     ///
-    /// It clears **every table** in one transaction, because a half-reset box
-    /// has lost its evidence and kept an identity somebody still trusts. The
-    /// schema row is written again afterwards, so a reset box is a commissioned
-    /// box with nothing in it rather than one with no database; and
-    /// [`Store::eebus_failsafe`] answering `None` is what makes `hemsd`'s
-    /// `failsafe_in_force` fall back to the configured value.
-    ///
-    /// It **refuses** while the fleet is owed anything: unforwarded evidence
-    /// exists only here. See [`StoreError::EvidenceNotForwarded`].
+    /// [`crate::erase`] is the second caller, and clears the measurement series
+    /// beside this store first.
     ///
     /// # Errors
     /// [`StoreError::EvidenceNotForwarded`] where the fleet is still owed
-    /// anything, or [`StoreError::Sql`].
+    /// anything ([`Store::nothing_owed`]), or [`StoreError::Sql`].
     pub fn factory_reset(&mut self) -> Result<(), StoreError> {
-        let owed = self.backlog()?;
-        if !owed.is_empty() {
-            return Err(StoreError::EvidenceNotForwarded {
-                events: owed.events,
-                quarter_hours: owed.quarter_hours,
-                outbound: owed.outbound,
-            });
-        }
+        self.nothing_owed()?;
         self.wipe()
     }
 
@@ -1593,50 +1642,34 @@ impl Store {
         self.wipe()
     }
 
-    /// Empty every table in one transaction, and put the schema row back.
+    /// Drop every table in one transaction, put the schema row back, and give
+    /// the pages back to the file system.
+    ///
+    /// One transaction, because a half-reset box has lost its evidence and kept
+    /// an identity somebody still trusts. The schema row returns so that a reset
+    /// box is a commissioned box with nothing in it rather than one with no
+    /// database, and [`Store::eebus_failsafe`] answering `None` is what makes
+    /// `hemsd`'s `failsafe_in_force` fall back to the configured value.
     fn wipe(&mut self) -> Result<(), StoreError> {
         let write = sql!(self.db.begin_write())?;
         {
-            sql!(sql!(write.open_table(REGISTERS))?.retain(|_, _| false))?;
-            sql!(sql!(write.open_table(REGISTERS_OWED))?.retain(|_, ()| false))?;
-            sql!(sql!(write.open_table(EVENTS))?.retain(|_, _| false))?;
-            sql!(sql!(write.open_table(EVENTS_BY_RECEIVED))?.retain(|_, ()| false))?;
-            sql!(sql!(write.open_table(EVENTS_OWED))?.retain(|_, ()| false))?;
-            sql!(sql!(write.open_table(SAMPLES))?.retain(|_, _| false))?;
-            sql!(sql!(write.open_table(LEARNED))?.retain(|_, _| false))?;
-            sql!(sql!(write.open_table(IDENTITY))?.retain(|_, _| false))?;
-            sql!(sql!(write.open_table(FAILSAFE))?.retain(|_, _| false))?;
-            sql!(sql!(write.open_table(OUTBOUND))?.retain(|_, _| false))?;
-            sql!(sql!(write.open_table(OUTBOUND_OWED))?.retain(|_, ()| false))?;
-            sql!(sql!(write.open_table(OUTBOUND_BY_EVENT))?.retain(|_, _| false))?;
-            // The energy managers with it. A box that changed hands carrying
-            // these would let the previous household's aggregator go on driving
-            // the new one's battery — the same fault as keeping the EEBUS
-            // identity, which is what RED/EN 18031 asks a factory reset to
-            // prevent (D188).
-            sql!(sql!(write.open_table(MANAGERS))?.retain(|_, _| false))?;
-            // The next household did not ask for this one's car by seven.
-            sql!(sql!(write.open_table(GOALS))?.retain(|_, _| false))?;
-            sql!(sql!(write.open_table(PRICE_SHEETS))?.retain(|_, _| false))?;
-            // And the browsers it may notify: a resold box that kept them would
-            // go on telling the previous household's phones what the new one's
-            // network operator is doing. The signing key went with `IDENTITY`.
-            sql!(sql!(write.open_table(PUSH))?.retain(|_, _| false))?;
-            // And every system it told: the next household did not ask for its
-            // reductions to be sent to this one's Home Assistant.
-            sql!(sql!(write.open_table(WEBHOOKS))?.retain(|_, _| false))?;
-            // And the closed days: ninety days of when a household was home,
-            // away and charging are the last thing a box should carry to its
-            // next owner.
-            sql!(sql!(write.open_table(DAYS))?.retain(|_, _| false))?;
+            // Dropped whole rather than emptied entry by entry: `redb` is
+            // copy-on-write, and two years of registers rewritten inside one
+            // transaction grow the file more than tenfold first.
+            for_each_table!(table => {
+                sql!(write.delete_table(table))?;
+                sql!(write.open_table(table))?;
+            });
             // The counters go with it — a reset box hands out identifiers from
-            // one again, like the box it now is — and the schema row stays, so
-            // the next open runs no migration.
+            // one again, like the box it now is.
+            sql!(write.delete_table(META))?;
             let mut meta = sql!(write.open_table(META))?;
-            sql!(meta.retain(|_, _| false))?;
             sql!(meta.insert("schema", SCHEMA))?;
         }
-        sql!(write.commit())
+        sql!(write.commit())?;
+        // Freed pages keep their bytes until something overwrites them.
+        sql!(self.db.compact())?;
+        Ok(())
     }
 
     /// How many registers one sweep transaction may delete.
