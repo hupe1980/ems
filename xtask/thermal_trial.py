@@ -96,6 +96,8 @@ def main():
                 link = live.get_by_role("link", name="Winter trial: room comfort and hot water")
                 link.focus()
                 live.keyboard.press("Enter")
+                # The gateway simulates the winter day before it answers.
+                live.wait_for_url("**/thermal-trial", timeout=60_000)
                 expect(live.get_by_text("Short at minute 15")).to_be_visible()
                 expect(live.get_by_text("6475 Wh imported", exact=True)).to_be_visible()
                 expect(live.get_by_text("The baseline imported 125 Wh less.", exact=False)).to_be_visible()
