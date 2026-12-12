@@ -27,6 +27,7 @@ ems is experimental (pre-1.0), written in Rust and licensed MIT OR Apache-2.0. T
 ## Integration and operations
 
 - [Simulation and meter replay](https://hupe1980.github.io/ems/docs/simulation/): Test a household gateway with virtual devices, replay OCPP charging limits and community shares, and check an industrial dispatch against its meter.
+- [Testing with emstest](https://hupe1980.github.io/ems/docs/emstest/): emstest, a Python test kit on ems's crates: a SunSpec household and a § 14a Steuerbox over EEBUS LPC, for any home energy manager.
 - [Fleet services](https://hupe1980.github.io/ems/docs/services/): Choose the service for prices, weather, site records, gateway enrolment or fleet monitoring.
 - [Agents and MCP](https://hupe1980.github.io/ems/docs/agents/): Connect read-only MCP clients to fleet services and review advisory proposals with scoped credentials.
 - [Gateway and fleet security](https://hupe1980.github.io/ems/docs/security/): Verify device identity, configure TLS and access tokens, and check release provenance.

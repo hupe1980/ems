@@ -7,6 +7,22 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-12
+
+### Breaking changes
+
+- `ems-tariff`: the levies come from `abgaben` 0.2. `levies::Published` and `levies::PUBLISHED` are gone; `Levies::household`, `latest_published` and `published` cover 2023 to 2027. The 2027 Aufschlag für besondere Netznutzung (2,027 ct/kWh) is no longer marked as reserved: the operators' final grid tariffs include the federal grant it depended on.
+- `ems-grid`: § 51 EEG on `eeg` 0.4. An exemption that cannot be decided is `Unknown`, never `Paid`. eeg 0.1 counted § 51a one calendar year too many.
+
+### Added
+
+- `emstest` on PyPI, a Python test kit for any home energy manager. It provides a SunSpec household (inverter, connection meter and battery) over Modbus TCP and a § 14a Steuerbox over EEBUS LPC. It comes with pytest fixtures, assertions that show their evidence, and `emstest house` for the desk. One abi3 wheel per platform, published by trusted publishing. `just emstest-ems` drives `hemsd` with it. [Testing with emstest](https://hupe1980.github.io/ems/docs/emstest/)
+- `ems-drv` (feature `testing`): the SunSpec unit images the virtual house serves (`Unit`, `Refusal`, `signed`), and `point_offset`, which finds a point without panicking.
+
+### Changed
+
+- `chronix` 0.13. hemsd reads Arrow through `chronix::arrow` and no longer depends on `arrow` itself.
+
 ## [0.16.0] — 2026-12-11
 
 ### Breaking changes
@@ -527,7 +543,8 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
-[Unreleased]: https://github.com/hupe1980/ems/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/hupe1980/ems/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/hupe1980/ems/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/hupe1980/ems/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/hupe1980/ems/compare/v0.13.0...v0.14.0

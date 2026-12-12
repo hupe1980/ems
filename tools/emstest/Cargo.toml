@@ -1,0 +1,44 @@
+[package]
+name         = "emstest-native"
+# Held to the workspace's version by `tests/test_house.py`: the wheel and the
+# crates it serves never disagree.
+version      = "0.17.0"
+edition      = "2024"
+rust-version = "1.99"
+license      = "MIT OR Apache-2.0"
+repository   = "https://github.com/hupe1980/ems"
+description  = "PyO3 core of the emstest Python kit: a simulated household over SunSpec/Modbus TCP and a § 14a Steuerbox over EEBUS"
+publish      = false
+
+# Not a member of the ems workspace: PyO3 needs a Python to build against, and
+# `just ci` must not. `just emstest` builds and tests it.
+[workspace]
+
+[lib]
+# `cdylib` is what maturin packages; `rlib` keeps the logic unit-testable.
+name       = "emstest_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The devices are ems's own: the register images `hemsd house` serves and the
+# physics the reference days run on, so a HEMS is tested against what ems is.
+ems-core   = { path = "../../crates/ems-core" }
+ems-drv    = { path = "../../crates/ems-drv", default-features = false, features = ["testing"] }
+ems-sim    = { path = "../../crates/ems-sim", default-features = false }
+# Modbus TCP: the server checks every request in the specification's order
+# before the household sees it.
+modbus-kit = { version = "0.3", default-features = false, features = ["std"] }
+# The Steuerbox is `eebus`'s Energy Guard on SHIP with mutual TLS, the actor a
+# certifiable box runs; aws-lc-rs as everywhere in the stack.
+eebus      = { version = "0.16", default-features = false, features = ["std", "runtime", "aws-lc-rs"] }
+time       = { version = "0.3", features = ["std", "formatting"] }
+tokio      = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+
+# `pyo3/extension-module` is not a feature here: maturin enables it, and
+# declaring it would break `cargo test`'s link against libpython.
+pyo3 = { version = "0.29", features = ["abi3-py311"] }
+
+[profile.release]
+opt-level = 3
+lto       = "thin"
+strip     = "debuginfo"

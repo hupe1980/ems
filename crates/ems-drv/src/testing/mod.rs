@@ -1,4 +1,10 @@
-//! A SunSpec device that answers, for proving a driver against.
+//! SunSpec devices that answer, for proving a driver against.
+//!
+//! [`FakeSunSpec`] and [`FakeRegisters`] are frame-level doubles a driver test
+//! steps by hand. [`Unit`] is a device's register image with its controls: the
+//! inverter, connection meter and battery that `hemsd house` and the `emstest`
+//! kit serve over Modbus TCP, so a gateway is tested against the same registers
+//! wherever it is tested.
 //!
 //! The drivers are sans-I/O, so the device is too: a register map behind
 //! Modbus TCP framing, bytes in and bytes out. Nothing here opens a socket or
@@ -19,6 +25,11 @@
 //! assert!(device.function_codes().iter().all(|f| *f == 0x03));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+
+mod storage;
+mod unit;
+
+pub use unit::{Refusal, Unit, signed};
 
 use std::collections::BTreeMap;
 
@@ -46,6 +57,13 @@ const MAX_READ: u16 = 125;
 pub fn offset(model: u16, point: &str) -> u16 {
     crate::modbus::offset(model, point)
         .unwrap_or_else(|| panic!("SunSpec model {model} has no point {point}"))
+}
+
+/// Where a model keeps a point, or `None` where SunSpec defines no such model
+/// or point: [`offset`] for a caller that takes names from its own user.
+#[must_use]
+pub fn point_offset(model: u16, point: &str) -> Option<u16> {
+    crate::modbus::offset(model, point)
 }
 
 /// A body of this model with every register zero, its groups included once.

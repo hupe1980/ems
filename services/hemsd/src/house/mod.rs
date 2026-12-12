@@ -13,10 +13,8 @@ mod grid;
 pub mod modbus;
 #[cfg(test)]
 mod reference_trials;
-pub mod registers;
 mod room;
 pub mod steuerbox;
-mod storage;
 mod tank;
 pub mod thermal;
 pub mod winter;
@@ -34,7 +32,7 @@ use tokio::sync::watch;
 
 use crate::forecasting::Weather;
 use crate::scenario::Scenario;
-use registers::Unit;
+use ems_drv::testing::Unit;
 
 fn allowed_power(
     home: &crate::site::Household,

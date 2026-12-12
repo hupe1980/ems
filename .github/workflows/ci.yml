@@ -291,6 +291,53 @@ jobs:
       # And the box's ordinary build does not carry the simulator's server.
       - run: "! cargo tree -p hemsd -e normal | grep -q tokio-modbus"
 
+  # emstest, the Python test kit: outside the Cargo workspace, so the jobs
+  # above need no Python. The wheel is built at the abi3 floor, its suite runs
+  # against the wheel, and then against ems's own hemsd.
+  emstest:
+    name: emstest (test kit, and hemsd driven by it)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            tools/emstest
+            .
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: The kit's own tests and lints
+        working-directory: tools/emstest
+        run: |
+          cargo test -q --locked
+          cargo clippy -q --locked --all-targets -- -D warnings
+          cargo fmt --check
+      - name: Licences and advisories of what the wheel ships
+        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2
+        with:
+          manifest-path: tools/emstest/Cargo.toml
+          arguments: --config deny.toml
+          command: check
+      - name: Build the wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.15.0
+          command: build
+          args: --locked --manifest-path tools/emstest/Cargo.toml --out dist
+      - name: Test the wheel, lint the Python
+        run: |
+          pip install pytest ruff
+          pip install --no-deps dist/*.whl
+          cd tools/emstest && pytest -q && ruff check . && ruff format --check .
+      - name: Drive hemsd with it
+        run: |
+          cargo build -q --locked -p hemsd
+          cd tools/emstest
+          EMSTEST_HEMSD="$GITHUB_WORKSPACE/target/debug/hemsd" pytest -q -rs tests/test_against_ems.py
+
   doc:
     name: Documentation
     runs-on: ubuntu-latest

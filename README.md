@@ -64,6 +64,15 @@ Run `just interfaces` with Docker Buildx and Python 3.11+ to build the gateway a
 
 Gateway-to-fleet reports use the official Standard Webhooks SDK and one Base64-encoded signing key per household. [Configure and rotate a signing key](https://hupe1980.github.io/ems/docs/security/#secrets-and-transport)
 
+## Test a HEMS from Python
+
+`pip install emstest` puts a household on the wire for any home energy manager:
+a PV inverter, a battery and the grid connection meter over SunSpec Modbus TCP.
+Above it, a § 14a Steuerbox sends limits over EEBUS LPC. pytest fixtures change
+the sun and the load, and the assertions show the evidence when the HEMS fails
+to hold a bound. `just emstest-ems` points it at ems's own gateway.
+[Testing with emstest](https://hupe1980.github.io/ems/docs/emstest/) · [Package](tools/emstest/README.md)
+
 ## Workspace
 
 The [crates](crates) implement grid rules, tariffs, forecasting, scheduling, device protocols, simulation and fleet interfaces. The domain crates, the [event catalogue](crates/ems-events/README.md) and the daemon shell [`ems-service`](crates/ems-service/README.md) are published on crates.io. [Write your own service](https://hupe1980.github.io/ems/docs/service-shell/)
@@ -74,7 +83,7 @@ Build the site with `just site-build` (Rust via rustup, Node, Python 3.11+ and Z
 
 ## ✅ Quality
 
-1 695 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
+1 705 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
 check that keeps clocks and sockets out of the domain crates, the whole suite,
 the workspace guards, `cargo-deny` and the docs. Workspace guards include:
 

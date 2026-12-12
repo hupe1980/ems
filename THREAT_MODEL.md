@@ -209,6 +209,18 @@ development and CI — exists only in a build with the `house` feature.
 
 The household OCPP departure trial binds an ephemeral loopback port, permits one authenticated station and validates its connector, transaction, sample time and register boundaries. A returned station needs a fresh register before the next profile. The receipt withholds its outlet total when the close is missing. Connection energy requires four consecutive, monotonic, directional readings from the separate loopback meter. [Departure trial](services/hemsd/src/house/departure.rs)
 
+### emstest
+
+The Python test kit in `tools/emstest` runs the same SunSpec devices and an Energy Guard on a developer's machine or in CI.
+
+| Threat | Sev | Mitigation | Evidence | Status |
+|---|---|---|---|---|
+| `kit-served-to-the-lan` — a test household or box on a network address takes writes, or a box that trusts the first peer is reached from elsewhere | medium | Loopback only unless `exposed=True`; `accept_first` refused off loopback; the box completes SHIP only with the SKI it was given | `tools/emstest/tests/test_house.py` `test_SR_001_other_machines_need_an_explicit_opt_in`; `test_steuerbox.py` `test_SR_002_*` | Control |
+| `kit-key-read-by-others` — the box's kept key is read by another user and replayed against a HEMS that trusts it | medium | Created `0600` and atomically; a key others can read is refused | `test_steuerbox.py` `test_SR_003_*` | Control |
+| `kit-starved-by-a-peer` — a malformed, endless or flooding client stops the household answering the HEMS under test | low | Frames bounded by the Modbus ADU; sixteen connections at most | `test_house.py` `test_SR_004_*` | Control |
+| `kit-terminal-escape` — text from a HEMS rewrites the developer's terminal | low | Control sequences stripped before printing | `test_cli.py` `test_SR_006_text_from_a_hems_cannot_steer_the_terminal` | Control |
+| `kit-wheel-substituted` — a wheel on PyPI not built from this repository | medium | Published only from `release.yml` by trusted publishing, no stored token | `.github/workflows/release.yml` job `emstest-publish` | Control |
+
 ### The Steuerbox and the box's identity
 
 | Threat | Sev | Mitigation | Evidence | Status |

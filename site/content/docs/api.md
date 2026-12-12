@@ -1,7 +1,7 @@
 +++
 title = "Edge API reference"
 description = "Household HTTP routes, credentials, CloudEvents webhooks and OpenAPI, plus the read-only building and industrial demo endpoints."
-weight = 16
+weight = 17
 
 [extra]
 meta_title = "Energy gateway HTTP API and webhooks"

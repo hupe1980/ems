@@ -33,7 +33,7 @@ tagline    = "open-source energy manager (HEMS) for the German grid"
 
 # check-stats verifies the citation, test and domain-crate counts.
 stat_rules   = "466"
-stat_tests   = "1695"
+stat_tests   = "1705"
 stat_crates  = "10"
 stat_days    = "7"
 stat_horizon = "192"

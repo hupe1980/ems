@@ -1,0 +1,61 @@
+[build-system]
+requires      = ["maturin>=1.9,<2.0"]
+build-backend = "maturin"
+
+[project]
+name            = "emstest"
+# From Cargo.toml, which `tests/test_house.py` holds to the ems workspace.
+dynamic         = ["version"]
+description     = "Test kit for home energy managers: a simulated household over SunSpec/Modbus TCP and a § 14a Steuerbox over EEBUS, from pytest"
+readme          = "README.md"
+requires-python = ">=3.11"
+license         = { text = "MIT OR Apache-2.0" }
+keywords        = ["hems", "energy-management", "eebus", "lpc", "sunspec", "modbus", "14a-enwg", "testing", "pytest", "simulator"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: Pytest",
+    "Intended Audience :: Developers",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Scientific/Engineering",
+]
+# Nothing: the devices, the box and their protocols are compiled into the
+# extension, and the rest is the standard library. `pytest` loads the plugin
+# only inside a run.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+emstest = "emstest.cli:main"
+
+[project.urls]
+Repository    = "https://github.com/hupe1980/ems"
+Documentation = "https://hupe1980.github.io/ems/docs/emstest/"
+
+[project.entry-points.pytest11]
+emstest = "emstest.plugin"
+
+[tool.maturin]
+python-source = "python"
+module-name   = "emstest._native"
+# Here only: as a Cargo feature it would break `cargo test`'s link.
+features      = ["pyo3/extension-module"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config -p pytester"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+src = ["python", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.isort]
+known-local-folder = ["conftest"]

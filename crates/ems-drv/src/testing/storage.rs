@@ -1,9 +1,9 @@
 //! Virtual model 704 participant. The four-register watt-mode request is atomic.
+use super::offset;
 use ems_core::prelude::Power;
-use ems_drv::testing::offset;
 use time::Duration;
 
-use super::registers::Refusal;
+use super::unit::Refusal;
 
 const REVERSION_SECONDS: u16 = 30;
 

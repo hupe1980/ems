@@ -2,7 +2,7 @@
 //! Unit 1 accepts `silent`, `online` and `swap` on stdin. Unit 2 keeps reporting.
 
 #[cfg(unix)]
-use hemsd::house::registers::Unit;
+use ems_drv::testing::Unit;
 #[cfg(unix)]
 #[path = "serial_meter/peer.rs"]
 mod peer;

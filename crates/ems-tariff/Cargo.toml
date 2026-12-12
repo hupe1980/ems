@@ -13,6 +13,7 @@ homepage.workspace     = true
 rust-version.workspace = true
 
 [dependencies]
+abgaben      = { workspace = true }
 ems-core    = { workspace = true }
 ems-grid    = { workspace = true }
 entsoe       = { workspace = true }

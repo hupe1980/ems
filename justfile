@@ -160,6 +160,33 @@ deny:
 doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 
+# Outside the Cargo workspace, so `just ci` needs no Python.
+# 🐍 emstest, the Python test kit: build it into tools/emstest/.venv, test and lint it
+emstest:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd tools/emstest
+    [ -d .venv ] || uv venv -q --python 3.11 .venv || uv venv -q .venv
+    . .venv/bin/activate
+    uv pip install -q maturin pytest ruff
+    maturin develop -q --uv
+    cargo test -q --locked
+    cargo clippy -q --locked --all-targets -- -D warnings
+    pytest -q
+    ruff check . && ruff format --check .
+
+# hemsd reads the household, holds the roof's feed-in cap and acknowledges the
+# Steuerbox. Needs port 1502 free.
+# 🐍 emstest against ems's own HEMS
+emstest-ems:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -n "${CI:-}" ] || just emstest
+    cargo build -q --locked -p hemsd
+    cd tools/emstest
+    . .venv/bin/activate
+    EMSTEST_HEMSD="$PWD/../../target/debug/hemsd" pytest -q -rs tests/test_against_ems.py
+
 # Validate the household configuration before connecting to devices.
 check-box config="services/hemsd/hemsd.example.toml":
     cargo run -p hemsd -- run --check --config {{ config }}

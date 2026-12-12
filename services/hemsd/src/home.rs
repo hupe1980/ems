@@ -1039,6 +1039,7 @@ pub struct ReservedLevy {
 fn reserved_levy(
     prices: Option<&ems_tariff::PriceStack>,
     now: time::OffsetDateTime,
+    reserved: impl Fn(i32) -> Option<rust_decimal::Decimal>,
 ) -> Option<ReservedLevy> {
     let first = Slot::containing(now);
     prices?
@@ -1047,7 +1048,7 @@ fn reserved_levy(
         .filter(|price| price.slot >= first && price.contract.is_none())
         .find_map(|price| {
             let year = price.slot.local_date().year();
-            let ct_per_kwh = ems_tariff::Levies::reserved_para19(year)?;
+            let ct_per_kwh = reserved(year)?;
             Some(ReservedLevy { year, ct_per_kwh })
         })
 }
@@ -1223,7 +1224,7 @@ pub fn live(input: &Live<'_>, now: time::OffsetDateTime) -> Home {
         levy_reserved: if input.own_para19 {
             None
         } else {
-            reserved_levy(input.prices, now)
+            reserved_levy(input.prices, now, ems_tariff::Levies::reserved_para19)
         },
     }
 }
@@ -1533,8 +1534,11 @@ mod tests {
                 horizon,
             )
         };
+        // No published year is reserved today; a reservation on 2027 stands in.
+        let on_2027 = |year| (year == 2027).then(|| rust_decimal::Decimal::new(2_027, 3));
         let year = |prices: &ems_tariff::PriceStack, now| {
-            reserved_levy(Some(prices), now).map(|levy| (levy.year, levy.ct_per_kwh.to_string()))
+            reserved_levy(Some(prices), now, on_2027)
+                .map(|levy| (levy.year, levy.ct_per_kwh.to_string()))
         };
         let reserved = Some((2027, "2.027".to_owned()));
 
@@ -1553,7 +1557,7 @@ mod tests {
             price.contract = Some("a seller's sheet".into());
         }
         assert_eq!(year(&sold, eve), None);
-        assert_eq!(reserved_levy(None, eve), None);
+        assert_eq!(reserved_levy(None, eve, on_2027), None);
     }
 
     #[test]

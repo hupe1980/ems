@@ -1,7 +1,7 @@
 +++
 title = "Gateway and fleet security"
 description = "Verify device identity, configure TLS and access tokens, and check release provenance."
-weight = 15
+weight = 16
 
 [extra]
 group = "Integration and operations"

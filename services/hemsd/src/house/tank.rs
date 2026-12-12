@@ -1,8 +1,8 @@
 //! A relay-driven cylinder on the simulator's declared Modbus map.
 use super::appliance_map::Access;
-use super::registers::signed;
 use anyhow::{Context, Result};
 use ems_core::prelude::{Asset, Energy, Power};
+use ems_drv::testing::signed;
 use ems_sim::TankSim;
 use modbus_kit::Exception;
 use time::Duration;

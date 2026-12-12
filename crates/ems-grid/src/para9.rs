@@ -504,8 +504,13 @@ pub fn negative_prices(profile: &GenerationProfile) -> NegativePrices {
             continue;
         };
         match rule.granularity_on(on) {
-            Granularity::NotApplicable => {}
-            Granularity::PerQuarterHour => return NegativePrices::ZeroedFrom(day),
+            Ok(Granularity::NotApplicable) => {}
+            Ok(Granularity::PerQuarterHour) => return NegativePrices::ZeroedFrom(day),
+            // An exemption that cannot be decided is a gap, never a payment.
+            Err(eeg::Error::MissingFact { .. }) => {
+                return NegativePrices::Unknown(Para51Gap::MeterInstalled);
+            }
+            Err(_) => return NegativePrices::Unknown(Para51Gap::NoLaw),
             // Runs of hours, and any measure a later release of `eeg` adds:
             // neither can be settled from one quarter hour's price.
             _ => return NegativePrices::Unknown(Para51Gap::RunsOfHours),

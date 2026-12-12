@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/ems-core", "crates/ems-device", "crates/ems-drv", "crates/ems-flex", "crates/ems-grid", "crates/ems-realtime", "crates/ems-tariff", "crates/ems-forecast", "crates/ems-optimizer", "crates/ems-events", "crates/ems-service", "crates/ems-sim", "services/agentd", "services/fleetd", "services/forecastd", "services/hemsd", "services/bemsd", "services/cemsd", "services/histd", "services/obsd", "services/portald", "services/tariffd", "tools/ems-wasm", "xtask"]
 
 [workspace.package]
-version      = "0.16.0"
+version      = "0.17.0"
 authors      = ["hupe1980"]
 edition      = "2024"
 license      = "MIT OR Apache-2.0"
@@ -43,7 +43,8 @@ entsoe       = { version = "0.1" }
 metering     = { version = "0.36", features = ["serde"] }
 
 # The negative-price rule of § 51 EEG for one plant.
-eeg          = { version = "0.1", features = ["time"] }
+eeg          = { version = "0.4", features = ["time"] }
+abgaben      = { version = "0.2", default-features = false }
 
 # Read, build and filter CloudEvents.
 cloudevents-kit = { version = "0.2", default-features = false }
@@ -65,18 +66,18 @@ sunspec-kit  = { version = "0.3", default-features = false }
 good_lp      = { version = "1.15", default-features = false }
 
 # ── Internal (path + version so the domain crates can be published) ─────────
-ems-core      = { path = "crates/ems-core",      version = "0.16" }
-ems-device    = { path = "crates/ems-device",    version = "0.16" }
-ems-drv       = { path = "crates/ems-drv",       version = "0.16" }
-ems-flex      = { path = "crates/ems-flex",      version = "0.16" }
-ems-grid      = { path = "crates/ems-grid",      version = "0.16" }
-ems-tariff    = { path = "crates/ems-tariff",    version = "0.16" }
-ems-forecast  = { path = "crates/ems-forecast",  version = "0.16" }
-ems-optimizer = { path = "crates/ems-optimizer", version = "0.16" }
-ems-realtime  = { path = "crates/ems-realtime",  version = "0.16" }
-ems-events    = { path = "crates/ems-events",    version = "0.16" }
-ems-service   = { path = "crates/ems-service",   version = "0.16" }
-ems-sim       = { path = "crates/ems-sim",       version = "0.16" }
+ems-core      = { path = "crates/ems-core",      version = "0.17" }
+ems-device    = { path = "crates/ems-device",    version = "0.17" }
+ems-drv       = { path = "crates/ems-drv",       version = "0.17" }
+ems-flex      = { path = "crates/ems-flex",      version = "0.17" }
+ems-grid      = { path = "crates/ems-grid",      version = "0.17" }
+ems-tariff    = { path = "crates/ems-tariff",    version = "0.17" }
+ems-forecast  = { path = "crates/ems-forecast",  version = "0.17" }
+ems-optimizer = { path = "crates/ems-optimizer", version = "0.17" }
+ems-realtime  = { path = "crates/ems-realtime",  version = "0.17" }
+ems-events    = { path = "crates/ems-events",    version = "0.17" }
+ems-service   = { path = "crates/ems-service",   version = "0.17" }
+ems-sim       = { path = "crates/ems-sim",       version = "0.17" }
 
 # Shared runtime dependencies
 
@@ -94,9 +95,8 @@ tokio-util   = { version = "0.7", default-features = false }
 # Household evidence and its outbox entry share one transaction.
 redb         = { version = "4" }
 # Local measurement series and rollups. SQL and analytics are optional upstream features.
-chronix      = { version = "0.12", default-features = false }
+chronix      = { version = "0.13", default-features = false }
 # Match the Arrow major returned by chronix and read timestamps as integers.
-arrow        = { version = "59", default-features = false }
 # Fleet persistence uses PostgreSQL NUMERIC and TIMESTAMPTZ.
 tokio-postgres        = { version = "0.7", features = ["with-time-0_3", "with-serde_json-1"] }
 tokio-postgres-rustls = { version = "0.14" }

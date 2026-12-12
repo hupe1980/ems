@@ -649,7 +649,7 @@ async fn battery_controller(address: std::net::SocketAddr) -> (super::modbus::Cl
     let mut controller = super::modbus::Client::connect(address, super::UNIT_BATTERY)
         .await
         .unwrap();
-    let mut header = super::registers::BASE + 2;
+    let mut header = ems_drv::testing::BASE + 2;
     loop {
         let words = controller
             .read_holding_registers(header, 2)

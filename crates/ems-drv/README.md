@@ -12,7 +12,7 @@ The `ems-core` types the API takes and returns, such as `AssetId`, `Power`, `Mea
 | `eebus` | SHIP/SPINE household and grid-control drivers |
 | `ocpp` | Read OCPP 1.6J station inlet power and transaction-scoped outlet energy |
 | `matter` | Map signed appliance power for the household gateway |
-| `testing` | `testing::FakeSunSpec` and `testing::FakeRegisters`: devices behind Modbus TCP framing that record every function code. This crate's own tests run on them. |
+| `testing` | `testing::FakeSunSpec` and `testing::FakeRegisters`: devices behind Modbus TCP framing that record every function code. `testing::Unit`: the SunSpec inverter, meter and battery images the virtual house and `emstest` serve. This crate's own tests run on them. |
 
 ```mermaid
 sequenceDiagram

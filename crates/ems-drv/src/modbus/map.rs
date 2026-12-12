@@ -197,6 +197,8 @@ pub struct Point {
     pub direction: Option<Direction>,
 }
 
+/// The scale a register map assumes where a point names none.
+#[cfg(feature = "serde")]
 pub(crate) fn one() -> f64 {
     1.0
 }

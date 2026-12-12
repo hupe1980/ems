@@ -1,7 +1,7 @@
 +++
 title = "Writing a service on the shell"
 description = "Build your own daemon on ems-service: configuration, health, metrics, background tasks, MCP and shutdown on one port."
-weight = 17
+weight = 18
 
 [extra]
 group = "Integration and operations"
@@ -11,7 +11,7 @@ Every EMS service runs on the same shell, `ems-service`, and you can use it for 
 
 ```toml
 [dependencies]
-ems-service = "0.16"
+ems-service = "0.17"
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }

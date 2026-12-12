@@ -22,6 +22,10 @@ q = "How does the household gateway use a Steuerbox?"
 a = "The Steuerbox sends the network operator’s limit over EEBUS. The household gateway enforces it across controllable devices and records the event."
 
 [[extra.faq]]
+q = "How do I test a home energy manager with ems?"
+a = "Install emstest with pip install emstest. It runs a simulated household (PV inverter, battery and grid meter over SunSpec Modbus TCP) and a § 14a Steuerbox that sends limits over EEBUS LPC. pytest then asserts what any HEMS does with them, ems's own gateway or another."
+
+[[extra.faq]]
 q = "Can the household gateway work offline?"
 a = "The guard, arbiter and planner run locally. The fleet supplies prices and weather. During a network outage the gateway uses its cached inputs."
 

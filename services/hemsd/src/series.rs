@@ -512,7 +512,7 @@ impl Series {
 /// cadence, which is exactly why it is worth saying: the *value* column is a
 /// genuine `f64` and goes through the helper, and the time column never can.
 fn readings(batch: &RecordBatch, field: &str) -> Vec<Reading> {
-    use arrow::array::{Array as _, Int64Array};
+    use chronix::arrow::array::{Array as _, Int64Array};
     let Some(times) = batch
         .column_by_name("_time")
         .and_then(|c| c.as_any().downcast_ref::<Int64Array>())
@@ -524,10 +524,11 @@ fn readings(batch: &RecordBatch, field: &str) -> Vec<Reading> {
     };
     let minimum = batch.column_by_name("watts_min");
     let maximum = batch.column_by_name("watts_max");
-    let count = batch
-        .column_by_name("watts_count")
-        .and_then(|c| c.as_any().downcast_ref::<arrow::array::UInt64Array>());
-    let number = |column: Option<&arrow::array::ArrayRef>, row| {
+    let count = batch.column_by_name("watts_count").and_then(|c| {
+        c.as_any()
+            .downcast_ref::<chronix::arrow::array::UInt64Array>()
+    });
+    let number = |column: Option<&chronix::arrow::array::ArrayRef>, row| {
         column.and_then(|c| chronix_query::extract_f64(c.as_ref(), row))
     };
     (0..batch.num_rows())

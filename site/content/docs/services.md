@@ -1,7 +1,7 @@
 +++
 title = "Fleet services"
 description = "Choose the service for prices, weather, site records, gateway enrolment or fleet monitoring."
-weight = 13
+weight = 14
 
 [extra]
 group = "Integration and operations"

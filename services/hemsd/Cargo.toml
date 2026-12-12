@@ -51,7 +51,6 @@ reqwest      = { workspace = true }
 # redb holds evidence and the outbox. Chronix stores sampled power history.
 redb         = { workspace = true }
 chronix      = { workspace = true }
-arrow        = { workspace = true }
 rust_decimal = { workspace = true }
 getrandom    = { workspace = true }
 hex          = { workspace = true }

@@ -54,7 +54,7 @@ eebus = ["dep:eebus", "dep:ems-grid", "dep:serde_json"]
 modbus = ["dep:sunspec-kit", "dep:modbus-kit"]
 ## Device profiles: named register maps, each with its manufacturer's document.
 profiles = ["modbus", "serde", "dep:toml"]
-## `testing::FakeSunSpec`: a SunSpec device double behind Modbus TCP framing.
+## `testing::FakeSunSpec` and `testing::Unit`: SunSpec device doubles behind Modbus TCP framing.
 testing = ["modbus"]
 
 [dev-dependencies]

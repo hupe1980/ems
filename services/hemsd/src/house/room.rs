@@ -1,9 +1,9 @@
 //! A heating-only appliance with three SG Ready states on a declared Modbus map.
 use super::appliance_map::Access;
-use super::registers::signed;
 use anyhow::{Result, ensure};
 use ems_core::prelude::Power;
 use ems_device::SgReadyState;
+use ems_drv::testing::signed;
 use ems_sim::BuildingSim;
 use modbus_kit::Exception;
 use time::Duration;

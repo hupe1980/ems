@@ -1,23 +1,16 @@
-//! SunSpec register images, written from typed values.
+//! SunSpec devices as register images, written from typed values: an
+//! inverter, a connection meter and a battery that a simulated household drives
+//! and a gateway under test reads and commands.
 //!
 //! Every offset is the model definition's, asked for by the point's name and
 //! never typed here.
 
 use super::storage::Storage;
+use super::{BASE, MARKER, MAX_READ, offset, zeroed};
 use ems_core::prelude::Power;
-use ems_drv::testing::{offset, zeroed};
-
-/// Where every unit's chain starts — the common SunSpec base.
-pub const BASE: u16 = 40_000;
-
-/// `SunS`.
-const MARKER: [u16; 2] = [0x5375, 0x6e53];
 
 /// The identifier that ends a model chain.
 const END_OF_CHAIN: u16 = 0xffff;
-
-/// The most registers one Modbus read may ask for.
-const MAX_READ: u16 = 125;
 
 /// Why a request is refused, as the Modbus exception it becomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,12 +161,17 @@ impl Unit {
         Ok(())
     }
 
-    pub(super) fn battery_target(&self) -> Option<(Power, time::Duration)> {
+    /// The battery setpoint a gateway has written, in the load convention
+    /// (charging positive; model 704's `WSet` counts discharge positive), and
+    /// how long until it reverts; `None` while no setpoint is in force.
+    #[must_use]
+    pub fn battery_target(&self) -> Option<(Power, time::Duration)> {
         let control = self.storage.as_ref()?;
         Some((control.target?, control.remaining))
     }
 
-    pub(super) fn advance_battery(&mut self, elapsed: time::Duration) {
+    /// Let `elapsed` run off the battery setpoint's reversion timer.
+    pub fn advance_battery(&mut self, elapsed: time::Duration) {
         let (start, len) = self.range(704);
         if let Some(control) = &mut self.storage {
             control.advance(&mut self.words[start..start + len], elapsed);
@@ -252,7 +250,8 @@ fn wide(body: &mut [u16], offset: u16, value: f64) {
 }
 
 /// A signed 16-bit value as the register that carries it.
-pub(super) fn signed(value: f64) -> u16 {
+#[must_use]
+pub fn signed(value: f64) -> u16 {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "clamped to an i16 on the same line"

@@ -102,8 +102,9 @@ through a `double` is one nobody can reproduce.
 ## Levies change on 1 January, and a plan runs across it
 
 Three of the levies are set nationally and published every October for the
-year that follows. They are a dated table in `ems_tariff::levies`, held to
-the publication by a test:
+year that follows. ems takes them, and the Stromsteuer, from
+[`abgaben`](https://crates.io/crates/abgaben), where each figure carries its
+provision and its source:
 
 | ct/kWh, net | 2025 | 2026 | 2027 |
 |---|---|---|---|
@@ -118,9 +119,10 @@ gross, from 2026 to 2027. In a year nobody has published yet, the box prices on
 the last one that was and says so on the household page; it does not invent a
 figure.
 
-The transmission system operators published the 2027 Aufschlag für besondere
-Netznutzung under reservation, so it may still change. The household page says
-so while a price uses the published figure.
+Where a figure is published under reservation, the household page says so
+while a price uses it. The 2027 Aufschlag für besondere Netznutzung stands: the
+operators' final grid tariffs of 7 December 2026 include the federal grant it
+depended on.
 
 The Konzessionsabgabe is the municipality's: 1,32, 1,59, 1,99 or 2,39 ct/kWh
 by its size (§ 2 KAV), 1,59 where nothing is configured. A supplier's price

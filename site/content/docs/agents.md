@@ -1,7 +1,7 @@
 +++
 title = "Agents and MCP"
 description = "Connect read-only MCP clients to fleet services and review advisory proposals with scoped credentials."
-weight = 14
+weight = 15
 
 [extra]
 meta_title = "Agents and MCP for energy data"

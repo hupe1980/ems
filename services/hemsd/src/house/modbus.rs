@@ -15,8 +15,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::appliance_map::Access;
-use super::registers::Refusal;
 use super::{Physics, UNIT_BATTERY, UNIT_INVERTER, UNIT_METER};
+use ems_drv::testing::Refusal;
 
 /// The house's units, for the length of one request.
 struct Units<'a>(&'a mut Physics);

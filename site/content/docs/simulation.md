@@ -16,6 +16,10 @@ Choose the boundary you want to exercise. All peers below run on the same machin
 | `cargo run -p bemsd -- demo` | Two charging stations exchange OCPP 1.6J messages with a local charging management system. | Station loads, meter timestamps and delivery delays |
 | `just opcua-meter-trial` | An independent simulated OPC UA server supplies a source-timed import register over an encrypted session. | Register identity, capture quality and exact Wh against independent closes |
 | `cargo run -p cemsd --features openadr -- openadr` | A site client exchanges an event and a metered report with an OpenADR 3 (1.1.0) server over HTTP. | Aggregator request, industrial meter trace and alternative battery dispatch times |
+| `just emstest-ems` | The household gateway reads emstest's SunSpec household over Modbus TCP and takes limits from its Steuerbox over EEBUS LPC. | A household and a Steuerbox driven from pytest |
+
+To test another home energy manager from Python with the same household and
+Steuerbox, see [Testing with emstest](@/docs/emstest.md).
 
 ## Check a winter hot-water target
 
