@@ -27,7 +27,7 @@ ems plans and controls batteries, EV chargers, heat pumps, hot water and PV with
 
 ## Quick start
 
-Try the [peak challenge](https://hupe1980.github.io/ems/peak-challenge/) or the [household solar simulator](https://hupe1980.github.io/ems/solar-charging/) in your browser. To run the edge systems locally, use Rust 1.99 from the workspace root. Building `hemsd` also needs CMake and a C++ compiler for HiGHS.
+Try the [peak challenge](https://hupe1980.github.io/ems/peak-challenge/) or the [household solar simulator](https://hupe1980.github.io/ems/solar-charging/) in your browser. To run the edge systems locally, use Rust 1.99 from the workspace root. Building `hemsd` also needs CMake, a C++ compiler for HiGHS, and libclang (the C interface, e.g. `libclang-dev` on Debian/Ubuntu) for the bindgen step in `highs-sys`. Set `LIBCLANG_PATH` if bindgen cannot find it automatically.
 
 | System | What you can try | Local demo |
 |---|---|---|

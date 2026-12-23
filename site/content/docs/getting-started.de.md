@@ -14,6 +14,7 @@ ems läuft aus einem Quellcode-Checkout, mit einem Cargo-Befehl pro Demo. Jede D
 
 - Die Rust-Toolchain, die in `rust-toolchain.toml` festgelegt ist.
 - CMake und ein C++-Compiler. Das Haushalts-Gateway `hemsd` baut für seinen Plan den Solver HiGHS.
+- libclang (die C-Schnittstelle, nicht nur `libclang-cpp`). Der `highs-sys`-Build nutzt bindgen, das `libclang.so` benötigt; unter Debian/Ubuntu `libclang-dev` installieren (oder ein versioniertes Paket wie `libclang-19-dev`) und `LIBCLANG_PATH` setzen, falls bindgen die Bibliothek nicht automatisch findet.
 
 ```sh
 git clone https://github.com/hupe1980/ems
