@@ -52,9 +52,9 @@ Which module pays best depends on how much the devices consume and when they run
 
 ## § 9 and § 51 EEG — the solar peak rules
 
-**§ 9 EEG** sets technical requirements for feeding solar power into the grid. An eligible installation may have to limit export to a percentage of its installed capacity until the metering and control equipment is installed and the network operator has successfully tested controllability. Energy used behind the meter does not cross the connection, so it does not count against the export cap.
+**§ 9 EEG** sets technical requirements for feeding solar power into the grid. A small roof may feed in only part of its installed capacity until the network operator has tested that it can control the plant: 60 % for roofs of 25.02.2025 to 2026, 50 % for roofs from 2027. From 20 kW, a roof from 2027 keeps the 50 % for good. An operator can also declare zero feed-in. Energy used behind the meter does not cross the connection, so it does not count against the export cap.
 
-**§ 51 EEG** governs payment during negative spot prices. The plant's commissioning date selects the version of the rule that applies, and its size and metering date decide whether that version exempts it. Record the metering installation date and the controllability test separately. [§ 9 EEG](https://www.gesetze-im-internet.de/eeg_2014/__9.html) · [Grid rule examples](@/docs/grid-rules.md#ss-9-eeg-two-caps-with-different-references)
+**§ 51 EEG** governs payment during negative spot prices. The plant's commissioning date selects the version of the rule that applies, and its size and metering date decide whether that version exempts it. Record the metering installation date and the controllability test separately. [§ 9 EEG](https://www.gesetze-im-internet.de/eeg_2014/__9.html) · [Which cap applies to a roof](@/docs/grid-rules.md#which-cap-applies-to-a-roof)
 
 ## § 41a EnWG — prices that change every quarter hour
 

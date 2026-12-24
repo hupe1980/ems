@@ -305,6 +305,50 @@ fn the_store_covers_the_car_through_a_reduction_rather_than_exporting_past_it() 
     );
 }
 
+/// A capped day on a roof of 2027, with what makes it declared.
+fn capped_in_2027(zero_feed_in: bool) -> hemsd::DayResult {
+    let mut config = heating_only();
+    config.pv = config.pv.map(|mut pv| {
+        pv.para9.zero_feed_in = zero_feed_in;
+        pv
+    });
+    config
+        .declared
+        .entry("pv".to_owned())
+        .or_default()
+        .commissioned_at = Some(time::macros::date!(2027 - 03 - 01));
+    run(&Scenario::summer_capped(&config)).unwrap()
+}
+
+#[test]
+fn a_roof_of_2027_feeds_in_half_and_a_declared_zero_nothing() {
+    // Judged like the capped day below: a guard that reacts can be over by the
+    // step it did not command, for one control period.
+    let within = |r: &hemsd::DayResult, ceiling: f64| {
+        let share = hemsd::scenario::CONTROL_PERIOD.as_seconds_f64()
+            / ems_core::prelude::SLOT.as_seconds_f64();
+        let step = r.worst_uncommanded_export_step_w;
+        assert_eq!(r.feed_in_ceiling_kw, Some(ceiling));
+        assert!(
+            r.peak_feed_in_kw <= ceiling + step / 1000.0 * share,
+            "{:.3} kW in a quarter hour against {ceiling} kW",
+            r.peak_feed_in_kw
+        );
+        assert!(
+            r.worst_feed_in_overshoot_w <= step,
+            "{:.0} W over, {step:.0} W uncommanded",
+            r.worst_feed_in_overshoot_w
+        );
+    };
+    // 20 kWp: § 9 Abs. 2b EEG 2027.
+    let half = capped_in_2027(false);
+    within(&half, 10.0);
+    let zero = capped_in_2027(true);
+    within(&zero, 0.0);
+    assert!(zero.curtailed_kwh > half.curtailed_kwh);
+    assert!(half.curtailed_kwh > 0.0);
+}
+
 #[test]
 fn the_sixty_percent_cap_costs_a_roof_what_an_intelligent_meter_would_have_saved() {
     // § 9 Abs. 1 EEG caps a system commissioned from 25.02.2025 at 60 % of its

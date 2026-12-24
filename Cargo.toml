@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/ems-core", "crates/ems-device", "crates/ems-drv", "crates/ems-flex", "crates/ems-grid", "crates/ems-realtime", "crates/ems-tariff", "crates/ems-forecast", "crates/ems-optimizer", "crates/ems-events", "crates/ems-service", "crates/ems-sim", "services/agentd", "services/fleetd", "services/forecastd", "services/hemsd", "services/bemsd", "services/cemsd", "services/histd", "services/obsd", "services/portald", "services/tariffd", "tools/ems-wasm", "xtask"]
 
 [workspace.package]
-version      = "0.21.0"
+version      = "0.22.0"
 authors      = ["hupe1980"]
 edition      = "2024"
 license      = "MIT OR Apache-2.0"
@@ -66,18 +66,18 @@ sunspec-kit  = { version = "0.3", default-features = false }
 good_lp      = { version = "1.15", default-features = false }
 
 # ── Internal (path + version so the domain crates can be published) ─────────
-ems-core      = { path = "crates/ems-core",      version = "0.21" }
-ems-device    = { path = "crates/ems-device",    version = "0.21" }
-ems-drv       = { path = "crates/ems-drv",       version = "0.21" }
-ems-flex      = { path = "crates/ems-flex",      version = "0.21" }
-ems-grid      = { path = "crates/ems-grid",      version = "0.21" }
-ems-tariff    = { path = "crates/ems-tariff",    version = "0.21" }
-ems-forecast  = { path = "crates/ems-forecast",  version = "0.21" }
-ems-optimizer = { path = "crates/ems-optimizer", version = "0.21" }
-ems-realtime  = { path = "crates/ems-realtime",  version = "0.21" }
-ems-events    = { path = "crates/ems-events",    version = "0.21" }
-ems-service   = { path = "crates/ems-service",   version = "0.21" }
-ems-sim       = { path = "crates/ems-sim",       version = "0.21" }
+ems-core      = { path = "crates/ems-core",      version = "0.22" }
+ems-device    = { path = "crates/ems-device",    version = "0.22" }
+ems-drv       = { path = "crates/ems-drv",       version = "0.22" }
+ems-flex      = { path = "crates/ems-flex",      version = "0.22" }
+ems-grid      = { path = "crates/ems-grid",      version = "0.22" }
+ems-tariff    = { path = "crates/ems-tariff",    version = "0.22" }
+ems-forecast  = { path = "crates/ems-forecast",  version = "0.22" }
+ems-optimizer = { path = "crates/ems-optimizer", version = "0.22" }
+ems-realtime  = { path = "crates/ems-realtime",  version = "0.22" }
+ems-events    = { path = "crates/ems-events",    version = "0.22" }
+ems-service   = { path = "crates/ems-service",   version = "0.22" }
+ems-sim       = { path = "crates/ems-sim",       version = "0.22" }
 
 # Shared runtime dependencies
 

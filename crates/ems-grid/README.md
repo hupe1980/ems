@@ -12,7 +12,7 @@ specification. A rule without a citation is a bug.
 | Participation and the transitional regimes to 2028 | `[A1 3.1]`, `[A1 10]` |
 | The minimum power a network operator may not go below, with the Gleichzeitigkeitsfaktor table | `[A1 4.5]` |
 | The five-state EEBUS LPC/LPP machine: heartbeat, failsafe, release | EEBUS LPC TS §§ 2.2–2.3 |
-| The § 9 EEG 60 % cap, what lifts it, and the EEBUS feed-in factor | § 9 Abs. 1–2 EEG (Solarspitzengesetz), for plants of 2023 to 2026 through [`eeg`](https://docs.rs/eeg); `[MGCP-011]` |
+| The share of its installed power a roof may feed in, what lifts it, declared zero feed-in, and the EEBUS feed-in factor | § 9 Abs. 2–3, § 100 EEG 2023 and EEG 2027, from 2023 on through [`eeg`](https://docs.rs/eeg); `[MGCP-011]` |
 | Whether a roof is paid at negative spot prices, under the version of its commissioning date | § 51, § 100 EEG, through [`eeg`](https://docs.rs/eeg) |
 | Modul 3 HT/NT/ST windows and their validity rules | BDEW AWH Modul 3 V1.1 |
 | The two-year evidence record, with every commanded ceiling | `[A1 7]` |

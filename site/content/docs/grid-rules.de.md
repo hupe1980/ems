@@ -1,6 +1,6 @@
 +++
 title = "Deutsche Netzregeln"
-description = "Wie ems die Dimmung nach § 14a EnWG und die Einspeisebegrenzung nach § 9 EEG anwendet, negative Stunden nach § 51 EEG bepreist und MiSpeL und § 42c abbildet."
+description = "Wie ems die Dimmung nach § 14a EnWG und die Einspeisebegrenzung nach § 9 EEG (50 % ab 2027) anwendet, negative Stunden nach § 51 EEG bepreist und MiSpeL und § 42c abbildet."
 weight = 6
 
 [extra]
@@ -61,12 +61,32 @@ Am Netzanschlusspunkt gelten zwei Einspeisegrenzen, und sie messen sich an unter
 
 | Grenze | Bezugsgröße | 9,8-kWp-Dach, 8-kW-Wechselrichter |
 |---|---|---|
-| Gesetzliche Begrenzung, 60 % (§ 9 Abs. 2 EEG) | Installierte Modulleistung | 5,88 kW |
+| Gesetzliche Begrenzung, zum Beispiel 60 % (§ 9 Abs. 2 EEG) | Installierte Modulleistung | 5,88 kW |
 | EEBUS-Einspeisefaktor, zum Beispiel 50 % | AC-Nennleistung der Wechselrichter | 4 kW |
 
 Der Wächter wendet die niedrigere an, neben allen anderen Beschränkungen der Anlage.
 
-Welche gesetzliche Regel gilt, hängt von der Ausstattung, dem Inbetriebnahmedatum und der Vergütung ab. Die 60-%-Begrenzung endet, sobald ein intelligentes Messsystem mit Steuereinrichtung in Betrieb ist: Der Einbau des Zählers und der bestandene erste Steuerbarkeitstest des Netzbetreibers sind getrennte Bedingungen, setze `imsys_control_device = true` unter `[site.para9]` also erst nach dem Test. Eine Anlage von vor 2023, die ihre Pflicht durch Begrenzung auf 70 % erfüllt hat, meldet `legacy_70_percent = true` an, und ein Steckersolargerät, das beide Größengrenzen einhält, meldet `steckersolargeraet = true` an. Für eine Anlage aus den Jahren 2023 bis 2026 kommt die Begrenzung aus [`eeg`](https://docs.rs/eeg), das § 9 und § 100 Abs. 3b zitiert. Eine ab 2027 in Betrieb genommene Anlage bleibt bei 60 %, der Begrenzung nach § 9 EEG 2023, dem geltenden Recht, bis ein EEG 2027 verkündet ist. [§ 9 EEG](https://www.gesetze-im-internet.de/eeg_2014/__9.html).
+### Welche Begrenzung für ein Dach gilt {#which-cap-applies-to-a-roof}
+
+Das Inbetriebnahmedatum bestimmt das Recht, und die Anlage behält es (§ 100 EEG). Für ein Dach unter 100 kW, dessen Strom nicht direkt vermarktet wird:
+
+| Inbetriebnahme | Einspeisebegrenzung | Endet mit dem Steuerbarkeitstest |
+|---|---|---|
+| Vor 2023 | 70 % der Modulleistung, wenn die Anlage ihre Pflicht so erfüllt hat | Ja |
+| 2023 bis 24.02.2025 | Keine | – |
+| 25.02.2025 bis 2026 | 60 % | Ja |
+| Ab 2027, unter 20 kW | **50 %** | Ja |
+| Ab 2027, ab 20 kW | **50 %** | **Nein**, und auch die Direktvermarktung hebt sie nicht auf |
+
+Der Steuerbarkeitstest ist der erste erfolgreiche Test des Netzbetreibers, dass er die Anlage steuern kann. Der Einbau des Zählers genügt nicht: Setze `imsys_control_device = true` unter `[site.para9]` erst nach dem Test. Teilanlagen aus verschiedenen Jahren werden jede nach ihrer eigenen Regel begrenzt; Teilanlagen, die innerhalb von zwölf Monaten in Betrieb gehen, zählen für die 20-kW-Grenze als eine.
+
+Drei Angaben unter `[site.para9]` ändern die Antwort: `legacy_70_percent` für eine auf 70 % begrenzte Anlage von vor 2023, `steckersolargeraet` für ein Steckersolargerät innerhalb beider Größengrenzen und `zero_feed_in`.
+
+Die Begrenzungen ab 2023 kommen aus [`eeg`](https://docs.rs/eeg). Quellen: [§ 9 EEG 2023](https://www.gesetze-im-internet.de/eeg_2014/__9.html), [EEG 2027, BGBl. 2026 I Nr. 426](https://www.recht.bund.de/bgbl/1/2026/426/VO.html).
+
+### Nulleinspeisung {#zero-feed-in}
+
+Ein Betreiber kann dem Netzbetreiber erklären, dass seine Anlage nichts einspeist (*Nulleinspeiseanlage*, § 3 Nr. 36b EEG 2027). Die prozentualen Begrenzungen gelten dann nicht (§ 9 Abs. 2c), auch nicht für ältere Anlagen (§ 100 Abs. 10). Setze `zero_feed_in = true`, sobald die Erklärung abgegeben ist: Der Wächter hält die Einspeisung bei null, Speicher und flexible Geräte nehmen auf, was sie können, und der Wechselrichter wird für den Rest abgeregelt. Das Gateway nimmt eine Nulleinspeisung nie von sich aus an.
 
 ### § 51: welche Fassung für ein Dach gilt {#ss-51-which-version-governs-a-roof}
 
@@ -78,7 +98,8 @@ Eine Begrenzung legt fest, wie viel Leistung eine Anlage einspeisen darf. § 51 
 | 2016 bis 2022 | Unter 500 kW vergütet |
 | 2023 bis 24.02.2025 | Unter 400 kW vergütet |
 | 25.02.2025 bis 2026 | Unter 2 kW vergütet. Unter 100 kW vergütet bis zum Ende des Kalenderjahres, in dem das intelligente Messsystem eingebaut wird, danach in keiner negativen Viertelstunde mehr |
-| Ab 2027 | Nicht bepreist: Für diese Anlagen ist noch keine Fassung des EEG verkündet |
+| 2027 bis 2029 | Unter 100 kW und in der Abnahme des Netzbetreibers vergütet bis zum Ende des Kalenderjahres, in dem das intelligente Messsystem eingebaut wird; sonst nicht vergütet. Die Zahlungen des EEG 2027 brauchen vorher die Genehmigung der Europäischen Kommission (§ 104) |
+| Ab 2030 | Nicht bepreist: Die Regel verwendet auch einen Intraday-Referenzpreis, der noch nicht festgelegt ist |
 
 Das Gateway liest `commissioned` in `[site.declared.pv]` und `imsys_since` in `[site.para9]`. Der Steuerbarkeitstest, der die Begrenzung nach § 9 aufhebt, ist eine eigene Tatsache und wirkt hier nicht. Fehlt ein Datum, nennen `hemsd run --check` und `hemsd doctor` es, und eine negative Viertelstunde bleibt unbepreist, bis es gesetzt ist. Eine größere Anlage eines älteren Jahrgangs verliert ihre Förderung nur bei längeren Folgen negativer Stunden; diesen Fall meldet das Gateway als nicht abgerechnet.
 

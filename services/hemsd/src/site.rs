@@ -175,8 +175,8 @@ pub const REFERENCE_COMMISSIONING: time::Date = time::macros::date!(2025 - 03 - 
 /// Two statutes read a commissioning date and reach opposite conclusions from
 /// silence, and both of them decide money.
 ///
-/// **§ 9 EEG** ties all three of its feed-in limitations to one: a system
-/// commissioned from 25.02.2025 is capped at 60 %, one from the window
+/// **§ 9 EEG** ties its feed-in limitations to one: a system commissioned from
+/// 2027 is capped at 50 %, one from 25.02.2025 at 60 %, one from the window
 /// 01.01.2023–24.02.2025 is capped at nothing at all by § 100 Abs. 3b, and one
 /// from before 2023 is at 70 % only if that is how it met its obligation. A box
 /// that assumed the newest of those would curtail a 2024 roof that the statute
@@ -973,7 +973,7 @@ pub fn para51_missing(site: &Site) -> Option<String> {
     let remedy = match gap {
         Para51Gap::Commissioned => " — set `commissioned` in [site.declared.pv]",
         Para51Gap::MeterInstalled => " — set `imsys_since` in [site.para9]",
-        Para51Gap::RunsOfHours | Para51Gap::NoLaw => "",
+        Para51Gap::RunsOfHours | Para51Gap::NotSettled => "",
     };
     Some(format!("{gap}{remedy}"))
 }

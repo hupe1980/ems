@@ -96,7 +96,9 @@ const T = {
     why: {
       "guard.lpc": "Gedimmt: Ihr Netzbetreiber begrenzt den Anschluss.",
       "guard.lpp": "Einspeisung begrenzt: Ihr Netzbetreiber hat eine Grenze gesetzt.",
-      "guard.para9_cap": "Einspeisung auf 60 % begrenzt, bis ein intelligentes Messsystem steuert.",
+      "guard.para9_cap": "Einspeisung auf {share} % der Modulleistung begrenzt, bis Ihr Netzbetreiber die Steuerung getestet hat.",
+      "guard.para9_permanent": "Einspeisung dauerhaft auf {share} % der Modulleistung begrenzt: So will es das Gesetz für diese Dachgröße.",
+      "guard.zero_feed_in": "Nulleinspeisung: Der Strom vom Dach bleibt im Haus, wie beim Netzbetreiber erklärt.",
       "guard.failsafe": "Failsafe: Die Steuerbox schweigt, der hinterlegte Wert gilt.",
       "guard.circuit_limit": "Gebremst, damit die Sicherung hält.",
       "guard.contract_limit": "Gebremst auf die vereinbarte Anschlussleistung.",
@@ -217,7 +219,9 @@ const T = {
     why: {
       "guard.lpc": "Reduced: your network operator is limiting the connection.",
       "guard.lpp": "Feed-in limited: your network operator has set a ceiling.",
-      "guard.para9_cap": "Feed-in capped at 60 % until a smart meter can control it.",
+      "guard.para9_cap": "Feed-in capped at {share} % of the modules' power until your network operator has tested the control.",
+      "guard.para9_permanent": "Feed-in capped at {share} % of the modules' power for good: the law sets this for a roof of this size.",
+      "guard.zero_feed_in": "Zero feed-in: what the roof makes stays in the house, as declared to the network operator.",
       "guard.failsafe": "Failsafe: the control box is silent, so the stored value applies.",
       "guard.circuit_limit": "Held back so the fuse holds.",
       "guard.contract_limit": "Held to the agreed connection power.",

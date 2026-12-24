@@ -16,6 +16,11 @@ Das Haushalts-Gateway `hemsd` stellt im Heimnetz eine Webseite mit vier Ansichte
   <img src="../../../screens/day.png" width="260" alt="Day: der Beleg" loading="lazy">
 </figure>
 
+<picture>
+  <source srcset="../../../screens/home-dark.png" media="(prefers-color-scheme: dark)">
+  <img src="../../../screens/home-light.png" width="720" style="max-width:100%;height:auto" alt="Now auf einem breiten Bildschirm: Der Netzbetreiber reduziert den Anschluss, und der Batteriespeicher versorgt das Haus" loading="lazy">
+</picture>
+
 <video src="../../../media/walkthrough.mp4" controls muted playsinline preload="metadata" width="320" aria-label="Rundgang durch Now, Plan, Day und Setup an einem simulierten Wintertag"></video>
 
 Die Screenshots und der Film zeigen die echte Seite, die einen simulierten Januartag durch den echten Wächter, Schiedsrichter und Planer darstellt. Starte ihn selbst mit `hemsd demo` ([Ohne Box ausprobieren](#try-it-without-a-box)).

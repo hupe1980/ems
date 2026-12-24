@@ -62,7 +62,7 @@ Build the simulation commands with `cargo build -p hemsd --features house`, then
 | `hemsd ev-departure --goal-wh 6000` | OCPP outlet delivery and shortfall after a charger interruption. |
 | `just house-meter-trial` | Meter registers and bills reconciled for winter and both Berlin clock changes. |
 
-`hemsd simulate --day winter` runs one simulated day through the whole control stack and reports on it. `hemsd benchmark --scenario S.json --load L.csv --pv P.csv --prices R.csv` replays a [SMART-HEMS-Benchmark](https://github.com/SMART-HEMS-Benchmark/smart-hems-benchmark) house and compares ems with grid only, PV without a battery and self-consumption; `--perfect-foresight` adds the like-for-like bound. [Benchmark replay](https://hupe1980.github.io/ems/docs/simulation/#replay-a-benchmark-scenario)
+`hemsd simulate --day winter` runs one simulated day through the whole control stack and reports on it. `hemsd benchmark --scenario S.json --load L.csv --pv P.csv --prices R.csv` replays a [SMART-HEMS-Benchmark](https://github.com/SMART-HEMS-Benchmark/smart-hems-benchmark) house and compares ems with grid only, PV without a battery and self-consumption, and scores the household forecast against simple baselines; `--perfect-foresight` adds the like-for-like bound. [Benchmark replay](https://hupe1980.github.io/ems/docs/simulation/#replay-a-benchmark-scenario)
 
 ## Image and interfaces
 

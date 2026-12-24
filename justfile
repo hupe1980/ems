@@ -27,6 +27,11 @@ gallery:
     [ -d web/portal/node_modules ] || npm ci --prefix web/portal
     uv run xtask/design_check.py target/debug target/gallery
 
+# Take the household page at 1440×900, light and dark, for the documentation.
+screenshots:
+    cargo build -p hemsd
+    uv run xtask/screenshots.py target/debug/hemsd site/static/screens
+
 # Build both application images and exercise all four replacement ports.
 interfaces:
     python3 tools/conformance/images.py
@@ -421,7 +426,7 @@ site-wasm:
 
 # Build and check the static site, including the household and industrial simulations.
 site-build: site-wasm
-    python3 xtask/llms_txt.py
+    python3 xtask/llms_txt.py --check
     zola --root site check --skip-external-links
     zola --root site build
     python3 xtask/check_site.py

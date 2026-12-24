@@ -45,6 +45,8 @@
 // day, and the Wh of a house's quarter hour.
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 
+pub mod skill;
+
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -215,7 +217,8 @@ impl House {
                 .get("name")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("benchmark scenario")
-                .to_owned(),
+                // It goes to a terminal as written.
+                .replace(|c: char| c.is_control(), "\u{fffd}"),
             pv_kw,
             ac_kw: pv_kw / ratio,
             tilt_deg: num("pv.base_para.tilt")?,
@@ -1261,6 +1264,9 @@ pub struct Report {
     pub replan_minutes: usize,
     /// One row per controller.
     pub rows: Vec<Row>,
+    /// The household forecast against simple baselines, where the span is long
+    /// enough to compare them.
+    pub forecast: Option<skill::Skill>,
 }
 
 /// Wh, rounded, as an exact kWh.
@@ -1377,6 +1383,7 @@ fn report(
         pv_kwh: kwh(&series.pv_w),
         replan_minutes: options.replan_slots * 15,
         rows,
+        forecast: skill::score(series),
     }
 }
 
@@ -1464,6 +1471,15 @@ impl Report {
                  box can reach it."
             );
         }
+        out.push('\n');
+        let _ = match &self.forecast {
+            Some(skill) => write!(out, "{skill}"),
+            None => writeln!(
+                out,
+                "  Household forecast: not scored. The baselines need more than a week before the \
+                 first day they can forecast."
+            ),
+        };
         out
     }
 }

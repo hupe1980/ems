@@ -144,6 +144,9 @@ steckersolargeraet = false
 # obligation by limiting itself to 70 % rather than by accepting a
 # Rundsteuerempfänger. Leave it false for anything newer.
 legacy_70_percent = false
+# § 9 Abs. 2c EEG 2027: set true only after declaring zero feed-in to the network
+# operator. The box then exports nothing, and the roof earns no feed-in tariff.
+zero_feed_in = false
 
 # Initial thermal model until measurements support a fitted one.
 # Classes: average, new-build, solid-wall and apartment.

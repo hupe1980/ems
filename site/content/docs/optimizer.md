@@ -45,7 +45,7 @@ In an energy-sharing community under § 42c EnWG, the planner treats community e
 
 ## Solvers
 
-`ems-optimizer` supports two backends: the pure-Rust microlp and HiGHS. The default `hemsd` build enables HiGHS, which needs CMake and a C++ compiler to build. Planning is set under `[control]`:
+`ems-optimizer` supports two backends: the pure-Rust microlp and HiGHS. The default `hemsd` build enables HiGHS, which needs CMake, a C++ compiler and libclang to build. Planning is set under `[control]`:
 
 | Key | Default | Meaning |
 |---|---|---|

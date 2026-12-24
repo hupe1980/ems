@@ -70,6 +70,8 @@ pub const ALL_KEYS: &[&str] = &[
     "guard.lpc",
     "guard.lpp",
     "guard.para9_cap",
+    "guard.para9_permanent",
+    "guard.zero_feed_in",
     "guard.failsafe",
     "guard.circuit_limit",
     "guard.contract_limit",
@@ -1276,6 +1278,29 @@ fn goal_slope(input: &Live<'_>, id: &AssetId, slot: Slot) -> Option<f64> {
     (kwh_per_unit.is_finite() && kwh_per_unit > 0.0 && rate.is_finite()).then_some(rate)
 }
 
+/// Name the statutory share this roof is under: which one it is depends on the
+/// site, and the guard's reason carries only that one applied.
+fn name_the_share(why: &mut Explanation, site: &Site) {
+    use ems_grid::para9::{GenerationProfile, StatutoryLimit, site_statutory_limit};
+
+    let (Some((ceiling, limit)), Some(roof)) =
+        (site_statutory_limit(site), GenerationProfile::of_site(site))
+    else {
+        return;
+    };
+    why.key = match limit {
+        StatutoryLimit::Zero => "guard.zero_feed_in",
+        StatutoryLimit::Cap50Permanent => "guard.para9_permanent",
+        StatutoryLimit::Cap50 | StatutoryLimit::Cap60 | StatutoryLimit::Cap70Legacy => {
+            "guard.para9_cap"
+        }
+    };
+    why.citation = Some(limit.citation());
+    // Of the whole roof: arrays of different years make a share no paragraph names.
+    let share = 100.0 * ceiling.get() / roof.installed_dc.get();
+    why.params.insert("share", format!("{share:.0}"));
+}
+
 /// Every device the household would recognise, with what it is doing and why.
 fn devices_now(
     input: &Live<'_>,
@@ -1315,6 +1340,9 @@ fn devices_now(
                 }),
                 next(&id),
             );
+            if why.key == "guard.para9_cap" {
+                name_the_share(&mut why, input.site);
+            }
             if why.key == "user.pause"
                 && kind == "car"
                 && let Some(cap) = input.goals.car.and_then(|g| g.price_cap_ct)
@@ -1615,6 +1643,57 @@ mod tests {
                 "the page needs a German and an English sentence for `{key}`"
             );
         }
+    }
+
+    #[test]
+    fn the_feed_in_cap_names_the_roofs_own_share_and_paragraph() {
+        use ems_core::asset::CapRelief;
+        use time::macros::date;
+        let shown = |commissioned, relief, kwp: f64, zero_feed_in| {
+            let mut config = crate::site::HouseholdConfig::default();
+            let pv = config.pv.as_mut().expect("a roof");
+            pv.para9 = pv.para9.with_relief(relief);
+            pv.para9.zero_feed_in = zero_feed_in;
+            config
+                .declared
+                .entry("pv".to_owned())
+                .or_default()
+                .commissioned_at = Some(commissioned);
+            let mut site = crate::site::Household::build(&config).expect("a site").site;
+            for asset in &mut site.assets {
+                if let Asset::Pv(roof) = asset {
+                    roof.kwp_dc = Power::from_kw(kwp);
+                }
+            }
+            let mut why = explain(&Reason::guard(GuardRule::Para9Cap), Power::ZERO, None);
+            name_the_share(&mut why, &site);
+            (why.key, why.params["share"].clone(), why.citation.unwrap())
+        };
+        let (y2026, y2027) = (date!(2026 - 06 - 01), date!(2027 - 06 - 01));
+        assert_eq!(
+            shown(y2026, CapRelief::None, 9.8, false),
+            ("guard.para9_cap", "60".to_owned(), "§ 9 Abs. 2 EEG 2023")
+        );
+        assert_eq!(
+            shown(y2027, CapRelief::None, 9.8, false),
+            (
+                "guard.para9_cap",
+                "50".to_owned(),
+                "§ 9 Abs. 2 S. 1 Nr. 3 EEG 2027"
+            )
+        );
+        assert_eq!(
+            shown(y2027, CapRelief::ImsysWithControl, 30.0, false),
+            (
+                "guard.para9_permanent",
+                "50".to_owned(),
+                "§ 9 Abs. 2b EEG 2027"
+            )
+        );
+        assert_eq!(
+            shown(y2026, CapRelief::None, 9.8, true),
+            ("guard.zero_feed_in", "0".to_owned(), "§ 9 Abs. 2c EEG 2027")
+        );
     }
 
     #[test]

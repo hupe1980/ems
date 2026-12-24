@@ -1,57 +1,36 @@
-//! § 9 EEG — feed-in limitation, and what the Solarspitzengesetz changed.
+//! § 9 EEG — how much of a roof may feed in, and § 51 EEG — what a negative
+//! price does to its payment.
 //!
 //! Two limits apply to what a photovoltaic system may push into the grid, and
-//! they have different references, which is the detail that makes this worth a
-//! module of its own:
+//! they have different references:
 //!
-//! * the **60 % cap** of the Solarspitzengesetz (in force 25.02.2025) is a
-//!   fraction of the *installed* capacity of a system, and applies until an
-//!   intelligent metering system with a control device is **in operation** — a
-//!   technical fact, not a commercial one (see [`CapRelief`]);
+//! * the **statutory share** is a fraction of the *installed* power of a plant;
 //! * the **EEBUS `MGCP` feed-in factor** (`[MGCP-011]`) is a fraction of the
-//!   *cumulated nominal AC power* of the inverters in the building:
-//!   `P_feed-in ≤ factor × Σ P_PV,AC,nom`.
+//!   *cumulated nominal AC power* of the inverters in the building.
 //!
-//! Those two references differ on almost every real installation, because
-//! inverters are routinely undersized against the modules. Taking the smaller of
-//! the two results — which is what [`FeedInLimits::ceiling`] does — is the only
-//! reading that satisfies both.
+//! Inverters are routinely undersized against the modules, so the two differ on
+//! almost every real installation. [`FeedInLimits::ceiling`] takes the smaller,
+//! which is the only reading that satisfies both.
 //!
-//! The third mechanism, § 51 EEG, does not limit anything: in quarter hours with
-//! a negative day-ahead price a supported system simply earns nothing. That is a
-//! price fact, so it lives in `ems-tariff`; what belongs here is only the
-//! observation that it makes *self-consumption or curtailment* the rational
-//! choice, not feeding in.
+//! # Which share
 //!
-//! # The scope of the statutory cap is three conditions, and two of them are not
-//! sizes
+//! The commissioning date picks the law and stays with the plant (§ 100 Abs. 1
+//! EEG 2027). Until the network operator's first successful control test:
 //!
-//! It is tempting to read § 9 Abs. 2 as *"between 2 and 100 kWp, from
-//! 25.02.2025"* and be done. Every part of that is slightly wrong, and the
-//! errors point in both directions:
+//! | Commissioned | Below 100 kW |
+//! |---|---|
+//! | before 2023 | 70 %, if that is how the plant met its duty (declared) |
+//! | 01.01.2023 – 24.02.2025 | none (§ 100 Abs. 3b EEG 2023) |
+//! | 25.02.2025 – 31.12.2026 | 60 % (§ 9 Abs. 2 EEG 2023) |
+//! | from 01.01.2027, below 20 kW | 50 % (§ 9 Abs. 2 S. 1 Nr. 3 lit. a EEG 2027) |
+//! | from 01.01.2027, 20 kW and more | 50 % **for good**: neither the test nor direct marketing lifts it (§ 9 Abs. 2b EEG 2027) |
 //!
-//! * There is **no lower bound**. § 9 Abs. 2 S. 1 Nr. 3 reaches every system
-//!   below 25 kW that is zugeordnet der Einspeisevergütung; the 2 kW in the
-//!   statute belongs to S. 4, which exempts **Steckersolargeräte** — and only
-//!   those, and only with at most 800 VA of inverter, and only behind a
-//!   Letztverbraucher's Entnahmestelle. Read as a size class it exempts every
-//!   small roof array from a cap the statute puts on it, which is a household
-//!   feeding in above a statutory limit and nothing noticing.
-//! * The **upper bound is exclusive**: Nr. 2 is *"ab 25 Kilowatt und von weniger
-//!   als 100 Kilowatt"*, and Nr. 1 — from 100 kW up — carries no percentage at
-//!   all. Between 25 and 100 kW the percentage is the same 60 %, so the two
-//!   Nummern collapse into one range here.
-//! * The **date is a window, not a threshold**. § 100 Abs. 3b disapplies both
-//!   Nummern to systems commissioned between 01.01.2023 and 24.02.2025, so
-//!   "before the Solarspitzengesetz" does not mean "uncapped": a system from
-//!   2019 still carries the obligation of the EEG version applicable to it,
-//!   which it met either with equipment the network operator can reduce it with
-//!   or by limiting itself to **70 %** (§ 100 Abs. 3 S. 2 Nr. 2). Which of the
-//!   two is a fact about the installation and is declared, not guessed
-//!   ([`Para9Status::legacy_70_percent`]).
+//! A Steckersolargerät within both of its size tests is outside every share, and
+//! a plant whose operator declared zero feed-in is held at zero (§ 9 Abs. 2c).
+//! The 2 kW belong to the Steckersolargerät: they are no lower bound for a roof.
 //!
-//! [`StatutoryLimit`] is the answer to all three at once, and
-//! [`GenerationProfile::statutory_limit`] is where the decision tree lives.
+//! From 2023 on the answers are [`eeg`]'s, which cites the provision behind each.
+//! The EEG 2027 is BGBl. 2026 I Nr. 426 of 23.12.2026, in force from 01.01.2027.
 
 use ems_core::asset::{Asset, PvArray};
 use ems_core::prelude::{Power, Site};
@@ -60,79 +39,45 @@ use time::Date;
 
 pub use ems_core::asset::{CapRelief, Para9Status};
 
-/// The day the Solarspitzengesetz took effect.
-///
-/// § 100 Abs. 3b EEG disapplies § 9 Abs. 2 S. 1 Nr. 2 lit. b and Nr. 3 to
-/// systems commissioned between 01.01.2023 and this day, so a system newer than
-/// this is in the 60 % regime and one from the window in between is in none.
+/// The day the Solarspitzengesetz took effect: a plant commissioned from here to
+/// the end of 2026 is in the 60 % regime.
 pub const SOLARSPITZEN_START: Date = time::macros::date!(2025 - 02 - 25);
 
-/// The first day of the window § 100 Abs. 3b EEG exempts.
-///
-/// A system commissioned **before** this carries the obligation of the EEG
-/// version applicable to it — see [`Para9Status::legacy_70_percent`].
+/// The first day of the window § 100 Abs. 3b EEG 2023 exempts. A plant from
+/// before it carries the duty of its own version of the law, see
+/// [`Para9Status::legacy_70_percent`].
 pub const EXEMPT_WINDOW_START: Date = time::macros::date!(2023 - 01 - 01);
 
-/// The first day of the EEG 2027.
-///
-/// `eeg` answers a plant commissioned from this day out of its preview of the
-/// bill (BT-Drs. 21/9691), which is not promulgated. Until it is, ems asks it
-/// nothing about such a plant: § 9 keeps the 60 % of the law in force, and § 51
-/// says no version is promulgated ([`Para51Gap::NoLaw`]).
+/// The first day of the EEG 2027 (BGBl. 2026 I Nr. 426, Art. 9).
 pub const EEG_2027_START: Date = time::macros::date!(2027 - 01 - 01);
 
-/// The share of installed capacity a capped system may feed in,
-/// § 9 Abs. 2 S. 1 Nr. 2 lit. b and Nr. 3 EEG.
-pub const CAP_FRACTION: f64 = 0.60;
-
-/// The share a pre-2023 system that chose the Einspeisebegrenzung instead of
-/// remote-control equipment holds itself to, § 100 Abs. 3 S. 2 Nr. 2 EEG.
-pub const LEGACY_CAP_FRACTION: f64 = 0.70;
-
-/// The size at which § 9 Abs. 2 S. 1 Nr. 1 EEG takes over, **exclusive**.
-///
-/// Nr. 2 is *"ab 25 Kilowatt und von **weniger als** 100 Kilowatt"* and Nr. 1 —
-/// everything from 100 kW up — carries no percentage cap at all, only the duty
-/// to be remotely reducible. So a system of exactly 100 kW is not capped, and
-/// the comparison has to be strict. The same care as
-/// [`crate::para14a::FALLGRUPPE_THRESHOLD`]'s *"mehr als 4,2 kW"*.
-///
-/// There is deliberately **no lower bound**. The 2 kW belongs to the
-/// Steckersolargerät exemption of § 9 Abs. 2 S. 4 (see [`STECKERSOLAR_MAX_DC`]),
-/// which is a statement about a kind of installation and not a size class —
-/// read as a floor it exempts every small roof array from a cap the statute puts
-/// on it.
-pub const CAP_MAX_SIZE_EXCLUSIVE: Power = Power::new_const(100_000.0);
-
-/// The installed power a Steckersolargerät may have and stay outside
-/// § 9 Abs. 2 S. 1 Nr. 3, § 9 Abs. 2 S. 4 EEG.
+/// The installed power a Steckersolargerät may have and stay outside the
+/// shares, § 9 Abs. 2 EEG.
 pub const STECKERSOLAR_MAX_DC: Power = Power::new_const(2_000.0);
 
-/// The inverter power the same exemption allows, § 9 Abs. 2 S. 4 EEG.
+/// The inverter power the same exemption allows.
 ///
 /// The statute says 800 **Voltampere**. A household micro-inverter is rated at
 /// unity power factor, so its nameplate watts and its voltamperes are the same
-/// number, and [`GenerationProfile::installed_ac_nominal`] is compared against
-/// it directly. An installation where they differ is one where the declaration
-/// on [`Para9Status::steckersolargeraet`] is the thing to get right.
+/// number.
 pub const STECKERSOLAR_MAX_AC: Power = Power::new_const(800.0);
 
-/// Which statutory limitation a system's own feed-in is under.
-///
-/// Not a boolean, because there are two of them and they are different
-/// percentages of the same reference — which is exactly the sort of thing a
-/// `bool` named `capped` loses.
+/// Which statutory limitation a plant's own feed-in is under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum StatutoryLimit {
-    /// § 9 Abs. 2 S. 1 Nr. 2 lit. b / Nr. 3 EEG — 60 % of the installed power,
-    /// for a system commissioned from 25.02.2025 and below 100 kW, until an
-    /// intelligent metering system with a control device is in operation.
+    /// The operator declared zero feed-in, § 3 Nr. 36b and § 9 Abs. 2c EEG 2027.
+    Zero,
+    /// 50 % until the control test, § 9 Abs. 2 S. 1 Nr. 3 lit. a EEG 2027.
+    Cap50,
+    /// 50 % for good, § 9 Abs. 2b EEG 2027: a roof from 20 kW to below 100 kW.
+    Cap50Permanent,
+    /// 60 % until the control test, § 9 Abs. 2 S. 1 Nr. 2 lit. b and Nr. 3
+    /// EEG 2023.
     Cap60,
-    /// § 100 Abs. 3 S. 2 Nr. 2 EEG — the 70 % Einspeisebegrenzung a system
-    /// commissioned before 2023 chose instead of equipment the network operator
-    /// could reduce it with.
+    /// The 70 % a plant from before 2023 chose instead of equipment the network
+    /// operator could reduce it with, § 100 Abs. 3 S. 2 Nr. 2 EEG 2023.
     Cap70Legacy,
 }
 
@@ -141,8 +86,22 @@ impl StatutoryLimit {
     #[must_use]
     pub const fn fraction(self) -> f64 {
         match self {
-            StatutoryLimit::Cap60 => CAP_FRACTION,
-            StatutoryLimit::Cap70Legacy => LEGACY_CAP_FRACTION,
+            Self::Zero => 0.0,
+            Self::Cap50 | Self::Cap50Permanent => 0.5,
+            Self::Cap60 => 0.6,
+            Self::Cap70Legacy => 0.7,
+        }
+    }
+
+    /// The provision it rests on, as a household is shown it.
+    #[must_use]
+    pub const fn citation(self) -> &'static str {
+        match self {
+            Self::Zero => "§ 9 Abs. 2c EEG 2027",
+            Self::Cap50 => "§ 9 Abs. 2 S. 1 Nr. 3 EEG 2027",
+            Self::Cap50Permanent => "§ 9 Abs. 2b EEG 2027",
+            Self::Cap60 => "§ 9 Abs. 2 EEG 2023",
+            Self::Cap70Legacy => "§ 100 Abs. 3 EEG 2023",
         }
     }
 }
@@ -151,7 +110,7 @@ impl StatutoryLimit {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GenerationProfile {
-    /// Installed DC power — the reference of the 60 % cap.
+    /// Installed DC power — the reference of the statutory share.
     pub installed_dc: Power,
     /// Cumulated nominal AC power of the inverters — the reference of the
     /// EEBUS `MGCP` feed-in factor.
@@ -184,82 +143,79 @@ impl GenerationProfile {
             && self.installed_ac_nominal <= STECKERSOLAR_MAX_AC
     }
 
-    /// Which statutory limitation this system's feed-in is under, if any.
-    ///
-    /// The decision tree of § 9 Abs. 2 S. 1 EEG together with the transitional
-    /// rules of § 100 Abs. 3 and 3b, read in the order the statute is written:
-    ///
-    /// 1. an intelligent metering system with a control device in operation, or
-    ///    a market contract with a working control path, lifts the cap
-    ///    ([`CapRelief`]);
-    /// 2. a Steckersolargerät within its two size tests is outside Nr. 3
-    ///    altogether (§ 9 Abs. 2 S. 4);
-    /// 3. commissioned from **25.02.2025** and below 100 kW → 60 % (Nr. 2 lit. b
-    ///    for 25 kW and up, Nr. 3 below it — the same percentage either way);
-    /// 4. commissioned in the window **01.01.2023 – 24.02.2025** → nothing, by
-    ///    § 100 Abs. 3b;
-    /// 5. commissioned **before 2023** → 70 % if, and only if, that is the way
-    ///    the system met its obligation ([`Para9Status::legacy_70_percent`]);
-    ///    otherwise the network operator holds a Rundsteuerempfänger and there
-    ///    is no static ceiling to apply.
+    /// Which statutory limitation this plant's feed-in is under, if any: the
+    /// table in the [module documentation](self).
     ///
     /// An **unknown** commissioning date leaves the feed-in unlimited, because
-    /// every limitation above is tied to one and applying a cap to a system the
-    /// statute may never have reached would curtail a household for nothing.
-    /// That is the opposite default from § 14a participation, and for the
-    /// opposite reason: there, silence risks exceeding a network operator's
-    /// limit; here it only risks throwing away a household's own energy.
-    ///
-    /// Steps 3 and 4 are [`eeg`]'s `Plant::feed_in_cap`, which cites § 9 EEG 2023
-    /// as amended on 25.02.2025 and § 100 Abs. 3b for every answer. ems asks it
-    /// with what is left once step 1 has not lifted the cap: not
-    /// direct-marketed and not yet tested.
+    /// every limitation is tied to one and applying a cap to a plant the statute
+    /// may never have reached would curtail a household for nothing. That is the
+    /// opposite default from § 14a participation, where silence risks exceeding
+    /// a network operator's limit.
     #[must_use]
     pub fn statutory_limit(&self) -> Option<StatutoryLimit> {
-        if self.para9.relief.lifts_cap() || self.is_exempt_steckersolargeraet() {
-            return None;
+        self.limit_within(self.installed_dc)
+    }
+
+    /// [`Self::statutory_limit`], with the size class taken from `group`: the
+    /// plants § 9 Abs. 3 EEG adds up, this one included.
+    fn limit_within(&self, group: Power) -> Option<StatutoryLimit> {
+        if self.para9.zero_feed_in {
+            return Some(StatutoryLimit::Zero);
         }
-        match self.commissioned_at? {
-            // The law in force until the EEG 2027 is promulgated.
-            d if d >= EEG_2027_START => {
-                (self.installed_dc < CAP_MAX_SIZE_EXCLUSIVE).then_some(StatutoryLimit::Cap60)
-            }
-            d if d >= EXEMPT_WINDOW_START => self.cap_of_2023(d),
-            _ => self
-                .para9
-                .legacy_70_percent
-                .then_some(StatutoryLimit::Cap70Legacy),
+        let commissioned = self.commissioned_at?;
+        if commissioned < EXEMPT_WINDOW_START {
+            // The plant's own version of the law, which ends with the same test.
+            return (self.para9.legacy_70_percent && !self.para9.relief.lifts_cap())
+                .then_some(StatutoryLimit::Cap70Legacy);
+        }
+        // Every fact `eeg` asks for is stated, so an error is a defect. A cap
+        // staying on costs feed-in; lifting it wrongly feeds in above the law.
+        let (temporary, strictest) = if commissioned >= EEG_2027_START {
+            (StatutoryLimit::Cap50, StatutoryLimit::Cap50Permanent)
+        } else {
+            (StatutoryLimit::Cap60, StatutoryLimit::Cap60)
+        };
+        let capped = |tested| self.share_of_eeg(commissioned, group, tested);
+        let now = capped(self.para9.relief == CapRelief::ImsysWithControl);
+        match (now, capped(true)) {
+            (Some(false), _) => None,
+            (Some(true), Some(false)) => Some(temporary),
+            _ => Some(strictest),
         }
     }
 
-    /// § 9 EEG 2023 for a plant of 2023 – 2026 that nothing has relieved, as
-    /// `eeg` reads it.
-    fn cap_of_2023(&self, commissioned: Date) -> Option<StatutoryLimit> {
-        use eeg::{ControlTest, Kilowatt, Plant, Solar};
+    /// Whether `eeg` puts a fixed share on this plant before or after its
+    /// control test. `None` when it cannot answer.
+    fn share_of_eeg(&self, commissioned: Date, group: Power, tested: bool) -> Option<bool> {
+        use eeg::{CapGroup, ControlTest, Plant, Solar};
 
-        let capacity = Decimal::try_from(self.installed_dc.kw())
-            .ok()
-            .and_then(|kw| Kilowatt::new(kw.round_dp(3)).ok())?;
         let since = eeg::Date::try_from(commissioned).ok()?;
-        // The cap answers the same on every day until the test; the first day
-        // `eeg` answers is the Solarspitzengesetz's.
+        // The answer is the same on every day until the test; the first day
+        // `eeg` answers for is the Solarspitzengesetz's.
         let on = eeg::Date::try_from(commissioned.max(SOLARSPITZEN_START)).ok()?;
-        let plant = Plant::solar(
+        let (power, group) = (group, kilowatt(group)?);
+        let mut plant = Plant::solar(
             Solar::Building {
                 full_feed_in: false,
             },
-            capacity,
+            // Arrays years apart are merged into one profile, but not one plant.
+            kilowatt(self.installed_dc.min(power))?,
             since,
         )
-        .with_direct_marketing(false)
-        .with_control_test(ControlTest::Pending);
-        match plant.feed_in_cap(on) {
-            Ok(cap) => cap.value().share.map(|_| StatutoryLimit::Cap60),
-            // Every fact `eeg` asks for is stated above, so an error is a
-            // defect. The cap staying on costs feed-in; lifting it wrongly
-            // feeds in above a statutory limit.
-            Err(_) => Some(StatutoryLimit::Cap60),
+        .with_cap_group(CapGroup::new(group, group).ok()?)
+        .with_direct_marketing(self.para9.relief == CapRelief::DirektvermarktungFernsteuerbar)
+        .with_control_test(if tested {
+            ControlTest::Passed(on)
+        } else {
+            ControlTest::Pending
+        });
+        if self.is_exempt_steckersolargeraet() {
+            plant = plant.with_plug_in();
         }
+        plant
+            .feed_in_cap(on)
+            .ok()
+            .map(|cap| cap.value().share.is_some())
     }
 
     /// The ceiling the statutory limitation puts on feed-in, if one applies.
@@ -270,10 +226,16 @@ impl GenerationProfile {
     }
 }
 
+fn kilowatt(power: Power) -> Option<eeg::Kilowatt> {
+    Decimal::try_from(power.kw())
+        .ok()
+        .and_then(|kw| eeg::Kilowatt::new(kw.round_dp(3)).ok())
+}
+
 /// Everything currently limiting feed-in at the connection point.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FeedInLimits {
-    /// The statutory 60 % cap, when it applies.
+    /// The statutory share in watts, when one applies.
     pub statutory_cap: Option<Power>,
     /// The EEBUS `MGCP` feed-in power limitation factor, a fraction in `[0, 1]`
     /// of the cumulated nominal AC power (`[MGCP-011]`).
@@ -423,6 +385,8 @@ impl GenerationProfile {
                         steckersolargeraet: false,
                         legacy_70_percent: acc.para9.legacy_70_percent
                             || next.para9.legacy_70_percent,
+                        // Zero is measured at the connection point too.
+                        zero_feed_in: acc.para9.zero_feed_in || next.para9.zero_feed_in,
                     },
                 },
             });
@@ -466,9 +430,10 @@ pub enum Para51Gap {
          (§ 100 EEG), which this box does not settle"
     )]
     RunsOfHours,
-    /// Commissioned after the last promulgated version.
-    #[error("no version of the EEG is promulgated for a plant commissioned on this date")]
-    NoLaw,
+    /// The version that governs it needs a price nobody has defined yet: from
+    /// 2030, § 51 Abs. 1 Nr. 2 EEG 2027 also looks at an Intraday-Referenzpreis.
+    #[error("the § 51 EEG rule for a roof commissioned on this date cannot be applied yet")]
+    NotSettled,
 }
 
 /// What § 51 EEG does to this plant, under the version that governs it.
@@ -482,6 +447,9 @@ pub enum Para51Gap {
 ///   25.02.2025. The versions before it look at runs of hours and exempt every
 ///   plant below 400 kW (2023 and 2024) or 500 kW (2016 to 2022), so a roof of
 ///   2022 keeps its tariff whatever its meter does.
+///   A plant of 2027 to 2029 follows the same rule in the EEG 2027, whose Nr. 1
+///   exempts it only while the network operator takes its electricity. Payments
+///   under that law wait for the European Commission's approval (§ 104).
 /// * **The size and the meter** exempt a plant under today's version: below
 ///   2 kW (§ 51 Abs. 2 Nr. 2), and below 100 kW *until the end of the calendar
 ///   year in which it is fitted with an intelligent metering system* (Nr. 1). A
@@ -496,17 +464,14 @@ pub enum Para51Gap {
 /// (§ 53 Abs. 1 and Anlage 1 zu § 23a Nr. 1).
 #[must_use]
 pub fn negative_prices(profile: &GenerationProfile) -> NegativePrices {
-    use eeg::{Granularity, Kilowatt, Plant, SmartMeter, Solar};
+    use eeg::{Granularity, Plant, SmartMeter, Solar};
 
     let Some(commissioned) = profile.commissioned_at else {
         return NegativePrices::Unknown(Para51Gap::Commissioned);
     };
-    if commissioned >= EEG_2027_START {
-        return NegativePrices::Unknown(Para51Gap::NoLaw);
-    }
     // A date `eeg` cannot hold lies centuries away from any version of the law.
     let Ok(since_day) = eeg::Date::try_from(commissioned) else {
-        return NegativePrices::Unknown(Para51Gap::NoLaw);
+        return NegativePrices::Unknown(Para51Gap::NotSettled);
     };
     let installed = profile
         .para9
@@ -521,14 +486,12 @@ pub fn negative_prices(profile: &GenerationProfile) -> NegativePrices {
     let building = Solar::Building {
         full_feed_in: false,
     };
-    let Ok(capacity) = Decimal::try_from(profile.installed_dc.kw())
-        .map_err(|_| ())
-        .and_then(|kw| Kilowatt::new(kw.round_dp(3)).map_err(|_| ()))
-    else {
+    let Some(capacity) = kilowatt(profile.installed_dc) else {
         // No roof, so nothing it could earn.
         return NegativePrices::Paid;
     };
-    let mut plant = Plant::solar(building, capacity, since_day);
+    let mut plant = Plant::solar(building, capacity, since_day)
+        .with_direct_marketing(profile.para9.relief == CapRelief::DirektvermarktungFernsteuerbar);
     if let Some(meter) = meter {
         plant = plant.with_smart_meter(meter);
     }
@@ -537,7 +500,7 @@ pub fn negative_prices(profile: &GenerationProfile) -> NegativePrices {
         Err(eeg::Error::MissingFact { .. }) => {
             return NegativePrices::Unknown(Para51Gap::MeterInstalled);
         }
-        Err(_) => return NegativePrices::Unknown(Para51Gap::NoLaw),
+        Err(_) => return NegativePrices::Unknown(Para51Gap::NotSettled),
     };
     // The rule changes on the plant's first day or on the first of January the
     // meter's exemption ends, and on no other day.
@@ -557,7 +520,7 @@ pub fn negative_prices(profile: &GenerationProfile) -> NegativePrices {
             Err(eeg::Error::MissingFact { .. }) => {
                 return NegativePrices::Unknown(Para51Gap::MeterInstalled);
             }
-            Err(_) => return NegativePrices::Unknown(Para51Gap::NoLaw),
+            Err(_) => return NegativePrices::Unknown(Para51Gap::NotSettled),
             // Runs of hours, and any measure a later release of `eeg` adds:
             // neither can be settled from one quarter hour's price.
             _ => return NegativePrices::Unknown(Para51Gap::RunsOfHours),
@@ -566,14 +529,74 @@ pub fn negative_prices(profile: &GenerationProfile) -> NegativePrices {
     NegativePrices::Paid
 }
 
+/// The statutory limitation at the connection point, and its ceiling.
+///
+/// The roof as one plant, and the sum of what each array may feed in under the
+/// law of its own date; the smaller holds. An array added in 2027 therefore
+/// keeps its share behind an older one that has none, and no site is held less
+/// strictly than its merged roof.
+#[must_use]
+pub fn site_statutory_limit(site: &Site) -> Option<(Power, StatutoryLimit)> {
+    let profile = GenerationProfile::of_site(site)?;
+    let arrays: Vec<GenerationProfile> = site
+        .assets
+        .iter()
+        .filter_map(|asset| match asset {
+            Asset::Pv(pv) => Some(GenerationProfile::of_array(pv)),
+            _ => None,
+        })
+        .collect();
+    let mut allowed = Power::ZERO;
+    let mut strictest: Option<StatutoryLimit> = None;
+    // The size class is the largest group's: arrays years apart are no 20 kW plant.
+    let mut largest = Power::ZERO;
+    for array in &arrays {
+        let group = added_up(array, &arrays);
+        largest = largest.max(group);
+        let limit = array.limit_within(group);
+        allowed += array.installed_dc * limit.map_or(1.0, StatutoryLimit::fraction);
+        if let Some(limit) = limit
+            && strictest.is_none_or(|s| limit.fraction() < s.fraction())
+        {
+            strictest = Some(limit);
+        }
+    }
+    let merged = profile
+        .limit_within(largest)
+        .map(|limit| (profile.installed_dc * limit.fraction(), limit));
+    match (merged, strictest) {
+        (Some((cap, limit)), Some(own)) if allowed < cap => Some((
+            allowed,
+            if own.fraction() < limit.fraction() {
+                own
+            } else {
+                limit
+            },
+        )),
+        (None, Some(own)) => Some((allowed, own)),
+        (merged, _) => merged,
+    }
+}
+
+/// The installed power § 9 Abs. 3 EEG adds up for this array's size class: every
+/// array at the point commissioned within twelve months of it.
+fn added_up(array: &GenerationProfile, all: &[GenerationProfile]) -> Power {
+    all.iter()
+        .filter(|other| {
+            array
+                .commissioned_at
+                .zip(other.commissioned_at)
+                .is_some_and(|(a, b)| (a - b).whole_days().abs() < 365)
+        })
+        .map(|other| other.installed_dc)
+        .sum::<Power>()
+        .max(array.installed_dc)
+}
+
 /// The ceiling § 9 EEG, the EEBUS `MGCP` factor and an LPP session together put
 /// on this site's feed-in, and which of them set it.
 ///
-/// The one call a daemon needs: three types and one entry point, so that
-/// nothing has to assemble a [`GenerationProfile`] by hand to find out what a
-/// site may feed in.
-///
-/// `None` means nothing is limiting feed-in.
+/// The one call a daemon needs. `None` means nothing is limiting feed-in.
 #[must_use]
 pub fn site_feed_in_ceiling(
     site: &Site,
@@ -581,7 +604,11 @@ pub fn site_feed_in_ceiling(
     lpp_limit: Option<Power>,
 ) -> Option<(Power, ems_core::prelude::GuardRule)> {
     let profile = GenerationProfile::of_site(site)?;
-    let limits = FeedInLimits::for_profile(&profile, mgcp_factor, lpp_limit);
+    let limits = FeedInLimits {
+        statutory_cap: site_statutory_limit(site).map(|(cap, _)| cap),
+        mgcp_factor,
+        lpp_limit,
+    };
     let ceiling = limits.ceiling(&profile)?;
     Some((ceiling, limits.binding_rule(&profile)?))
 }
@@ -654,7 +681,28 @@ mod tests {
                 None,
                 ZeroedFrom(date!(2025 - 06 - 15)),
             ),
-            // Large plants of the older versions, and a year without a law.
+            // § 51 EEG 2027: paid until the end of the year the meter came, never
+            // from 100 kW, and no exemption by the year of commissioning.
+            (9.8, date!(2027 - 03 - 01), None, Paid),
+            (
+                9.8,
+                date!(2027 - 03 - 01),
+                meter_2024,
+                ZeroedFrom(date!(2027 - 03 - 01)),
+            ),
+            (
+                9.8,
+                date!(2027 - 03 - 01),
+                Some(date!(2027 - 05 - 01)),
+                ZeroedFrom(date!(2028 - 01 - 01)),
+            ),
+            (
+                100.0,
+                date!(2027 - 03 - 01),
+                None,
+                ZeroedFrom(date!(2027 - 03 - 01)),
+            ),
+            // Large plants of the older versions, and a rule nobody can apply yet.
             (
                 400.0,
                 date!(2023 - 06 - 01),
@@ -669,9 +717,9 @@ mod tests {
             ),
             (
                 9.8,
-                date!(2027 - 01 - 01),
+                date!(2030 - 01 - 01),
                 meter_2024,
-                Unknown(Para51Gap::NoLaw),
+                Unknown(Para51Gap::NotSettled),
             ),
         ] {
             let mut p = profile(kwp, Some(commissioned));
@@ -783,18 +831,150 @@ mod tests {
         assert_eq!(oversized.statutory_limit(), Some(StatutoryLimit::Cap60));
     }
 
+    /// The shares of BGBl. 2026 I Nr. 426, written from the gazette and not from
+    /// the library that answers: § 9 Abs. 2 S. 1 Nr. 1 – 3, Abs. 2b, § 100 Abs. 1.
     #[test]
-    fn a_plant_of_2027_is_judged_by_the_law_in_force_not_by_the_bill() {
-        // `eeg` would answer 50 % and a § 51 rule from BT-Drs. 21/9691, which
-        // is not promulgated; the 60 % of § 9 EEG 2023 stays.
-        let last = profile(9.8, Some(time::macros::date!(2026 - 12 - 31)));
-        let first = profile(9.8, Some(EEG_2027_START));
-        assert_eq!(last.statutory_limit(), Some(StatutoryLimit::Cap60));
-        assert_eq!(first.statutory_limit(), Some(StatutoryLimit::Cap60));
-        assert_eq!(profile(100.0, Some(EEG_2027_START)).statutory_limit(), None);
+    fn the_shares_are_the_ones_the_gazette_prints() {
+        use CapRelief::{DirektvermarktungFernsteuerbar as Marketed, ImsysWithControl as Tested};
+        use StatutoryLimit::{Cap50, Cap50Permanent, Cap60};
+        use time::macros::date;
+        let (old, new) = (date!(2026 - 12 - 31), date!(2027 - 01 - 01));
+        for (kwp, commissioned, relief, expected) in [
+            // Nr. 3 lit. a: below 20 kW, 50 % until the test, none when marketed.
+            (1.5, new, CapRelief::None, Some(Cap50)),
+            (9.8, new, CapRelief::None, Some(Cap50)),
+            (19.999, new, CapRelief::None, Some(Cap50)),
+            (9.8, new, Tested, None),
+            (9.8, new, Marketed, None),
+            // Abs. 2b: from 20 kW to below 100 kW, for good.
+            (20.0, new, CapRelief::None, Some(Cap50Permanent)),
+            (30.0, new, Tested, Some(Cap50Permanent)),
+            (30.0, new, Marketed, Some(Cap50Permanent)),
+            (99.999, new, Tested, Some(Cap50Permanent)),
+            // Nr. 1: remote control and no share.
+            (100.0, new, CapRelief::None, None),
+            // § 100 Abs. 1: a plant of 2026 keeps the law of 2026.
+            (9.8, old, CapRelief::None, Some(Cap60)),
+            (30.0, old, CapRelief::None, Some(Cap60)),
+            (30.0, old, Tested, None),
+            (30.0, old, Marketed, None),
+            (100.0, old, CapRelief::None, None),
+        ] {
+            let mut p = profile(kwp, Some(commissioned));
+            p.para9.relief = relief;
+            assert_eq!(
+                p.statutory_limit(),
+                expected,
+                "{kwp} kWp of {commissioned}, {relief:?}"
+            );
+        }
+        // A Steckersolargerät stays outside.
+        let balcony = GenerationProfile {
+            installed_ac_nominal: Power::new(800.0),
+            para9: Para9Status::steckersolargeraet(),
+            ..profile(2.0, Some(new))
+        };
+        assert_eq!(balcony.statutory_limit(), None);
+    }
+
+    #[test]
+    fn declared_zero_feed_in_wins_over_every_other_fact_and_is_never_assumed() {
+        use time::macros::date;
+        for commissioned in [
+            None,
+            Some(date!(2019 - 05 - 20)),
+            Some(date!(2024 - 06 - 01)),
+            Some(date!(2025 - 06 - 01)),
+            Some(date!(2027 - 06 - 01)),
+        ] {
+            for relief in [CapRelief::None, CapRelief::ImsysWithControl] {
+                let mut p = profile(30.0, commissioned);
+                p.para9.relief = relief;
+                p.para9.legacy_70_percent = true;
+                assert_ne!(p.statutory_limit(), Some(StatutoryLimit::Zero));
+                p.para9.zero_feed_in = true;
+                assert_eq!(p.statutory_limit(), Some(StatutoryLimit::Zero));
+                assert_eq!(p.statutory_cap(), Some(Power::ZERO));
+            }
+        }
+    }
+
+    fn site_of(arrays: &[(f64, Date)]) -> Site {
+        use ems_core::prelude::*;
+        let main = CircuitId::new("main").unwrap();
+        let fuse = Current::new(35.0);
+        let arrays = arrays.iter().enumerate().map(|(i, (kwp, commissioned))| {
+            let mut meta = AssetMeta::new(
+                AssetId::new(format!("pv{i}")).unwrap(),
+                main.clone(),
+                PhaseConnection::Three,
+                Power::from_kw(*kwp),
+            );
+            meta.commissioned_at = Some(*commissioned);
+            Asset::Pv(PvArray {
+                meta,
+                kwp_dc: Power::from_kw(*kwp),
+                ac_nominal: Power::from_kw(kwp * 0.8),
+                tilt_deg: 30.0,
+                azimuth_deg: 180.0,
+                para9: Para9Status::default(),
+            })
+        });
+        Site::new(
+            SiteId::new(),
+            GeoPoint {
+                latitude: 52.52,
+                longitude: 13.40,
+                altitude_m: 34.0,
+            },
+            GridConnection::new(fuse),
+            Circuits::new(vec![Circuit::new(main.clone(), None, fuse)]).unwrap(),
+            arrays.collect(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_array_of_2027_keeps_its_share_behind_an_older_one() {
+        use time::macros::date;
+        let cap = |arrays: &[(f64, Date)]| site_statutory_limit(&site_of(arrays));
+        // 5 kWp from the exempt window feed in freely, 5 kWp of 2027 half.
+        let (kw, limit) =
+            cap(&[(5.0, date!(2023 - 06 - 01)), (5.0, date!(2027 - 06 - 01))]).unwrap();
+        assert!((kw.kw() - 7.5).abs() < 1e-9, "{kw:?}");
+        assert_eq!(limit, StatutoryLimit::Cap50);
+        // Two arrays of one year are one plant: 24 kWp are in the permanent band.
+        let (kw, limit) =
+            cap(&[(12.0, date!(2027 - 03 - 01)), (12.0, date!(2027 - 06 - 01))]).unwrap();
+        assert!((kw.kw() - 12.0).abs() < 1e-9, "{kw:?}");
+        assert_eq!(limit, StatutoryLimit::Cap50Permanent);
+        // Two years apart they are two, and the test frees both.
+        let mut apart = site_of(&[(12.0, date!(2027 - 03 - 01)), (12.0, date!(2029 - 06 - 01))]);
         assert_eq!(
-            negative_prices(&first),
-            NegativePrices::Unknown(Para51Gap::NoLaw)
+            site_statutory_limit(&apart).unwrap().1,
+            StatutoryLimit::Cap50
+        );
+        for asset in &mut apart.assets {
+            if let Asset::Pv(pv) = asset {
+                pv.para9.relief = CapRelief::ImsysWithControl;
+            }
+        }
+        assert_eq!(site_statutory_limit(&apart), None);
+        // Never looser than the merged roof.
+        for arrays in [
+            [(9.8, date!(2025 - 06 - 01)), (5.0, date!(2025 - 09 - 01))],
+            [(9.8, date!(2025 - 06 - 01)), (5.0, date!(2027 - 09 - 01))],
+        ] {
+            let site = site_of(&arrays);
+            let merged = GenerationProfile::of_site(&site)
+                .unwrap()
+                .statutory_cap()
+                .unwrap();
+            assert!(site_statutory_limit(&site).unwrap().0 <= merged);
+        }
+        assert_eq!(
+            cap(&[(5.0, date!(2023 - 06 - 01)), (5.0, date!(2024 - 06 - 01))]),
+            None
         );
     }
 

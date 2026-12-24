@@ -45,7 +45,7 @@ In einer Gemeinschaft mit Energy Sharing nach § 42c EnWG behandelt der Planer d
 
 ## Solver {#solvers}
 
-`ems-optimizer` unterstützt zwei Backends: das reine Rust-Backend microlp und HiGHS. Der Standard-Build von `hemsd` aktiviert HiGHS, das zum Bauen CMake und einen C++-Compiler braucht. Die Planung wird unter `[control]` eingestellt:
+`ems-optimizer` unterstützt zwei Backends: das reine Rust-Backend microlp und HiGHS. Der Standard-Build von `hemsd` aktiviert HiGHS, das zum Bauen CMake, einen C++-Compiler und libclang braucht. Die Planung wird unter `[control]` eingestellt:
 
 | Schlüssel | Standard | Bedeutung |
 |---|---|---|

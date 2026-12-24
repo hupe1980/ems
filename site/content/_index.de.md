@@ -150,8 +150,8 @@ q = "Funktioniert ems mit evcc?"
 a = "emstest startet evcc in einem Container vor seinem simulierten Haushalt und seiner Steuerbox. evcc 0.321.0 bestätigt eine § 14a-Grenze, bringt seinen Ladepunkt innerhalb eines Regelzyklus darunter, übernimmt die Failsafe-Werte und fällt auf sie zurück, wenn die Box verstummt. Die Seite zur Interoperabilität zeigt jeden Schritt."
 
 [[extra.faq]]
-q = "Welche TLS-Cipher-Suiten bietet die EEBUS-Verbindung des Gateways an?"
-a = "ECDHE-ECDSA mit AES-GCM oder ChaCha20-Poly1305. TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256, die Suite, die SHIP verpflichtend macht, bietet es nicht an, deshalb kann sich eine Steuerbox, die nur diese Suite anbietet, nicht verbinden. jEEBus 1.1.0 ist eine solche Gegenstelle."
+q = "Wie viel Solarstrom darf ein neues Dach ab 2027 einspeisen?"
+a = "Die Hälfte seiner Modulleistung. Nach § 9 EEG 2027 gilt für ein Dach unter 20 kW die Grenze von 50 %, bis der Netzbetreiber die Steuerbarkeit getestet hat; ab 20 kW bis unter 100 kW bleiben die 50 % dauerhaft. Dächer vom 25. Februar 2025 bis 2026 behalten ihre 60 %. ems wendet die Begrenzung an, die zum Inbetriebnahmedatum des Dachs gehört, und Nulleinspeisung, wo sie erklärt ist."
 
 [[extra.faq]]
 q = "Laden alle Haushalte mit demselben dynamischen Tarif gleichzeitig?"

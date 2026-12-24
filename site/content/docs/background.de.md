@@ -52,9 +52,9 @@ Welches Modul sich am meisten lohnt, hängt davon ab, wie viel die Geräte verbr
 
 ## § 9 und § 51 EEG: die Regeln für die PV-Spitze {#ss-9-and-ss-51-eeg-the-solar-peak-rules}
 
-**§ 9 EEG** legt technische Anforderungen an die Einspeisung von Solarstrom ins Netz fest. Eine betroffene Anlage muss ihre Einspeisung gegebenenfalls auf einen Prozentsatz ihrer installierten Leistung begrenzen, bis die Mess- und Steuerungstechnik installiert ist und der Netzbetreiber die Steuerbarkeit erfolgreich getestet hat. Energie, die hinter dem Zähler verbraucht wird, passiert den Anschluss nicht und zählt deshalb nicht gegen die Einspeisebegrenzung.
+**§ 9 EEG** legt technische Anforderungen an die Einspeisung von Solarstrom ins Netz fest. Ein kleines Dach darf nur einen Teil seiner installierten Leistung einspeisen, bis der Netzbetreiber getestet hat, dass er die Anlage steuern kann: 60 % bei Dächern vom 25.02.2025 bis 2026, 50 % bei Dächern ab 2027. Ab 20 kW behält ein Dach ab 2027 die 50 % dauerhaft. Ein Betreiber kann auch Nulleinspeisung erklären. Energie, die hinter dem Zähler verbraucht wird, passiert den Anschluss nicht und zählt deshalb nicht gegen die Einspeisebegrenzung.
 
-**§ 51 EEG** regelt die Vergütung bei negativen Spotpreisen. Das Inbetriebnahmedatum der Anlage bestimmt, welche Fassung der Regel gilt, und ihre Größe und das Datum des Messeinbaus entscheiden, ob diese Fassung sie ausnimmt. Erfasse das Datum des Messeinbaus und den Steuerbarkeitstest getrennt. [§ 9 EEG](https://www.gesetze-im-internet.de/eeg_2014/__9.html) · [Beispiele zu den Netzregeln](@/docs/grid-rules.de.md#ss-9-eeg-two-caps-with-different-references)
+**§ 51 EEG** regelt die Vergütung bei negativen Spotpreisen. Das Inbetriebnahmedatum der Anlage bestimmt, welche Fassung der Regel gilt, und ihre Größe und das Datum des Messeinbaus entscheiden, ob diese Fassung sie ausnimmt. Erfasse das Datum des Messeinbaus und den Steuerbarkeitstest getrennt. [§ 9 EEG](https://www.gesetze-im-internet.de/eeg_2014/__9.html) · [Welche Begrenzung für ein Dach gilt](@/docs/grid-rules.de.md#which-cap-applies-to-a-roof)
 
 ## § 41a EnWG: Preise, die sich jede Viertelstunde ändern {#ss-41a-enwg-prices-that-change-every-quarter-hour}
 

@@ -12,7 +12,7 @@
 
 #[cfg(not(any(feature = "microlp", feature = "highs")))]
 compile_error!(
-    "ems-optimizer needs a solver: enable the `microlp` feature (pure Rust, the      default) or `highs` (faster, needs cmake and a C++ toolchain). With both      enabled, HiGHS is used."
+    "ems-optimizer needs a solver: enable the `microlp` feature (pure Rust, the      default) or `highs` (faster, needs cmake, a C++ toolchain and libclang). With both      enabled, HiGHS is used."
 );
 
 pub mod model;

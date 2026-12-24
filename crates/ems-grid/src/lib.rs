@@ -17,7 +17,7 @@
 //! |---|---|
 //! | [`para14a`] | § 14a EnWG — which devices are controllable, under which regime, and the minimum power they keep |
 //! | [`lpc`] | The EEBUS limitation state machine that carries § 14a and § 9 EEG limits the last few metres |
-//! | [`para9`] | § 9 EEG — the 60 % feed-in cap and the EEBUS feed-in factor |
+//! | [`para9`] | § 9 EEG — the statutory feed-in share and the EEBUS feed-in factor |
 //! | [`modul3`] | § 14a Modul 3 — time-variable network charges |
 //! | [`evidence`] | The two-year record of `[A1 7]` |
 //! | [`mispel`] | Which kilowatt-hour through a store was green, quarter by quarter |

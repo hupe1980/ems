@@ -150,8 +150,8 @@ q = "Does ems work with evcc?"
 a = "emstest runs evcc in a container against its simulated household and Steuerbox. evcc 0.321.0 acknowledges a § 14a limit, brings its loadpoint under it within one control cycle, accepts the failsafe values and falls back to them when the box goes silent. The interoperability page shows each step."
 
 [[extra.faq]]
-q = "Which TLS cipher suites does the gateway's EEBUS connection offer?"
-a = "ECDHE-ECDSA with AES-GCM or ChaCha20-Poly1305. It does not offer TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256, the suite SHIP marks as mandatory, so a control box that offers only that suite cannot connect. jEEBus 1.1.0 is such a peer."
+q = "How much solar power may a new roof feed in from 2027?"
+a = "Half of its module capacity. Under § 9 EEG 2027 a roof below 20 kW is capped at 50 % until the network operator has tested that it can control it; from 20 kW to below 100 kW the 50 % stays. Roofs of 25 February 2025 to 2026 keep their 60 %. ems applies the cap of the roof’s commissioning date, and zero feed-in where it is declared."
 
 [[extra.faq]]
 q = "Do all homes on one dynamic tariff charge at the same time?"

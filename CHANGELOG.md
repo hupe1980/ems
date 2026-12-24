@@ -7,8 +7,27 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-24
+
+### Added
+
+- EEG 2027 (BGBl. 2026 I Nr. 426): a roof commissioned from 2027 is capped at 50 % of its module capacity until the control test, and from 20 kW to below 100 kW for good (§ 9 Abs. 2, 2b). Arrays of different years are each capped by their own rule.
+- `zero_feed_in` under `[site.para9]`: a declared Nulleinspeiseanlage (§ 9 Abs. 2c EEG 2027) exports nothing. Off by default.
+- `hemsd simulate --commissioned DATE` and `--zero-feed-in`.
+- `hemsd benchmark` scores the household forecast beside three baselines from `probcast` on the same days: weighted interval score, median error and band coverage. The JSON report has it under `forecast`.
+- `just screenshots`: the household page at 1440×900 in light and dark, the same on every run.
+
+### Changed
+
+- § 51 EEG prices the negative quarter hours of a roof commissioned in 2027 to 2029. From 2030 the rule also needs an intraday reference price that is not defined yet, so those hours stay unpriced.
+- The household page names the roof's own feed-in cap and its paragraph instead of a fixed 60 %.
+- `ems-grid`: `StatutoryLimit` has a variant per rule with `fraction()` and `citation()`, `site_statutory_limit` answers for a whole site, and `Para51Gap::NoLaw` is `NotSettled`.
+- The stack's current design. `rem` follows the reader's browser font size.
+- `just site-build` fails on a stale `llms.txt` instead of rewriting it.
+
 ### Fixed
 
+- The build requirements of `hemsd` and `ems-optimizer` name libclang, which HiGHS's bindings need.
 - The database tests no longer leave a PostgreSQL container running: each test process holds a connection to a Ryuk reaper, which removes the server ten seconds after the last test, a killed run included. The server listens on loopback only.
 
 ## [0.21.0] — 2026-12-22
@@ -621,7 +640,8 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
-[Unreleased]: https://github.com/hupe1980/ems/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/hupe1980/ems/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/hupe1980/ems/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/hupe1980/ems/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/hupe1980/ems/compare/v0.18.0...v0.19.0

@@ -1117,15 +1117,17 @@ impl From<Declared> for DeclaredSettings {
 
 /// The § 9 EEG facts declared about the roof.
 ///
-/// All four in one table because they are one question — *what limits this
+/// All in one table because they are one question — *what limits this
 /// roof's feed-in* — and the answer is a decision tree over them rather than
-/// four independent switches. Flat on `[site]` they read like four unrelated
+/// independent switches. Flat on `[site]` they read like unrelated
 /// booleans; here the order they are consulted in is visible.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
+// Four facts an installer ticks off, each of its own paragraph.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Para9Settings {
     /// Whether an intelligent metering system **with a control device** is in
-    /// operation, which is what lifts the § 9 Abs. 2 60 % cap.
+    /// operation, which is what lifts the temporary § 9 Abs. 2 cap.
     ///
     /// **Off by default, and that is the realistic answer rather than the tidy
     /// one.** § 9 Abs. 2 lifts the cap only after the network operator's first
@@ -1145,6 +1147,9 @@ pub struct Para9Settings {
     /// before 2023 that met its obligation that way rather than by accepting a
     /// Rundsteuerempfänger. Leave it false for anything newer.
     pub legacy_70_percent: bool,
+    /// The operator declared zero feed-in to the network operator, § 3 Nr. 36b
+    /// and § 9 Abs. 2c EEG 2027. The box then holds the export at zero.
+    pub zero_feed_in: bool,
 }
 
 impl Default for Para9Settings {
@@ -1161,6 +1166,7 @@ impl From<Para9Status> for Para9Settings {
             imsys_since: p.imsys_since.map(iso_date),
             steckersolargeraet: p.steckersolargeraet,
             legacy_70_percent: p.legacy_70_percent,
+            zero_feed_in: p.zero_feed_in,
         }
     }
 }
@@ -1185,6 +1191,7 @@ impl Para9Settings {
             imsys_since,
             steckersolargeraet: self.steckersolargeraet,
             legacy_70_percent: self.legacy_70_percent,
+            zero_feed_in: self.zero_feed_in,
         })
     }
 }
@@ -2319,6 +2326,20 @@ meter_id = "06855817"
     }
 
     #[test]
+    fn zero_feed_in_is_only_what_the_operator_declared() {
+        let status = |toml: &str| {
+            toml::from_str::<Para9Settings>(toml)
+                .expect("settings")
+                .status()
+                .expect("a status")
+        };
+        assert!(!status("").zero_feed_in);
+        assert!(!status("imsys_control_device = true\nlegacy_70_percent = true").zero_feed_in);
+        assert!(status("zero_feed_in = true").zero_feed_in);
+        assert!(toml::from_str::<Para9Settings>("zero_feedin = true").is_err());
+    }
+
+    #[test]
     fn a_missing_fact_about_negative_prices_is_named_with_its_key() {
         let missing = |toml: &str| {
             let settings: SiteSettings = toml::from_str(toml).expect("a site");
@@ -2726,7 +2747,7 @@ asset = "netzanschluss"
 
     #[test]
     fn the_feed_in_cap_stays_on_until_the_operator_has_tested_the_box() {
-        // § 9 Abs. 2 EEG lifts the 60 % cap only after the network operator's
+        // § 9 Abs. 2 EEG lifts the cap only after the network operator's
         // first successful Ansteuerbarkeit test — a different event on a
         // different clock from the meter being fitted. Defaulting the other way
         // would plan a roof the household is not allowed to have.

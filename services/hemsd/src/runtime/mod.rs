@@ -614,10 +614,11 @@ fn name_the_statutory_limits(household: &Household, today: time::Date) {
     let Some(profile) = ems_grid::para9::GenerationProfile::of_site(&household.site) else {
         return;
     };
-    if let Some(limit) = profile.statutory_limit() {
+    if let Some((ceiling, limit)) = ems_grid::para9::site_statutory_limit(&household.site) {
         tracing::info!(
             limit = ?limit,
-            ceiling_kw = profile.statutory_cap().map(|p| format!("{:.2}", p.kw())),
+            rule = limit.citation(),
+            ceiling_kw = format!("{:.2}", ceiling.kw()),
             commissioned = ?profile.commissioned_at,
             "§ 9 EEG: this roof's feed-in is capped by statute"
         );

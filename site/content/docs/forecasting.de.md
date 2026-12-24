@@ -87,3 +87,5 @@ cargo run -p hemsd -- backtest --day summer --days 20
 ```
 
 Die ersten beiden Läufe verwenden dasselbe simulierte Wetter und denselben Haushalt; `--perfect-foresight` gibt dem Planer die tatsächlich eingetretenen Eingaben. Die Kostendifferenz ist das, was der Prognosefehler kostet, und die ungesteuerte Vergleichsbasis muss in beiden Läufen identisch sein. `backtest` bewertet das Prognoseband über 20 unabhängige Wetterrealisierungen. [Simulation und Auswertung](@/docs/simulation.de.md#one-day-cannot-answer-some-questions).
+
+Um die Lastprognose des Haushalts auf gemessenen Daten neben einfachen Vergleichsprognosen zu bewerten, nutze `hemsd benchmark`. [Bewertung der Haushaltsprognose](@/docs/simulation.de.md#household-forecast-score).

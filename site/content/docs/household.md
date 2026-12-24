@@ -16,6 +16,11 @@ The household gateway `hemsd` serves a web page on the home network with four vi
   <img src="../../screens/day.png" width="260" alt="Day: the receipt" loading="lazy">
 </figure>
 
+<picture>
+  <source srcset="../../screens/home-dark.png" media="(prefers-color-scheme: dark)">
+  <img src="../../screens/home-light.png" width="720" style="max-width:100%;height:auto" alt="Now on a wide screen: the network operator is reducing the connection, and the battery carries the house" loading="lazy">
+</picture>
+
 <video src="../../media/walkthrough.mp4" controls muted playsinline preload="metadata" width="320" aria-label="Walkthrough of Now, Plan, Day and Setup on a simulated winter day"></video>
 
 The screenshots and the film show the real page rendering a simulated January day through the real guard, arbiter and planner. Run it yourself with `hemsd demo` ([Try it without a box](#try-it-without-a-box)).

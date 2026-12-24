@@ -86,7 +86,7 @@ Every reference day uses the same house unless the day says otherwise: a common 
 | Connection | 35 A main fuse |
 | § 9 EEG | an intelligent metering system since 2024, **and the 60 % cap still on** |
 
-The reference installation has the meter but a separate controllability-test status, so the cap stays on. Add `--imsys` to run the day as though an intelligent metering system with a control device were in operation, which lifts the 60 % cap. [§ 9 EEG explained](@/docs/background.md#ss-9-and-ss-51-eeg-the-solar-peak-rules).
+The reference installation has the meter but a separate controllability-test status, so the cap stays on. Add `--imsys` to run the day as though an intelligent metering system with a control device were in operation, which lifts the 60 % cap. Add `--commissioned 2027-06-01` for a roof under the EEG 2027. [§ 9 EEG explained](@/docs/background.md#ss-9-and-ss-51-eeg-the-solar-peak-rules).
 
 ### Run the seven reference days
 
@@ -107,7 +107,9 @@ The reference installation has the meter but a separate controllability-test sta
 | `--perfect-foresight` | Forecast error: the planner sees the realised weather. An upper bound no real gateway reaches. |
 | `--wear-eur-per-kwh 0` | Battery wear pricing |
 | `--no-phase-switching` | Charging on fixed three-phase wiring |
-| `--imsys` | The § 9 EEG 60 % cap, lifted |
+| `--imsys` | The temporary § 9 EEG feed-in cap, lifted |
+| `--commissioned DATE` | The roof's own version of § 9 and § 51 EEG |
+| `--zero-feed-in` | A declared zero feed-in: the roof exports nothing |
 | `--uniform-weights` | Allocation weights in a shared reduction |
 | `--sharing` | Membership of a § 42c EnWG energy-sharing community |
 
@@ -288,6 +290,12 @@ Results for the benchmark's 2024 California house, 10 kWp with 20 kWh of storage
 The causal planner earns 94 % of what perfect foresight earns. Part of that trades self-sufficiency for money: the tariff pays 26 for an evening export and charges 12 for a night import, so ems buys at night and sells at the peak. Two mechanisms keep it close to the bound: each re-plan corrects the PV forecast with the [clear-sky index of the last hour](@/docs/forecasting.md#solar-production-and-roof-performance), and the arbiter [holds a battery to the plan's grid figure](@/docs/architecture.md#the-arbiter), so a wrong forecast is not paid for at the peak.
 
 A year takes about six minutes per ems row. `--replan 15m` follows the plan more closely and takes four times as long; `--from` and `--days` shorten the span. `--dispatch ems.csv` writes the ems row's battery, PV, import, export and state of charge for every quarter hour, in the input's own timestamps, so any evaluator can recompute the figures. Add `--json` for a machine-readable report.
+
+### Household forecast score
+
+Under the costs, the report scores the household load forecast on its own: what the planner uses, beside three baselines from [`probcast`](https://docs.rs/probcast) (the same quarter hour two days or one week earlier, and the last 28 days). Each forecasts the next day at 14:00, and only days all four could forecast count. The weighted interval score (WIS) rates the whole 10–90 % band, the mean absolute error (MAE) its median, and "in band" says how often the household stayed inside, which should be 80 %.
+
+The report names a baseline that beats ems. It needs more than a week of data, and it says so when a load series repeats itself every week, as the California file does: last week's value is then exact, and the comparison means nothing for a real household. Use your own meter's CSV to test the forecast.
 
 ### How the replay reads the files
 

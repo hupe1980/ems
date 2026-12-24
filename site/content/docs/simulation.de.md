@@ -86,7 +86,7 @@ Jeder Referenztag nutzt dasselbe Haus, sofern der Tag nichts anderes vorgibt: ei
 | Anschluss | 35-A-Hauptsicherung |
 | § 9 EEG | ein intelligentes Messsystem seit 2024, **und die 60-%-Begrenzung gilt weiter** |
 
-Die Referenzanlage hat das Messsystem, aber einen gesonderten Status für den Steuerbarkeitstest, deshalb bleibt die Begrenzung bestehen. Mit `--imsys` läuft der Tag so, als wäre ein intelligentes Messsystem mit Steuerungseinrichtung in Betrieb; damit entfällt die 60-%-Begrenzung. [§ 9 EEG erklärt](@/docs/background.de.md#ss-9-and-ss-51-eeg-the-solar-peak-rules).
+Die Referenzanlage hat das Messsystem, aber einen gesonderten Status für den Steuerbarkeitstest, deshalb bleibt die Begrenzung bestehen. Mit `--imsys` läuft der Tag so, als wäre ein intelligentes Messsystem mit Steuerungseinrichtung in Betrieb; damit entfällt die 60-%-Begrenzung. Mit `--commissioned 2027-06-01` gilt für das Dach das EEG 2027. [§ 9 EEG erklärt](@/docs/background.de.md#ss-9-and-ss-51-eeg-the-solar-peak-rules).
 
 ### Die sieben Referenztage ausführen {#run-the-seven-reference-days}
 
@@ -107,7 +107,9 @@ Die Referenzanlage hat das Messsystem, aber einen gesonderten Status für den St
 | `--perfect-foresight` | Prognosefehler: Der Planer sieht das tatsächlich eingetretene Wetter. Eine Obergrenze, die kein echtes Gateway erreicht. |
 | `--wear-eur-per-kwh 0` | Die Bepreisung des Speicherverschleißes |
 | `--no-phase-switching` | Laden bei fester dreiphasiger Verdrahtung |
-| `--imsys` | Die 60-%-Begrenzung nach § 9 EEG, aufgehoben |
+| `--imsys` | Die vorläufige Einspeisebegrenzung nach § 9 EEG, aufgehoben |
+| `--commissioned DATUM` | Die eigene Fassung von § 9 und § 51 EEG für das Dach |
+| `--zero-feed-in` | Erklärte Nulleinspeisung: Das Dach speist nichts ein |
 | `--uniform-weights` | Die Verteilgewichte bei einer geteilten Reduzierung |
 | `--sharing` | Die Mitgliedschaft in einer Energiegemeinschaft nach § 42c EnWG |
 
@@ -288,6 +290,12 @@ Ergebnisse für das kalifornische Haus des Benchmarks von 2024, 10 kWp mit 20 kW
 Der kausale Planer erzielt 94 % dessen, was perfekte Voraussicht erzielt. Ein Teil davon tauscht Autarkie gegen Geld: Der Tarif zahlt 26 für eine abendliche Einspeisung und berechnet 12 für einen nächtlichen Bezug, also kauft ems nachts und verkauft zur Spitze. Zwei Mechanismen halten den Planer nahe an der Schranke: Jede Neuplanung korrigiert die PV-Prognose mit dem [Clear-Sky-Index der letzten Stunde](@/docs/forecasting.de.md#solar-production-and-roof-performance), und der Schiedsrichter [hält einen Speicher auf dem Netzwert des Plans](@/docs/architecture.de.md#the-arbiter), sodass eine falsche Prognose nicht zur Spitze bezahlt wird.
 
 Ein Jahr dauert etwa sechs Minuten je ems-Zeile. `--replan 15m` folgt dem Plan enger und dauert viermal so lang; `--from` und `--days` verkürzen den Zeitraum. `--dispatch ems.csv` schreibt für jede Viertelstunde Speicher, PV, Bezug, Einspeisung und Ladezustand der ems-Zeile mit den eigenen Zeitstempeln der Eingabe, sodass jeder Auswerter die Zahlen nachrechnen kann. Mit `--json` erhältst du einen maschinenlesbaren Bericht.
+
+### Bewertung der Haushaltsprognose {#household-forecast-score}
+
+Unter den Kosten bewertet der Bericht die Lastprognose des Haushalts für sich: die Prognose des Planers neben drei Vergleichsprognosen aus [`probcast`](https://docs.rs/probcast) (dieselbe Viertelstunde vor zwei Tagen oder vor einer Woche und die letzten 28 Tage). Jede sagt um 14:00 den nächsten Tag voraus, und es zählen nur Tage, die alle vier vorhersagen konnten. Der Weighted Interval Score (WIS) bewertet das ganze 10–90-%-Band, der mittlere absolute Fehler (MAE) seinen Median, und „in band“ nennt, wie oft der Haushalt darin blieb; das sollten 80 % sein.
+
+Der Bericht nennt eine Vergleichsprognose, die ems schlägt. Er braucht mehr als eine Woche Daten und weist darauf hin, wenn sich eine Lastreihe jede Woche wiederholt wie in der kalifornischen Datei: Der Wert der Vorwoche ist dann exakt, und der Vergleich sagt nichts über einen echten Haushalt. Prüfe die Prognose mit der CSV deines eigenen Zählers.
 
 ### Wie das Replay die Dateien liest {#how-the-replay-reads-the-files}
 

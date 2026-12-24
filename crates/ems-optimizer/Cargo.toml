@@ -33,7 +33,8 @@ time          = { workspace = true }
 default = ["microlp", "serde"]
 ## Pure-Rust linear and mixed-integer solver.
 microlp = ["good_lp/microlp"]
-## HiGHS requires CMake and a C++ compiler and takes precedence over microlp.
+## HiGHS requires CMake, a C++ compiler and libclang, and takes precedence over
+## microlp.
 highs = ["good_lp/highs"]
 ## Serialize/deserialize every public type.
 serde = ["dep:serde", "ems-core/serde"]

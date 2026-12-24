@@ -2,7 +2,7 @@
 name         = "emstest-native"
 # Held to the workspace's version by `tests/test_house.py`: the wheel and the
 # crates it serves never disagree.
-version      = "0.21.0"
+version      = "0.22.0"
 edition      = "2024"
 rust-version = "1.99"
 license      = "MIT OR Apache-2.0"

@@ -99,7 +99,7 @@ pub enum LegacyStatus {
     Nachtspeicher,
 }
 
-/// What has taken a photovoltaic system out of the 60 % feed-in cap of
+/// What has taken a photovoltaic system out of the temporary feed-in cap of
 /// § 9 Abs. 2 EEG.
 ///
 /// A fact about the installation, not a rule — `ems_grid::para9` turns it into
@@ -135,7 +135,7 @@ pub enum CapRelief {
     /// Both halves, and the second is why this is not the same fact as
     /// [`Para9Status::imsys_since`]. A meter can be sitting in the cupboard for
     /// a year before the operator gets round to testing it, and in that year the
-    /// household is under the 60 % cap *and* has lost § 51's exemption. Reading
+    /// household is under the cap *and* has lost § 51's exemption. Reading
     /// one fact for both questions makes that year impossible to describe.
     ImsysWithControl,
     /// The output is sold on the market and the Fernsteuerbarkeit § 10b EEG
@@ -154,23 +154,23 @@ impl CapRelief {
 /// Everything § 9 EEG needs to know about a photovoltaic system that is not its
 /// size or its commissioning date.
 ///
-/// Three declared facts rather than three inferences, and the reason is that
-/// **none of them can be read off a datasheet**. Whether an installation is a
+/// Declared rather than inferred, because **none of them can be read off a
+/// datasheet**. Whether an installation is a
 /// Steckersolargerät behind a Letztverbraucher's Entnahmestelle, whether a
 /// system from 2019 met its obligation by limiting itself to 70 % or by
 /// accepting a Rundsteuerempfänger, and whether an intelligent metering system
 /// with a control device is actually *in operation* are all statements an
 /// installer makes about a particular house. Guessing any of them either
 /// curtails a household that need not be curtailed or feeds in above a
-/// statutory limit, so the defaults say which way to fail: the two fields
-/// that would *loosen* a limit default to off, and the one that would tighten
-/// one is off too, because it is a legacy regime a modern system is not in.
+/// statutory limit, so every field defaults to off: the two that would *loosen*
+/// a limit because guessing them breaks it, and the two that would tighten one
+/// because they are choices only the operator makes.
 ///
 /// `ems_grid::para9::GenerationProfile` turns these into a ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Para9Status {
-    /// What, if anything, has lifted the 60 % cap.
+    /// What, if anything, has lifted the temporary cap.
     #[cfg_attr(feature = "serde", serde(default))]
     pub relief: CapRelief,
     /// The day an intelligent metering system was **fitted** to this plant.
@@ -185,7 +185,7 @@ pub struct Para9Status {
     /// So the ordinary German household of 2026 is exactly the case one field
     /// could not express: an intelligent metering system has been in for years
     /// — every § 14a household has one, because the Steuerungseinrichtung comes
-    /// with it — the negative hours therefore earn nothing, and the 60 % cap is
+    /// with it — the negative hours therefore earn nothing, and the cap is
     /// still on because nobody has run the test. Collapsing the two makes that
     /// household undescribable and quietly changes what every negative quarter
     /// hour is worth.
@@ -221,6 +221,15 @@ pub struct Para9Status {
     /// date, so it is asked rather than assumed.
     #[cfg_attr(feature = "serde", serde(default))]
     pub legacy_70_percent: bool,
+    /// Declared: the operator told the network operator that this plant feeds in
+    /// nothing — a **Nulleinspeiseanlage**, § 3 Nr. 36b EEG 2027.
+    ///
+    /// It takes the plant out of the § 9 shares (§ 9 Abs. 2c), for one
+    /// commissioned before 2027 as well (§ 100 Abs. 10), and holds it to zero
+    /// but for what cannot technically be avoided. Never assumed: it gives up
+    /// the income from every exported kilowatt-hour.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub zero_feed_in: bool,
 }
 
 impl Para9Status {
@@ -233,6 +242,7 @@ impl Para9Status {
             imsys_since: None,
             steckersolargeraet: false,
             legacy_70_percent: false,
+            zero_feed_in: false,
         }
     }
 
@@ -259,6 +269,19 @@ impl Para9Status {
             imsys_since: None,
             steckersolargeraet: true,
             legacy_70_percent: false,
+            zero_feed_in: false,
+        }
+    }
+
+    /// A plant whose operator declared zero feed-in.
+    #[must_use]
+    pub const fn zero_feed_in() -> Self {
+        Self {
+            relief: CapRelief::None,
+            imsys_since: None,
+            steckersolargeraet: false,
+            legacy_70_percent: false,
+            zero_feed_in: true,
         }
     }
 
@@ -270,6 +293,7 @@ impl Para9Status {
             imsys_since: None,
             steckersolargeraet: false,
             legacy_70_percent: true,
+            zero_feed_in: false,
         }
     }
 }
@@ -447,7 +471,7 @@ pub enum HeatPumpControl {
 pub struct PvArray {
     /// Identity and connection.
     pub meta: AssetMeta,
-    /// Installed DC power in watts — the reference the § 9 EEG 60 % cap and the
+    /// Installed DC power in watts — the reference the § 9 EEG shares and the
     /// EEBUS `MGCP` feed-in factor are percentages *of*.
     pub kwp_dc: Power,
     /// The inverter's AC limit.

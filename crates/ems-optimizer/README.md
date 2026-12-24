@@ -9,7 +9,7 @@ Pass a `Problem` to `solve`. It includes the horizon, price and forecast series,
 - Scenario-based planning can share the first decision across several forecast outcomes and price downside risk using conditional value at risk.
 - A second solve fixes the discrete choices and calculates the marginal value of each store and the grid constraint. The runtime uses those values when allocating limited power.
 
-The default mixed-integer solver is pure-Rust `microlp`. Enable `highs` for HiGHS, which requires CMake and a C++ compiler. Both configurations use Clarabel for the marginal values.
+The default mixed-integer solver is pure-Rust `microlp`. Enable `highs` for HiGHS, which requires CMake, a C++ compiler and libclang. Both configurations use Clarabel for the marginal values.
 
 To exercise the planner with a complete household from the workspace root:
 

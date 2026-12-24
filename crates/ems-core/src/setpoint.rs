@@ -106,8 +106,8 @@ pub enum GuardRule {
     Lpc,
     /// § 9 EEG: the network operator's limit on feed-in, over EEBUS LPP.
     Lpp,
-    /// § 9 EEG Solarspitzengesetz: the 60 % cap that applies until an intelligent
-    /// metering system with a control device is in operation.
+    /// The share of its installed power § 9 EEG lets this roof feed in. Which
+    /// share is the roof's own: `ems_grid::para9::StatutoryLimit`.
     Para9Cap,
     /// The EEBUS failsafe state, entered when the Energy Guard's heartbeat stops.
     Failsafe,
@@ -130,7 +130,7 @@ impl fmt::Display for GuardRule {
         let s = match self {
             GuardRule::Lpc => "§ 14a EnWG limit",
             GuardRule::Lpp => "§ 9 EEG feed-in limit",
-            GuardRule::Para9Cap => "§ 9 EEG 60 % cap",
+            GuardRule::Para9Cap => "§ 9 EEG feed-in cap",
             GuardRule::Failsafe => "EEBUS failsafe",
             GuardRule::CircuitLimit => "circuit limit",
             GuardRule::ContractLimit => "connection limit",

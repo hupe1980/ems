@@ -291,8 +291,8 @@ enum Command {
         #[arg(long, requires = "utc_offset")]
         trust_offset: bool,
         /// Replay from this date (`YYYY-MM-DD`).
-        #[arg(long)]
-        from: Option<String>,
+        #[arg(long, value_parser = iso_date)]
+        from: Option<time::Date>,
         /// Replay this many days.
         #[arg(long)]
         days: Option<usize>,
@@ -326,9 +326,17 @@ enum Command {
         #[arg(long)]
         no_phase_switching: bool,
         /// Run as though an intelligent metering system with a control device
-        /// were in operation, which lifts the § 9 Abs. 2 EEG 60 % feed-in cap.
+        /// were in operation, which lifts the temporary § 9 Abs. 2 EEG feed-in cap.
         #[arg(long)]
         imsys: bool,
+        /// Commission the roof on this date (`2027-06-01`), which picks the
+        /// version of § 9 and § 51 EEG it is under.
+        #[arg(long, value_parser = iso_date)]
+        commissioned: Option<time::Date>,
+        /// Run the roof as a declared Nulleinspeiseanlage (§ 9 Abs. 2c EEG
+        /// 2027), which exports nothing.
+        #[arg(long)]
+        zero_feed_in: bool,
         /// Fit a single-speed heat pump rather than a modulating one.
         ///
         /// The only configuration in which a minimum runtime constrains
@@ -521,7 +529,7 @@ enum Day {
     /// A September day with the planner off and broken cloud, where the surplus
     /// spends its time in the band only one conductor can use.
     Autumn,
-    /// The June day with nobody home: the § 9 EEG 60 % cap against a roof the
+    /// The June day with nobody home: the § 9 EEG feed-in cap against a roof the
     /// house cannot use.
     Capped,
 }
@@ -1082,16 +1090,7 @@ async fn execute(command: Command) -> anyhow::Result<()> {
                     },
                     utc_offset: utc_offset.as_deref().map(parse_utc_offset).transpose()?,
                     trust_offset,
-                    from: from
-                        .as_deref()
-                        .map(|d| {
-                            time::Date::parse(
-                                d,
-                                time::macros::format_description!("[year]-[month]-[day]"),
-                            )
-                            .with_context(|| format!("--from {d:?} is not a YYYY-MM-DD date"))
-                        })
-                        .transpose()?,
+                    from,
                     days,
                 },
                 hemsd::benchmark::ReplayOptions {
@@ -1227,6 +1226,8 @@ async fn execute(command: Command) -> anyhow::Result<()> {
             wear_eur_per_kwh,
             no_phase_switching,
             imsys,
+            commissioned,
+            zero_feed_in,
             heat_pump_on_off,
             perfect_foresight,
             risk,
@@ -1268,8 +1269,18 @@ async fn execute(command: Command) -> anyhow::Result<()> {
                 // only thing this flag changes. The intelligent metering system
                 // itself has been in since 2024 on both sides of the comparison,
                 // so § 51's negative quarter hours are held constant and what
-                // moves is the 60 % cap alone.
+                // moves is the feed-in cap alone.
                 pv.para9.relief = ems_core::prelude::CapRelief::ImsysWithControl;
+            }
+            if let Some(pv) = &mut config.pv {
+                pv.para9.zero_feed_in |= zero_feed_in;
+            }
+            if let Some(date) = commissioned {
+                config
+                    .declared
+                    .entry("pv".to_owned())
+                    .or_default()
+                    .commissioned_at = Some(date);
             }
             let mut scenario = scenario_for(day, config);
             if scenario.config.dishwasher.is_none() {
@@ -1565,6 +1576,15 @@ async fn report_day(
         }
     }
     Ok(())
+}
+
+/// `YYYY-MM-DD`.
+fn iso_date(text: &str) -> Result<time::Date, String> {
+    time::Date::parse(
+        text,
+        time::macros::format_description!("[year]-[month]-[day]"),
+    )
+    .map_err(|_| format!("`{text}` is not a date like 2027-06-01"))
 }
 
 /// `HH:MM` as a duration since midnight.

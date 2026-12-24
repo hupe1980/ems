@@ -87,3 +87,5 @@ cargo run -p hemsd -- backtest --day summer --days 20
 ```
 
 The first two runs use the same simulated weather and household; `--perfect-foresight` hands the planner the realised inputs. The cost difference is what forecast error costs, and the unmanaged baseline must be identical in both. `backtest` scores the forecast band across 20 independent weather realisations. [Simulation and evaluation](@/docs/simulation.md#one-day-cannot-answer-some-questions).
+
+To score the household load forecast on metered data, beside simple baselines, use `hemsd benchmark`. [Household forecast score](@/docs/simulation.md#household-forecast-score).

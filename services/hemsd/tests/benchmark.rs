@@ -402,3 +402,124 @@ fn the_command_writes_a_dispatch_that_reproduces_its_ems_row() {
         "{csv:.200}"
     );
 }
+
+/// The fixture's two weeks, with a household that does not repeat itself.
+fn two_varied_weeks() -> Series {
+    let mut whole = series_with(
+        &fixture("load.csv"),
+        &fixture("pv.csv"),
+        &fixture("prices.csv"),
+        ReadOptions::default(),
+    );
+    for (i, w) in whole.load_w.iter_mut().enumerate() {
+        *w *= 1.0 + 0.4 * (i as f64 * 0.61).sin() * (i as f64 * 0.013).cos();
+    }
+    whole
+}
+
+#[test]
+fn the_household_forecast_is_scored_beside_the_baselines_on_the_same_days() {
+    let whole = two_varied_weeks();
+    let skill = hemsd::benchmark::skill::score(&whole).expect("two weeks are enough");
+    let mut names: Vec<&str> = skill.scores.iter().map(|s| s.model.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["climatology", "ems", "naive-two-day", "naive-week"]);
+    assert!(skill.scores.is_sorted_by(|a, b| a.wis_w <= b.wis_w));
+    for s in &skill.scores {
+        assert!(s.wis_w > 0.0 && (0.0..=1.0).contains(&s.coverage), "{s:?}");
+    }
+
+    // Climatology's median by hand: the same quarter hour on every earlier day,
+    // without the afternoon before, which is not metered at 14:00.
+    let n = whole.load_w.len();
+    let mut error = 0.0;
+    for i in n - skill.days * 96..n {
+        let mut seen: Vec<f64> = (1..=i / 96)
+            .filter(|back| *back > 1 || i % 96 < 56)
+            .map(|back| whole.load_w[i - back * 96])
+            .collect();
+        seen.sort_by(f64::total_cmp);
+        let median = f64::midpoint(seen[(seen.len() - 1) / 2], seen[seen.len() / 2]);
+        error += (whole.load_w[i] - median).abs() / (skill.days * 96) as f64;
+    }
+    let climatology = skill
+        .scores
+        .iter()
+        .find(|s| s.model == "climatology")
+        .unwrap();
+    assert!(
+        (climatology.mae_w - error).abs() < 1e-6,
+        "{error} W by hand over {} days: {skill:#?}",
+        skill.days
+    );
+}
+
+#[test]
+fn a_forecast_sees_nothing_metered_after_it_was_issued() {
+    // Poison the last day from 14:00 the day before. Only that day's outcome may
+    // move, so ems's median, and with it the error, moves by the poison alone.
+    let clean = two_varied_weeks();
+    let n = clean.load_w.len();
+    let mut poisoned = clean.clone();
+    for w in &mut poisoned.load_w[n - 96 - 40..n - 96] {
+        *w = 50_000.0;
+    }
+    let ems = |s: &Series| {
+        let skill = hemsd::benchmark::skill::score(s).unwrap();
+        let ems = skill.scores.into_iter().find(|s| s.model == "ems").unwrap();
+        (skill.days, ems.mae_w)
+    };
+    let ((days, before), (_, after)) = (ems(&clean), ems(&poisoned));
+    // The poisoned hours belong to the day before the last and are missed there;
+    // the last day's forecast is the same.
+    let missed: f64 = (n - 96 - 40..n - 96)
+        .map(|i| 50_000.0 - clean.load_w[i])
+        .sum::<f64>()
+        / (days * 96) as f64;
+    assert!(
+        (after - before - missed).abs() < 0.05 * missed,
+        "{before} W to {after} W, against {missed} W of poison"
+    );
+}
+
+#[test]
+fn a_household_that_repeats_itself_is_named_as_no_test() {
+    // As the benchmark ships it, every week of the load is the one before.
+    let whole = series_with(
+        &fixture("load.csv"),
+        &fixture("pv.csv"),
+        &fixture("prices.csv"),
+        ReadOptions::default(),
+    );
+    let skill = hemsd::benchmark::skill::score(&whole).expect("two weeks are enough");
+    let text = skill.to_string();
+    assert!(text.contains("repeats itself"), "{text}");
+    let text = hemsd::benchmark::skill::score(&two_varied_weeks())
+        .unwrap()
+        .to_string();
+    assert!(!text.contains("repeats itself"), "{text}");
+}
+
+#[test]
+fn too_few_days_are_said_and_not_scored() {
+    let (report, _) = report(&series(), hourly());
+    assert_eq!(report.forecast, None);
+    assert!(
+        report.table().contains("Household forecast: not scored"),
+        "{}",
+        report.table()
+    );
+}
+
+#[test]
+fn a_scenario_name_cannot_write_control_codes_to_the_terminal() {
+    let mut scenario: serde_json::Value = serde_json::from_str(&fixture("scenario.json")).unwrap();
+    scenario["name"] = "house\u{1b}[2J\r\n".into();
+    let house = House::from_json(&scenario.to_string()).unwrap();
+    assert!(
+        !house.name.chars().any(char::is_control),
+        "{:?}",
+        house.name
+    );
+    assert!(house.name.starts_with("house"));
+}

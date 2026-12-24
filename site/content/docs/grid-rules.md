@@ -1,6 +1,6 @@
 +++
 title = "German grid rules"
-description = "How ems applies § 14a EnWG dimming and § 9 EEG feed-in caps, prices § 51 EEG negative hours, records reductions, and handles MiSpeL and § 42c sharing."
+description = "How ems applies § 14a EnWG dimming and the § 9 EEG feed-in caps (50 % from 2027), prices § 51 EEG negative hours, and handles MiSpeL and § 42c sharing."
 weight = 6
 
 [extra]
@@ -61,12 +61,32 @@ Two export limits apply at the connection point, and they measure against differ
 
 | Limit | Reference | 9.8 kWp roof, 8 kW inverter |
 |---|---|---|
-| Statutory cap, 60 % (§ 9 Abs. 2 EEG) | Installed module capacity | 5.88 kW |
+| Statutory cap, for example 60 % (§ 9 Abs. 2 EEG) | Installed module capacity | 5.88 kW |
 | EEBUS feed-in factor, for example 50 % | Nominal AC power of the inverters | 4 kW |
 
 The guard applies whichever is lower, alongside any other site restriction.
 
-Which statutory rule applies depends on the equipment, the commissioning date and the remuneration. The 60 % cap ends when an intelligent metering system with a control device is in operation: fitting the meter and passing the network operator's first controllability test are distinct conditions, so set `imsys_control_device = true` under `[site.para9]` only after the test. A pre-2023 plant that met its obligation by limiting itself to 70 % declares `legacy_70_percent = true`, and a plug-in solar device within both size tests declares `steckersolargeraet = true`. For a plant of 2023 to 2026, the cap comes from [`eeg`](https://docs.rs/eeg), which cites § 9 and § 100 Abs. 3b. A plant commissioned from 2027 is held to 60 %, the cap of § 9 EEG 2023, the law in force, until an EEG 2027 is promulgated. [§ 9 EEG](https://www.gesetze-im-internet.de/eeg_2014/__9.html).
+### Which cap applies to a roof
+
+The commissioning date picks the law, and the plant keeps it (§ 100 EEG). For a roof below 100 kW whose electricity is not marketed directly:
+
+| Commissioned | Feed-in cap | Ends with the control test |
+|---|---|---|
+| Before 2023 | 70 % of the module capacity, where the plant met its obligation that way | Yes |
+| 2023 to 24.02.2025 | None | – |
+| 25.02.2025 to 2026 | 60 % | Yes |
+| From 2027, below 20 kW | **50 %** | Yes |
+| From 2027, 20 kW and above | **50 %** | **No**, and direct marketing does not lift it either |
+
+The control test is the network operator's first successful test that it can control the plant. Fitting the meter is not enough, so set `imsys_control_device = true` under `[site.para9]` only after the test. Arrays of different years are capped each by its own rule, and arrays commissioned within twelve months count as one plant for the 20 kW limit.
+
+Three declarations under `[site.para9]` change the answer: `legacy_70_percent` for a pre-2023 plant limited to 70 %, `steckersolargeraet` for a plug-in solar device within both size limits, and `zero_feed_in`.
+
+The caps from 2023 on come from [`eeg`](https://docs.rs/eeg). Sources: [§ 9 EEG 2023](https://www.gesetze-im-internet.de/eeg_2014/__9.html), [EEG 2027, BGBl. 2026 I Nr. 426](https://www.recht.bund.de/bgbl/1/2026/426/VO.html).
+
+### Zero feed-in
+
+An operator can declare to the network operator that a plant feeds nothing into the grid (*Nulleinspeiseanlage*, § 3 Nr. 36b EEG 2027). The plant is then outside the percentage caps (§ 9 Abs. 2c), older plants included (§ 100 Abs. 10). Set `zero_feed_in = true` once the declaration is made: the guard then holds the export at zero, the battery and flexible devices take what they can, and the inverter is curtailed for the rest. The gateway never assumes zero feed-in.
 
 ### § 51: which version governs a roof
 
@@ -78,7 +98,8 @@ A cap limits how much power a site may export. § 51 EEG decides whether a quart
 | 2016 to 2022 | Paid below 500 kW |
 | 2023 to 24.02.2025 | Paid below 400 kW |
 | 25.02.2025 to 2026 | Paid below 2 kW. Below 100 kW, paid until the end of the calendar year in which the intelligent metering system is fitted, and unpaid in every negative quarter hour after that |
-| From 2027 | Unpriced: no version of the EEG is promulgated for these plants yet |
+| 2027 to 2029 | Below 100 kW and sold to the network operator, paid until the end of the calendar year in which the intelligent metering system is fitted; otherwise unpaid. The payments of the EEG 2027 need the European Commission's approval first (§ 104) |
+| From 2030 | Unpriced: the rule also uses an intraday reference price that is not defined yet |
 
 The gateway reads `commissioned` in `[site.declared.pv]` and `imsys_since` in `[site.para9]`. The controllability test that lifts the § 9 cap is a separate fact and has no effect here. Where a date is missing, `hemsd run --check` and `hemsd doctor` name it, and a negative quarter hour stays unpriced until it is set. A larger plant of an older year loses its support only in long runs of negative hours; the gateway reports that case as unsettled.
 
