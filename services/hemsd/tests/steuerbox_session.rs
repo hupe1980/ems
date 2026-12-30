@@ -9,7 +9,9 @@
 //! The Energy Guard here is `eebus`'s own actor, which is what a certifiable
 //! Steuerbox is: writing a second one for the test would test the second one.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eebus::model::{DeviceType, EntityType};
 use eebus::runtime::{Hub, HubEvent, Node, TrustStore, TrustedPeer};
@@ -134,6 +136,7 @@ async fn a_steuerbox_over_tls_reduces_a_running_household() {
         // that registered itself on the developer's own network for the length
         // of a `cargo test` is a side effect nobody asked for.
         quiet(),
+        BTreeSet::new(),
         ems_service::Health::new(),
         signal,
     ));
@@ -291,6 +294,7 @@ async fn an_untrusted_steuerbox_completes_tls_and_is_held_short_of_the_data_phas
         Arc::clone(&registry),
         Attached { driver, asset },
         quiet(),
+        BTreeSet::new(),
         ems_service::Health::new(),
         signal,
     ));
@@ -343,6 +347,97 @@ async fn an_untrusted_steuerbox_completes_tls_and_is_held_short_of_the_data_phas
     );
 }
 
+/// The TLS handshake of a peer with this client certificate, as the peer sees it
+/// end.
+async fn handshake(
+    config: rustls::ClientConfig,
+    address: std::net::SocketAddr,
+) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address)?;
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+        let name = rustls::pki_types::ServerName::from(address.ip());
+        let mut session =
+            rustls::ClientConnection::new(Arc::new(config), name).map_err(std::io::Error::other)?;
+        while session.is_handshaking() {
+            session.complete_io(&mut socket)?;
+        }
+        Ok(())
+    })
+    .await
+    .expect("the handshake thread")
+}
+
+/// Evidence for the pairing itself: the SKI of a paired Steuerbox is public — it
+/// is in its mDNS record — so a certificate that merely *states* it must not pass
+/// for the Steuerbox.
+#[tokio::test]
+async fn a_certificate_that_states_the_steuerboxs_ski_over_another_key_is_refused() {
+    let (registry, driver, asset, _household) = household();
+    let settings = hemsd::runtime::ship::ShipSettings {
+        ship_id: "hems_impostor-test".into(),
+        ..hemsd::runtime::ship::ShipSettings::default()
+    };
+    let (node, _, _key) =
+        hemsd::runtime::ship::identity(&settings, None, time::OffsetDateTime::now_utc())
+            .await
+            .expect("an identity");
+    let listener = node.listen("127.0.0.1:0").await.expect("a port");
+    let address = listener.local_addr().expect("its address");
+
+    let steuerbox = ShipTls::new(
+        eebus::cert::self_signed(eebus::cert::CertParams::new("n:dso_Steuerbox-1"))
+            .expect("a certificate"),
+    );
+    node.trust_store()
+        .remember(TrustedPeer::new(steuerbox.ski()));
+    let (signal, trigger) = Shutdown::channel();
+    tokio::spawn(hemsd::runtime::ship::run(
+        Arc::new(node),
+        listener,
+        Arc::clone(&registry),
+        Attached { driver, asset },
+        quiet(),
+        BTreeSet::new(),
+        ems_service::Health::new(),
+        signal,
+    ));
+
+    let genuine = rustls::ClientConfig::clone(&steuerbox.client_config().expect("a client"));
+
+    // The same client, with a certificate of its own key that states the SKI of
+    // the Steuerbox: RFC 5280 § 4.2.1.2, an octet string of the twenty bytes.
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
+    let mut stated = vec![0x04, 20];
+    stated.extend_from_slice(steuerbox.ski().as_bytes());
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("no names");
+    params.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(
+        &[2, 5, 29, 14],
+        stated,
+    )];
+    let certificate = params.self_signed(&key).expect("a certificate");
+    let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(
+        &rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).expect("PKCS#8"),
+    )
+    .expect("a signing key");
+    let mut impostor = genuine.clone();
+    impostor.client_auth_cert_resolver = Arc::new(rustls::sign::SingleCertAndKey::from(
+        rustls::sign::CertifiedKey::new(vec![certificate.der().clone()], signer),
+    ));
+
+    handshake(genuine, address)
+        .await
+        .expect("the Steuerbox itself gets through TLS");
+    let refused = handshake(impostor, address)
+        .await
+        .expect_err("another key is not the Steuerbox, whatever its certificate states");
+    assert!(
+        refused.to_string().contains("alert"),
+        "refused by the box, not by a timeout: {refused}"
+    );
+    trigger.trigger();
+}
+
 #[tokio::test]
 async fn a_steuerbox_approved_while_it_waits_gets_through_without_a_restart() {
     // The § 14a commissioning failure field reports call the most common one
@@ -388,6 +483,7 @@ async fn a_steuerbox_approved_while_it_waits_gets_through_without_a_restart() {
         None,
         settings.ship_id.clone(),
         key_pem,
+        BTreeSet::new(),
     );
     assert!(
         trust.peers().is_empty(),
@@ -401,6 +497,7 @@ async fn a_steuerbox_approved_while_it_waits_gets_through_without_a_restart() {
         Arc::clone(&registry),
         Attached { driver, asset },
         settings,
+        BTreeSet::new(),
         ems_service::Health::new(),
         signal,
     ));
@@ -459,8 +556,13 @@ async fn a_mistyped_ski_is_refused_rather_than_stored() {
         hemsd::runtime::ship::identity(&settings, None, time::OffsetDateTime::now_utc())
             .await
             .expect("an identity");
-    let trust =
-        hemsd::runtime::ship::Trust::new(Arc::new(node), None, settings.ship_id.clone(), key_pem);
+    let trust = hemsd::runtime::ship::Trust::new(
+        Arc::new(node),
+        None,
+        settings.ship_id.clone(),
+        key_pem,
+        BTreeSet::new(),
+    );
 
     let err = trust
         .approve("not a ski", time::OffsetDateTime::now_utc())
@@ -483,9 +585,8 @@ async fn a_failsafe_the_operator_writes_survives_the_next_power_cut() {
     // is *no* session, and a box that came back from a power cut on its own
     // configuration file would have quietly undone the operator's write.
     //
-    // That is `ATC_LPC_COM_PT_CSInit_003` on the certification list. Until this
-    // test the driver discarded every `CsEvent`, so the value lived in one
-    // state machine and reached nothing that could write it down.
+    // That is `ATC_LPC_COM_PT_CSInit_003` on the certification list: the
+    // driver's `CsEvent` has to reach something that can write the value down.
     let (registry, driver, asset, _household) = household();
     let store = hemsd::store::Store::in_memory().expect("a store");
 
@@ -523,6 +624,7 @@ async fn a_failsafe_the_operator_writes_survives_the_next_power_cut() {
             asset: asset.clone(),
         },
         quiet(),
+        BTreeSet::new(),
         ems_service::Health::new(),
         signal,
     ));
@@ -735,4 +837,244 @@ async fn a_restart_presents_the_same_certificate_and_not_only_the_same_ski() {
 
     drop(store);
     let _ = std::fs::remove_file(&path);
+}
+
+/// A box listening as `hemsd run` starts it, which has approved `approved` and
+/// dials `devices` itself.
+struct Listening {
+    address: std::net::SocketAddr,
+    ski: eebus::ship::Ski,
+    node: Arc<Node>,
+    trigger: ems_service::shutdown::ShutdownTrigger,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn listening(approved: &[&Node], devices: &[&Node]) -> Listening {
+    let (registry, driver, asset, _household) = household();
+    listening_with(registry, driver, asset, approved, devices).await
+}
+
+async fn listening_with(
+    registry: Arc<Mutex<Registry>>,
+    driver: DriverId,
+    asset: AssetId,
+    approved: &[&Node],
+    devices: &[&Node],
+) -> Listening {
+    let (node, ski, _key) =
+        hemsd::runtime::ship::identity(&quiet(), None, time::OffsetDateTime::now_utc())
+            .await
+            .expect("an identity");
+    for peer in approved.iter().chain(devices) {
+        node.trust_store().trust(peer.ski());
+    }
+    let node = Arc::new(node);
+    let listener = node.listen("127.0.0.1:0").await.expect("a port");
+    let address = listener.local_addr().expect("its address");
+    let (signal, trigger) = Shutdown::channel();
+    let task = tokio::spawn(hemsd::runtime::ship::run(
+        Arc::clone(&node),
+        listener,
+        registry,
+        Attached { driver, asset },
+        quiet(),
+        devices.iter().map(|d| d.ski()).collect(),
+        ems_service::Health::new(),
+        signal,
+    ));
+    Listening {
+        address,
+        ski,
+        node,
+        trigger,
+        task,
+    }
+}
+
+/// A driver for the connection point that counts how often it is woken.
+#[derive(Debug)]
+struct Clock {
+    asset: AssetId,
+    woken: Arc<AtomicUsize>,
+}
+
+impl ems_drv::Driver for Clock {
+    fn asset(&self) -> &AssetId {
+        &self.asset
+    }
+    fn capabilities(&self) -> ems_drv::DriverCapabilities {
+        ems_drv::DriverCapabilities::grid()
+    }
+    fn on_bytes(&mut self, _: &[u8], _: time::OffsetDateTime) -> Result<(), ems_drv::DriverError> {
+        Ok(())
+    }
+    fn on_timeout(&mut self, _: time::OffsetDateTime) {
+        self.woken.fetch_add(1, Ordering::Relaxed);
+    }
+    fn command(
+        &mut self,
+        _: &ems_core::prelude::Command,
+        _: time::OffsetDateTime,
+    ) -> Result<(), ems_drv::DriverError> {
+        Ok(())
+    }
+    fn poll_event(&mut self) -> Option<ems_drv::DriverEvent> {
+        None
+    }
+    fn poll_transmit(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+    fn poll_deadline(&self) -> Option<time::OffsetDateTime> {
+        None
+    }
+}
+
+fn peer(name: &str) -> Node {
+    let certificate =
+        eebus::cert::self_signed(eebus::cert::CertParams::new(name)).expect("a certificate");
+    Node::new(name, ShipTls::new(certificate), TrustStore::new())
+}
+
+/// Dials until somebody hangs up.
+fn dialling(node: Node, to: &Listening) -> tokio::task::JoinHandle<bool> {
+    node.trust_store().trust(to.ski);
+    let address = to.address;
+    tokio::spawn(async move { node.connect(address).await.is_ok() })
+}
+
+/// Until `count` peers wait for somebody to approve them.
+async fn held(to: &Listening, count: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while to.node.pending_peers().len() < count {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the strangers are held");
+}
+
+const SOON: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// SHIP lets an unapproved peer wait for a person, prolonged for as long as it
+/// likes. The Steuerbox must not wait with it.
+#[tokio::test]
+async fn a_waiting_stranger_does_not_keep_the_steuerbox_out() {
+    let steuerbox = peer("n:dso_Steuerbox-3");
+    let home = listening(&[&steuerbox], &[]).await;
+    let strangers = [
+        dialling(peer("n:x_Stranger-1"), &home),
+        dialling(peer("n:x_Stranger-2"), &home),
+    ];
+    held(&home, 2).await;
+
+    steuerbox.trust_store().trust(home.ski);
+    let session = tokio::time::timeout(SOON, steuerbox.connect(home.address))
+        .await
+        .expect("the Steuerbox gets in while they wait");
+    assert!(session.is_ok(), "{session:?}");
+
+    // One Energy Guard at a time: the others are sent away.
+    for stranger in strangers {
+        let connected = tokio::time::timeout(SOON, stranger).await;
+        assert!(!connected.expect("the stranger is dropped").unwrap());
+    }
+    assert!(home.node.pending_peers().is_empty());
+    home.trigger.trigger();
+}
+
+/// The clock of the § 14a state machine and the end of the process are not the
+/// stranger's to hold up either.
+#[tokio::test]
+async fn a_waiting_stranger_stops_neither_the_clock_nor_a_shutdown() {
+    let woken = Arc::new(AtomicUsize::new(0));
+    let mut registry = Registry::new();
+    let (_, _, asset, household) = household();
+    let driver = registry
+        .register(
+            Box::new(Clock {
+                asset: asset.clone(),
+                woken: Arc::clone(&woken),
+            }),
+            &household.site,
+        )
+        .expect("a grid driver");
+    let home = listening_with(Arc::new(Mutex::new(registry)), driver, asset, &[], &[]).await;
+    let _stranger = dialling(peer("n:x_Stranger-3"), &home);
+    held(&home, 1).await;
+
+    let before = woken.load(Ordering::Relaxed);
+    tokio::time::timeout(SOON, async {
+        while woken.load(Ordering::Relaxed) < before + 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the driver is woken while a peer waits");
+
+    home.trigger.trigger();
+    tokio::time::timeout(SOON, home.task)
+        .await
+        .expect("the listener ends while a peer waits")
+        .unwrap();
+}
+
+/// A heat pump finds the box's announcement and dials it. The box has approved
+/// it, as the device it dials itself, and not as a control box.
+#[tokio::test]
+async fn a_device_of_the_household_does_not_take_the_steuerboxs_place() {
+    let steuerbox = peer("n:dso_Steuerbox-4");
+    let pump = peer("i:1_HeatPump-1");
+    let home = listening(&[&steuerbox], &[&pump]).await;
+
+    pump.trust_store().trust(home.ski);
+    if let Ok(mut session) = pump.connect(home.address).await {
+        let ended = tokio::time::timeout(SOON, session.recv()).await;
+        assert!(ended.expect("the box hangs up").is_err());
+    }
+    steuerbox.trust_store().trust(home.ski);
+    let session = tokio::time::timeout(SOON, steuerbox.connect(home.address)).await;
+    assert!(session.expect("the Steuerbox gets in").is_ok());
+    home.trigger.trigger();
+}
+
+/// Whoever fills every handshake with connections nobody approves must not keep
+/// the Steuerbox out.
+#[tokio::test]
+async fn a_crowd_of_silent_connections_does_not_keep_the_steuerbox_out() {
+    let steuerbox = peer("n:dso_Steuerbox-5");
+    let home = listening(&[&steuerbox], &[]).await;
+    let mut crowd = Vec::new();
+    for _ in 0..40 {
+        crowd.push(tokio::net::TcpStream::connect(home.address).await.unwrap());
+    }
+    steuerbox.trust_store().trust(home.ski);
+    // Well inside the ten seconds after which eebus drops a silent socket.
+    let within = std::time::Duration::from_secs(5);
+    let session = tokio::time::timeout(within, steuerbox.connect(home.address)).await;
+    assert!(session.expect("the Steuerbox gets in").is_ok());
+    home.trigger.trigger();
+}
+
+/// A heat pump is in the trust store so that it can be dialled. It is not a
+/// control box on any screen, nor in the record an installer signs off.
+#[tokio::test]
+async fn a_dialled_device_is_not_listed_as_a_control_box() {
+    let (node, _, key) =
+        hemsd::runtime::ship::identity(&quiet(), None, time::OffsetDateTime::now_utc())
+            .await
+            .expect("an identity");
+    let (pump, steuerbox) = (
+        peer("i:1_HeatPump-2").ski(),
+        peer("n:dso_Steuerbox-6").ski(),
+    );
+    node.trust_store().trust(pump);
+    node.trust_store().trust(steuerbox);
+    let trust = hemsd::runtime::ship::Trust::new(
+        Arc::new(node),
+        None,
+        "hems_list-test".into(),
+        key,
+        BTreeSet::from([pump]),
+    );
+    assert_eq!(trust.peers(), [steuerbox.to_display_string()]);
 }

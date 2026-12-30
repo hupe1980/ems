@@ -152,8 +152,9 @@ impl Slot {
     /// The slot's ordinal within its local day, counting elapsed real time.
     ///
     /// `0` for the first slot of the day; the last slot of a 25-hour day is
-    /// `99`. Use this — not [`Slot::local_minute_of_day`] — to index a per-day
-    /// array, because the wall clock repeats on the long day.
+    /// `99`. For an array with one entry per quarter hour that happened. A
+    /// profile of a household's habits is indexed by
+    /// [`Slot::local_minute_of_day`] instead: people get up by the clock.
     #[must_use]
     pub fn index_in_local_day(&self) -> u32 {
         let day_start = crate::calendar::day_start_utc(self.local_date());
@@ -194,20 +195,6 @@ impl Horizon {
             first: Slot::containing(from),
             len,
         }
-    }
-
-    /// A 48-hour horizon: long enough to see tomorrow's prices and a full
-    /// heating cycle.
-    ///
-    /// Not what `hemsd` plans over — it re-plans on 24 hours, which is already
-    /// enough to place an overnight charging session and a heating cycle, and
-    /// costs half the solve on every one of a day's ninety-six re-plans. This is
-    /// the longer option, for a caller that has a reason: anticipating a
-    /// reduction window a network operator has published for tomorrow
-    /// (`[A1 8.4]`) is the one that would need it.
-    #[must_use]
-    pub fn two_days(from: OffsetDateTime) -> Self {
-        Self::new(from, 2 * SLOTS_PER_DAY)
     }
 
     /// The slots, in order.
@@ -301,7 +288,7 @@ mod tests {
 
     #[test]
     fn horizon_indexes_round_trip() {
-        let h = Horizon::two_days(datetime!(2026-05-01 08:03:00 UTC));
+        let h = Horizon::new(datetime!(2026-05-01 08:03:00 UTC), 192);
         assert_eq!(h.len, 192);
         assert_eq!(h.slots().count(), 192);
         let s = h.get(100).unwrap();

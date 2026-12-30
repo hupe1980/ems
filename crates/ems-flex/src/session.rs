@@ -6,11 +6,9 @@
 //! chooses, the statuses it is owed while the connection is up, and the
 //! instructions it sends back.
 //!
-//! Until this existed hems could describe its flexibility to a CEM and could not
-//! be managed by one, which is a strange half of a standard to implement: S2's
-//! whole argument is that a device that says what it can do can be planned by
-//! software that has never heard of it, and a device that says so and then
-//! ignores the answer has made the argument and declined the consequence.
+//! S2's whole argument is that a device that says what it can do can be planned
+//! by software that has never heard of it. A device that says so and then ignores
+//! the answer has made the argument and declined the consequence.
 //!
 //! # The protocol is s2-kit's; the household is this crate's
 //!
@@ -70,11 +68,11 @@
 use ems_core::prelude::{AssetId, Power};
 use ems_device::sg_ready::SgReadyState;
 use s2_kit::message::{Message, MessageKind};
-use s2_kit::session::{Outgoing, RmConfig, RmEvent, RmSession};
+use s2_kit::session::{Outgoing, Refusal, RmConfig, RmEvent, RmSession};
 use s2_kit::types::Id;
 use s2_kit::types::common::{
     CommodityQuantity, ControlType, InstructionStatus, PowerMeasurement, PowerValue,
-    ReceptionStatusValues, ResourceManagerDetails,
+    ResourceManagerDetails,
 };
 use s2_kit::types::{frbc, ombc, pebc, ppbc};
 use time::OffsetDateTime;
@@ -293,12 +291,12 @@ impl Session {
         // refused on the wire, before s2-kit accepts and schedules it: "I read
         // it" and "I cannot read it as anything I could do" are the same answer.
         let (translating, rated) = (offer.clone(), ratings);
-        rm.set_inbound_policy(Box::new(move |message: &Message| {
+        rm.set_inbound_policy(move |message: &Message| {
             match translate(&translating, rated, message)? {
                 Ok(_) => None,
-                Err(reason) => Some((ReceptionStatusValues::InvalidContent, reason.to_string())),
+                Err(reason) => Some(Refusal::Content(reason.to_string())),
             }
-        }));
+        });
         Self {
             asset,
             offer,
@@ -395,7 +393,7 @@ impl Session {
 
     /// The transport under the session went away.
     pub fn transport_closed(&mut self, now: OffsetDateTime) {
-        self.rm.transport_closed(utc(now));
+        self.rm.transport_closed();
         self.pump(now);
     }
 
@@ -406,13 +404,17 @@ impl Session {
                 RmEvent::Ready { control_type } => self.ready(control_type, now),
                 RmEvent::Deselected => self.release(),
                 RmEvent::Due(instructed) => self.due(&instructed.message, now),
-                RmEvent::InstructionRejected { id, .. } => {
+                RmEvent::InstructionRejected(instructed) => {
+                    let reason = if instructed.explanation.is_actionable() {
+                        format!(
+                            "this resource is already holding {MAX_PENDING} scheduled instructions"
+                        )
+                    } else {
+                        "it can no longer be carried out as described".to_owned()
+                    };
                     self.events.push(SessionEvent::Refused {
                         asset: self.asset.clone(),
-                        reason: format!(
-                            "instruction {id}: this resource is already holding \
-                             {MAX_PENDING} scheduled instructions"
-                        ),
+                        reason: format!("instruction {}: {reason}", instructed.id),
                     });
                 }
                 RmEvent::Refused { kind, report, .. } => {
@@ -465,7 +467,11 @@ impl Session {
             return;
         }
         let description = self.offer.system_description();
-        self.send(now, description);
+        if !self.send(now, description) {
+            // Without a description there is nothing a manager could instruct.
+            self.release();
+            return;
+        }
         self.active = Some(selected);
         self.events.push(SessionEvent::Ready(selected));
     }
@@ -519,14 +525,17 @@ impl Session {
     ///
     /// A refusal here is this side's bug — a status before a selection, a
     /// description s2-kit's validator finds wrong — and the right place to learn
-    /// about it is the log, not a peer's `INVALID_CONTENT`.
-    fn send(&mut self, now: OffsetDateTime, message: Message) {
+    /// about it is the log, not a peer's `INVALID_CONTENT`. Answers whether it
+    /// was sent.
+    fn send(&mut self, now: OffsetDateTime, message: Message) -> bool {
         let kind: MessageKind = message.kind();
-        if let Err(error) = self.rm.send(message, utc(now)) {
+        let sent = self.rm.send(message, utc(now));
+        if let Err(error) = &sent {
             self.events.push(SessionEvent::Noted(format!(
                 "our {kind:?} was not sent: {error}"
             )));
         }
+        sent.is_ok()
     }
 
     /// Publish what the household knows about this resource.
@@ -1359,11 +1368,10 @@ mod tests {
     /// A manager that hands the resource back is heard.
     ///
     /// `NO_SELECTION` is a **state**, not a capability: "to be used if no
-    /// control type is or has been selected". Before this it was read as an
-    /// unoffered control type and tore the session down at selection time, and
-    /// was answered `OK` and ignored on an active one — so a household went on
-    /// obeying a manager that had stopped asking, at a rank *above its own
-    /// plan*.
+    /// control type is or has been selected". Read as an unoffered control type
+    /// it would tear the session down at selection time; answered `OK` and
+    /// ignored on an active one, it would leave a household obeying a manager
+    /// that has stopped asking, at a rank *above its own plan*.
     #[test]
     fn a_manager_that_selects_no_control_type_hands_the_resource_back() {
         let (mut session, description) = battery_session();
@@ -1524,15 +1532,12 @@ mod tests {
     /// What became of an instruction reaches the CEM, and only while the session
     /// is up.
     ///
-    /// `instruction_became` had no caller and no test: it is the second half of
-    /// the pair — acceptance says the household intends to carry an instruction
-    /// out, this says whether it did — and a CEM planning against a resource
-    /// whose instructions all end `ABORTED` is planning against a household that
-    /// is quietly refusing. A method nothing calls and nothing checks is a
-    /// message nobody would notice going missing.
+    /// Acceptance says the household intends to carry an instruction out, this
+    /// says whether it did. A CEM planning against a resource whose instructions
+    /// all end `ABORTED` is planning against a household that is quietly refusing.
     #[test]
     fn what_became_of_an_instruction_is_reported_while_the_session_is_up() {
-        let (mut session, _description) = battery_session();
+        let (mut session, description) = battery_session();
         let id = Id::generate();
 
         // Before the handshake there is nobody to tell, and the message must not
@@ -1551,7 +1556,20 @@ mod tests {
         let _ = negotiate(&mut session, ControlType::FillRateBasedControl);
         let _ = sent(&mut session);
 
-        session.instruction_became(id, InstructionStatus::Started, T0);
+        // Due at once, so s2-kit answers `STARTED`; the household adds the rest.
+        session.on_message(
+            frbc::Instruction {
+                id,
+                message_id: Id::generate(),
+                actuator_id: description.actuator,
+                operation_mode: description.charge,
+                operation_mode_factor: 1.0,
+                execution_time: utc(T0),
+                abnormal_condition: false,
+            }
+            .into(),
+            T0,
+        );
         session.instruction_became(id, InstructionStatus::Aborted, T0);
         let out = sent(&mut session);
         let updates: Vec<_> = out
@@ -1565,8 +1583,12 @@ mod tests {
             .collect();
         assert_eq!(
             updates,
-            vec![InstructionStatus::Started, InstructionStatus::Aborted],
-            "both, in order, and about the instruction they name: {out:?}"
+            vec![
+                InstructionStatus::Accepted,
+                InstructionStatus::Started,
+                InstructionStatus::Aborted
+            ],
+            "all, in order, and about the instruction they name: {out:?}"
         );
     }
 
@@ -1637,7 +1659,11 @@ mod tests {
             Ratings::draws(Power::ZERO),
         );
         let _ = negotiate(&mut session, ControlType::PowerEnvelopeBasedControl);
-        let _ = session.drain();
+        assert_eq!(
+            session.drain(),
+            [SessionEvent::Ready(ControlType::PowerEnvelopeBasedControl)],
+            "the description itself is valid and was sent"
+        );
 
         let instruction = |lower: f64| pebc::Instruction {
             message_id: Id::generate(),

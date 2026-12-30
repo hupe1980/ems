@@ -188,7 +188,7 @@ async fn record_bank(script: Script, profile: SetChargingProfileRequest) -> Resu
         // Rehearse a power cycle after the original ramp-down. Only West-02
         // loses its session and volatile limit. West-01 remains on its socket.
         west2.0.shutdown(Duration::from_millis(250)).await;
-        while central.sessions().await.contains(west2.0.identity()) {
+        while central.sessions().contains(west2.0.identity()) {
             tokio::task::yield_now().await;
         }
         *clock.lock().expect("fixture clock") = script.timeline.rejoined_at;

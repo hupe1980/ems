@@ -109,12 +109,6 @@ pub fn publish_pool(pool: &crate::db::Db) {
     // *job*, which the scraper attaches. Putting the daemon in the name would
     // give every service a metric of its own and make `sum by (job)` impossible
     // to write.
-    //
-    // This function used to take the name and drop it on the floor, under a
-    // comment claiming it was in the metric name — a parameter three daemons
-    // passed and nothing read, describing behaviour the code did not have.
-    // The name is gone rather than used, because the metric was already
-    // right.
     let gauge = |suffix: &str, help: &str, read: Box<dyn Fn() -> f64 + Send + Sync>| {
         if let Ok(metric) =
             prometheus::PullingGauge::new(format!("ems_db_pool_{suffix}"), help, read)

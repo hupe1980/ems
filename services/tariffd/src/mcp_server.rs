@@ -67,21 +67,16 @@ impl Window {
     /// no way to tell.
     fn horizon(&self) -> Result<Horizon, McpError> {
         let from = match &self.from {
-            Some(text) => {
+            Some(text) => Some(
                 time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
                     .map_err(|e| {
-                        McpError::invalid_params(format!("`from` is not RFC 3339: {e}"), None)
-                    })?
-            }
-            None => time::OffsetDateTime::now_utc(),
+                    McpError::invalid_params(format!("`from` is not RFC 3339: {e}"), None)
+                })?,
+            ),
+            None => None,
         };
-        // Capped at four days. A horizon longer than the auction publishes is
-        // answered with mostly-absent slots, which is a slow way to be told
-        // nothing.
-        Ok(Horizon::new(
-            from,
-            self.slots.unwrap_or(96).min(384) as usize,
-        ))
+        crate::api::horizon(from, self.slots.map(|n| n as usize))
+            .ok_or_else(|| McpError::invalid_params(crate::api::OUT_OF_RANGE, None))
     }
 }
 

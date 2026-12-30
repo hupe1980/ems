@@ -23,7 +23,7 @@ eingecheckt, und der Build schlägt fehl, wenn sich eine Route oder ein Antwortt
 
 ## Einen Ersatz prüfen {#verify-a-replacement}
 
-ems zielt für das Haushalts-Gateway und den Tarifdienst auf Schnittstellenstufe L4 des Open Utility Stack. Die vier Prüfungen unten muss ein Ersatz für einen der beiden bestehen, und jedes Release misst sie auf Linux amd64 und arm64. Im CloudEvent, in seiner Signatur und in seiner Zustellung ist die Ereignis-ID des Senders derselbe Wert.
+Ein Ersatz für das Haushalts-Gateway oder den Tarifdienst muss die vier Prüfungen unten bestehen. Jedes Release führt sie auf Linux amd64 und arm64 aus. Im CloudEvent, in seiner Signatur und in seiner Zustellung ist die Ereignis-ID des Senders derselbe Wert.
 
 | Port | Dienst | Beobachtung beim Bestehen |
 |---|---|---|
@@ -175,7 +175,7 @@ Diese Tabelle wird aus der Routentabelle des Gateways erzeugt; `cargo xtask chec
 
 `GET /v1/home` ist das Dokument, das die Haushaltsseite darstellt. Jedes gespeicherte Ziel für Auto oder Speicher kommt als Paar: die gespeicherten Einstellungen, dann die Machbarkeitsbewertung. Die Bewertung ist null, solange die dafür nötige Telemetrie des Geräts fehlt. `shadow: true` kennzeichnet ein Gateway, das beobachtet, aber nicht steuert.
 
-Ist der Matter-Pilot für den Haushalt konfiguriert, enthält das Dokument `matter` mit Knoten, Endpunkt, vorzeichenbehafteten Watt, Empfangszeit und Status. Die Setup-Karte kennzeichnet einen fehlgeschlagenen Lesevorgang als veraltet, wenn es eine frühere Beobachtung gibt.
+Ist `[matter]` konfiguriert, enthält das Dokument `matter` mit Knoten, Endpunkt, vorzeichenbehafteten Watt, Empfangszeit und Status. Die Setup-Karte kennzeichnet einen fehlgeschlagenen Lesevorgang als veraltet, wenn es eine frühere Beobachtung gibt.
 
 ### Belege und abgeschlossene Tage {#receipts-and-closed-days}
 
@@ -370,17 +370,15 @@ So prüfst du einen Nachweis:
    Auftrag. Ein von einer anderen Box signierter Nachweis ist eine gültige Signatur und das falsche
    Haus.
 3. Prüfe `typ` und ob `issued_at` für den Zweck aktuell genug ist.
-4. Vergleiche erst dann `reference` mit dem Auftrag. Ein Nachweis, der sich prüfen lässt, aber
-   einen anderen Auftrag nennt – oder keinen: Das Feld fehlt, wenn die Box
-   in Betrieb genommen wurde, bevor der Auftrag existierte, oder niemand es eingegeben hat –, ist ein
-   anderer Fehler als eine ungültige Signatur und sollte als solcher gemeldet werden:
-   Die Box ist echt, und der Nachweis muss neu ausgestellt werden.
+4. Vergleiche erst dann `reference` mit dem Auftrag. Fehlt die Referenz oder nennt sie einen
+   anderen Auftrag, ist die Box trotzdem echt: Fordere einen neuen Nachweis an, statt eine
+   ungültige Signatur zu melden.
 5. Lies ihn als das, was er ist: Die Signatur belegt, dass diese Box das zu jenem
    Zeitpunkt gesagt hat. Sie belegt nicht, dass die Arbeit gut gemacht wurde.
 
 ## Gebäude-Demo {#building-demo}
 
-Die Gebäude- und die Industrie-Demo sind schreibgeschützte Fixtures, um die kommerziellen Daemons zu evaluieren; das Haushalts-Gateway hängt ihre Routen nicht ein.
+Die Gebäude- und die Industrie-Demo sind schreibgeschützte Fixtures, um `bemsd` und `cemsd` zu evaluieren; das Haushalts-Gateway hängt ihre Routen nicht ein.
 
 `bemsd demo` liefert `GET /v1/demo/building?case=unconfirmed` und die
 zugehörige Seite unter `/?case=unconfirmed`. Unterstützte Fälle sind

@@ -709,10 +709,7 @@ async fn a_manager_drives_the_box_over_wss_with_the_certificate_pinned() {
                     return;
                 }
             }
-            driver
-                .step(&mut session)
-                .await
-                .expect("the box to stay on the wire");
+            driver.step(&mut session).await;
         }
     })
     .await

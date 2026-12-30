@@ -2,7 +2,7 @@
 name         = "emstest-native"
 # Held to the workspace's version by `tests/test_house.py`: the wheel and the
 # crates it serves never disagree.
-version      = "0.22.0"
+version      = "0.23.0"
 edition      = "2024"
 rust-version = "1.99"
 license      = "MIT OR Apache-2.0"
@@ -27,10 +27,10 @@ ems-drv    = { path = "../../crates/ems-drv", default-features = false, features
 ems-sim    = { path = "../../crates/ems-sim", default-features = false }
 # Modbus TCP: the server checks every request in the specification's order
 # before the household sees it.
-modbus-kit = { version = "0.3", default-features = false, features = ["std"] }
+modbus-kit = { version = "0.4", default-features = false, features = ["std"] }
 # The Steuerbox is `eebus`'s Energy Guard on SHIP with mutual TLS, the actor a
 # certifiable box runs; aws-lc-rs as everywhere in the stack.
-eebus      = { version = "0.19", default-features = false, features = ["std", "runtime", "aws-lc-rs"] }
+eebus      = { version = "0.22", default-features = false, features = ["std", "runtime", "aws-lc-rs"] }
 time       = { version = "0.3", features = ["std", "formatting"] }
 tokio      = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
 

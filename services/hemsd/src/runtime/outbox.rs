@@ -25,6 +25,7 @@
 //! a row out of the backlog and never out of the store; pruning follows the
 //! retention window alone.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ems_service::{Secret, Shutdown};
@@ -209,6 +210,44 @@ pub struct Outbox {
     site: String,
     token: String,
     batch: usize,
+    /// Rows the fleet has read and refused since this box started. They stay
+    /// owed — the record is the household's proof, and a refusal may be the
+    /// fleet's mistake — but they are not what the next round starts with.
+    refused: Mutex<Refused>,
+}
+
+#[derive(Default)]
+struct Refused {
+    events: BTreeSet<i64>,
+    registers: BTreeSet<ems_core::prelude::Slot>,
+}
+
+/// Why one request put nothing in the fleet's store.
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    /// The fleet read this body and will not take it.
+    #[error("the fleet answered {0}")]
+    Refused(reqwest::StatusCode),
+    /// The fleet could not be asked, or refuses everybody alike.
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+/// One request, and what the answer means for the row it carried.
+async fn send(request: reqwest::RequestBuilder) -> Result<(), Failure> {
+    use reqwest::StatusCode;
+    let status = match request.send().await {
+        Ok(response) => response.status(),
+        Err(error) => return Err(Failure::Unavailable(error.to_string())),
+    };
+    match status {
+        s if s.is_success() => Ok(()),
+        StatusCode::BAD_REQUEST
+        | StatusCode::CONFLICT
+        | StatusCode::PAYLOAD_TOO_LARGE
+        | StatusCode::UNPROCESSABLE_ENTITY => Err(Failure::Refused(status)),
+        _ => Err(Failure::Unavailable(format!("the fleet answered {status}"))),
+    }
 }
 
 impl Outbox {
@@ -241,6 +280,7 @@ impl Outbox {
             site: site.to_string(),
             token,
             batch: settings.batch.max(1),
+            refused: Mutex::default(),
         }))
     }
 
@@ -270,15 +310,23 @@ impl Outbox {
         store: &Arc<Mutex<crate::store::Store>>,
         now: time::OffsetDateTime,
     ) -> Result<usize, crate::store::StoreError> {
-        let pending = store.lock().await.pending_events(self.batch)?;
-        if pending.is_empty() {
-            return Ok(0);
-        }
+        let mut refused = self.refused.lock().await;
+        let pending = store
+            .lock()
+            .await
+            .pending_events(self.batch + refused.events.len())?;
         let mut accepted = Vec::new();
         for stored in &pending {
+            if refused.events.contains(&stored.id) {
+                continue;
+            }
             match self.put_event(&stored.event).await {
                 Ok(()) => accepted.push(stored.id),
-                Err(error) => {
+                Err(Failure::Refused(status)) => {
+                    tracing::error!(%status, event = stored.id, "the fleet refused a control event; it stays on this box");
+                    refused.events.insert(stored.id);
+                }
+                Err(error @ Failure::Unavailable(_)) => {
                     // Warned once per round rather than once per row: a fleet
                     // that is down is down for all of them, and a box with a
                     // month of backlog would otherwise write a month of
@@ -299,55 +347,72 @@ impl Outbox {
     ///
     /// A **batch** rather than a row at a time, because that is the shape
     /// `histd` serves and because ninety-six requests to place one day is a
-    /// household's WAN spent on framing. It is all-or-nothing on purpose: the
-    /// route writes the batch in one transaction, so a partial acknowledgement
-    /// would be a claim about rows nobody can point at.
+    /// household's WAN spent on framing. The route writes a batch in one
+    /// transaction or not at all, so a refused one is halved until the row the
+    /// fleet will not take stands alone and the others have landed.
     async fn drain_registers(
         &self,
         store: &Arc<Mutex<crate::store::Store>>,
         now: time::OffsetDateTime,
     ) -> Result<usize, crate::store::StoreError> {
-        let pending = store.lock().await.pending_quarter_hours(self.batch)?;
-        if pending.is_empty() {
-            return Ok(0);
+        let mut refused = self.refused.lock().await;
+        let mut pending = store
+            .lock()
+            .await
+            .pending_quarter_hours(self.batch + refused.registers.len())?;
+        pending.retain(|row| !refused.registers.contains(&row.registers.slot));
+        let mut landed = 0;
+        let mut batches = vec![pending.as_slice()];
+        while let Some(batch) = batches.pop() {
+            if batch.is_empty() {
+                continue;
+            }
+            match self.put_quarter_hours(batch).await {
+                Ok(()) => {
+                    store.lock().await.mark_forwarded(&[], batch, now)?;
+                    landed += batch.len();
+                }
+                Err(Failure::Refused(status)) => {
+                    if let [row] = batch {
+                        tracing::error!(%status, slot = %row.registers.slot.start(), "the fleet refused a quarter hour; it stays on this box");
+                        refused.registers.insert(row.registers.slot);
+                    } else {
+                        let (early, late) = batch.split_at(batch.len() / 2);
+                        batches.extend([late, early]);
+                    }
+                }
+                Err(error @ Failure::Unavailable(_)) => {
+                    tracing::warn!(%error, "the fleet did not take the quarter-hour registers; keeping them");
+                    break;
+                }
+            }
         }
-        if let Err(error) = self.put_quarter_hours(&pending).await {
-            tracing::warn!(%error, "the fleet did not take the quarter-hour registers; keeping them");
-            return Ok(0);
-        }
-        store.lock().await.mark_forwarded(&[], &pending, now)?;
-        Ok(pending.len())
+        Ok(landed)
     }
 
     /// One batch of registers, to the endpoint `histd` already serves.
     async fn put_quarter_hours(
         &self,
         quarters: &[ems_grid::mispel::RegisterAssertion],
-    ) -> anyhow::Result<()> {
-        let response = self
-            .client
-            .post(format!("{}/v1/sites/{}/quarter-hours", self.url, self.site))
-            .bearer_auth(&self.token)
-            .json(quarters)
-            .send()
-            .await?;
-        let status = response.status();
-        anyhow::ensure!(status.is_success(), "the fleet answered {status}");
-        Ok(())
+    ) -> Result<(), Failure> {
+        send(
+            self.client
+                .post(format!("{}/v1/sites/{}/quarter-hours", self.url, self.site))
+                .bearer_auth(&self.token)
+                .json(quarters),
+        )
+        .await
     }
 
     /// One event, to the endpoint `histd` already serves.
-    async fn put_event(&self, event: &ems_grid::evidence::ControlEvent) -> anyhow::Result<()> {
-        let response = self
-            .client
-            .post(format!("{}/v1/sites/{}/events", self.url, self.site))
-            .bearer_auth(&self.token)
-            .json(event)
-            .send()
-            .await?;
-        let status = response.status();
-        anyhow::ensure!(status.is_success(), "the fleet answered {status}");
-        Ok(())
+    async fn put_event(&self, event: &ems_grid::evidence::ControlEvent) -> Result<(), Failure> {
+        send(
+            self.client
+                .post(format!("{}/v1/sites/{}/events", self.url, self.site))
+                .bearer_auth(&self.token)
+                .json(event),
+        )
+        .await
     }
 }
 

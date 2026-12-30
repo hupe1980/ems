@@ -25,7 +25,7 @@ Das Haushalts-Gateway `hemsd` stellt im Heimnetz eine Webseite mit vier Ansichte
 
 Die Screenshots und der Film zeigen die echte Seite, die einen simulierten Januartag durch den echten Wächter, Schiedsrichter und Planer darstellt. Starte ihn selbst mit `hemsd demo` ([Ohne Box ausprobieren](#try-it-without-a-box)).
 
-## Vier Ansichten, je eine Idee {#four-views-one-idea-each}
+## Was zeigen die vier Ansichten? {#what-do-the-four-views-show}
 
 | Ansicht | Frage | Was sie zeigt |
 |---|---|---|
@@ -34,13 +34,13 @@ Die Screenshots und der Film zeigen die echte Seite, die einen simulierten Janua
 | **Day** | Was hat es gekostet? | Ein Beleg und die Monatshistorie: Energie, Netzgrenzen, Tarife und ob der Tag für einen Rechnungsvergleich infrage kommt. |
 | **Setup** | Funktioniert alles? | Gerätezustand, Kopplung mit der Steuerbox, Geräteerkennung, Benachrichtigungen und das Übergabeblatt. Die Betreiberdetails zeigen die Fingerabdrücke der Zertifikate. |
 
-## Jedes Watt sagt, warum {#every-watt-says-why}
+## Warum läuft oder wartet ein Gerät? {#why-is-a-device-running-or-waiting}
 
 Wähle auf **Now** ein Gerät, um seinen Messwert und den Grund für seinen aktuellen Befehl zu sehen: eine Netzgrenze, eine Vorgabe des Haushalts, ein externer Energiemanager, der aktive Plan oder die lokale Rückfallebene. Eine angeforderte Obergrenze und die gemessene Leistung können eine Weile auseinanderliegen, während das Gerät reagiert.
 
-## Ein Ziel, beantwortet, bevor du losfährst {#a-goal-answered-before-you-leave}
+## Ein Ziel für Auto oder Warmwasser setzen {#set-a-goal-for-the-car-or-hot-water}
 
-*Auto um 07:00 auf 80 %* und *Warmwasser um 18:00 auf 50 °C* sind Ziele, keine Boost-Tasten. Die Seite beantwortet jedes sofort aus dem Gerätemodell des Planers:
+*Auto um 07:00 auf 80 %* und *Warmwasser um 18:00 auf 50 °C* sind Ziele. Die Seite beantwortet jedes sofort mit einem Urteil:
 
 | Urteil | Bedeutung |
 |---|---|
@@ -74,7 +74,7 @@ Während einer Netzreduzierung zeigt **Now** die Netzgrenze und wie das Gateway 
 
 Sendet die Steuerbox keine Heartbeats mehr und greift die gespeicherte Failsafe-Grenze, zeigt die Seite *failsafe*. **Setup** zeigt, wann der letzte Heartbeat akzeptiert wurde.
 
-## Die Box meldet sich zuerst {#the-box-speaks-first}
+## Welche Meldungen sendet das Gateway? {#which-notifications-does-the-gateway-send}
 
 Aktiviere in **Setup** Benachrichtigungen für die Ereignisse, die du willst, und erteile die Berechtigung in einem Browser, der Web Push unterstützt. Auf dem iPhone fügst du das Gateway vorher zum Home-Bildschirm hinzu.
 
@@ -85,7 +85,7 @@ Aktiviere in **Setup** Benachrichtigungen für die Ereignisse, die du willst, un
 | Ein Gerät folgt nicht mehr | nach zehn Minuten, einmal | Now |
 | Failsafe | wenn die Steuerbox verstummt | Setup, dessen Vertrauenszeilen sagen, was die Steuerbox zuletzt getan hat |
 
-Jeder Anlass hat einen eigenen Schalter, dazu optionale Ruhezeiten von 22:00 bis 07:00; eine Meldung, die wegen der Ruhezeiten zurückgehalten wurde, wird nur gesendet, wenn sie an deren Ende noch zutrifft. Eine Benachrichtigung enthält den Satz, den die Seite zeigen würde, und keinen Messwert. Sie ist für den einen Browser verschlüsselt, der sich angemeldet hat, vom Gateway signiert und wird nur an die Push-Dienste der Browserhersteller gesendet. Nichts wird zwischengespeichert: Ein Gateway ohne Internet sendet nichts, denn eine Netzreduzierung, die vor einer Stunde endete, ist keine Neuigkeit. Die Zustellung hängt von einem funktionierenden Push-Abonnement und einem erreichbaren Push-Dienst ab.
+Jeder Anlass hat einen eigenen Schalter, dazu optionale Ruhezeiten von 22:00 bis 07:00; eine Meldung, die wegen der Ruhezeiten zurückgehalten wurde, wird nur gesendet, wenn sie an deren Ende noch zutrifft. Eine Benachrichtigung enthält den Satz, den die Seite zeigen würde, und keinen Messwert. Sie ist für den einen Browser verschlüsselt, der sich angemeldet hat, vom Gateway signiert und wird nur an die Push-Dienste der Browserhersteller gesendet. Nichts wird zwischengespeichert: Ein Gateway ohne Internet sendet nichts, auch nicht später. Die Zustellung hängt von einem funktionierenden Push-Abonnement und einem erreichbaren Push-Dienst ab.
 
 ### Ereignisse für andere Systeme {#events-for-other-systems}
 
@@ -159,7 +159,7 @@ Das Übergabeblatt ist eine A4-Seite, die aus **Setup** gedruckt wird. Es enthä
 - jedes steuerbare Gerät mit seiner Gruppe nach § 14a, seiner Leistung und der Mindestleistung, die ihm während einer Netzreduzierung zusteht;
 - einen QR-Code, der ein Telefon anmeldet.
 
-Das Blatt ist ein Schlüssel und sagt das auch. **Issue a new access code** in Setup macht ein verlorenes Blatt wertlos.
+Wer das Blatt hat, kann sich anmelden. **Issue a new access code** in Setup macht ein verlorenes Blatt wertlos.
 
 ### Abschlusscode für den Auftrag des Installateurs {#completion-code-for-the-installer-s-order}
 
@@ -219,7 +219,7 @@ Der Zeitstempel gibt an, wann das Gateway den Messwert empfangen hat.
 
 - **Standardmäßig HTTPS im Heimnetz.** Das Gateway stellt beim ersten Start sein eigenes Zertifikat aus und behält es, sodass der Fingerabdruck in der Ansicht Setup und auf dem Übergabeblatt nach einem Neustart gleich bleibt. Einfaches HTTP auf einer Netzwerkadresse wird abgelehnt, es sei denn, `[api] insecure_lan = true` ist gesetzt, für ein Gateway hinter einem Proxy, der TLS terminiert.
 - **Eine Anmeldung.** Der Zugangscode wird einmal gegen ein Cookie getauscht, das kein Skript auf der Seite lesen kann (`HttpOnly`, `SameSite=Strict`). Ein Link mit dem Code im Fragment meldet per Scan an, danach wird der Code aus der Adressleiste gelöscht.
-- **Nichts wird von anderswo geladen.** Die Seite lädt keine Schriften, Skripte oder Bilder aus dem Internet, sie funktioniert also auch, wenn die Internetverbindung ausgefallen ist, und gerade dann will ein Haushalt am meisten wissen, was sein Gateway tut.
+- **Nichts wird von anderswo geladen.** Die Seite lädt keine Schriften, Skripte oder Bilder aus dem Internet, sie funktioniert also auch, wenn die Internetverbindung ausgefallen ist.
 - **Die Zugangsdaten eines Energiemanagers öffnen sie nicht.** Ein externer Manager darf Geräte steuern; die Historie des Haushalts darf er nicht lesen.
 
 ## Ohne Box ausprobieren {#try-it-without-a-box}

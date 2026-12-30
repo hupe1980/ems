@@ -40,7 +40,7 @@ Führe `tariffd check --config tariffd.toml` aus, um jede konfigurierte Quelle e
 | `GET /v1/sites/{site}/mispel` | Der Abrechnung über einen Abrechnungszeitraum nach der angemeldeten Methode des Standorts |
 | `POST /v1/sites/{site}/erasure` | Löscht die Aufzeichnungen des Haushalts |
 
-Die Abrechnung braucht die angemeldete Methode des Standorts, vollständige Mengen und die geltenden Preise. Gemessene Energie bleibt erhalten, wenn Preisdaten fehlen, sodass sich ein unvollständiges finanzielles Ergebnis trotzdem untersuchen lässt. [Netzregeln](@/docs/grid-rules.de.md).
+Die Abrechnung braucht die angemeldete Methode des Standorts, vollständige Mengen und die geltenden Preise. Gemessene Energie bleibt erhalten, wenn Preisdaten fehlen. Eine MiSpeL-Abrechnung mit fehlenden Viertelstunden wird mit HTTP 422 abgelehnt. [Netzregeln](@/docs/grid-rules.de.md).
 
 ### Späte Korrekturen und reproduzierbare Abrechnungen {#late-corrections-and-reproducible-settlements}
 
@@ -68,7 +68,7 @@ Melde dich mit dem Konto deiner Organisation an (wie die Anmeldung bereitgestell
 
 ### Zählerhistorie untersuchen {#investigate-meter-history}
 
-Öffne **Metered energy**, wähle das Datum, an dem der Zeitraum endet, und wähle 7, 30 oder 90 Tage. Jeder Balken ist eine Viertelstunde Netzaustausch: Netzbezug über null, Einspeisung darunter. Ziehe über eine Woche, um hineinzuzoomen, oder nutze **Peak import** und **Zoom to day**. Der Cursor zeigt beide Richtungen in kWh.
+Öffne **Metered energy**, wähle das Datum, an dem der Zeitraum endet, und wähle 1, 7, 30 oder 90 Tage. Jeder Balken ist eine Viertelstunde Netzaustausch: Netzbezug über null, Einspeisung darunter. Ziehe über eine Woche, um hineinzuzoomen, oder nutze **Peak import** und **Zoom to day**. Der Cursor zeigt beide Richtungen in kWh.
 
 <a href="../../../screens/meter-history.png"><img src="../../../screens/meter-history.png" width="800" style="max-width:100%;height:auto" loading="lazy" alt="Dreißig Tage Netzaustausch mit Lücken in der letzten Woche und dem genauen Messwert beim höchsten Netzbezug"></a>
 

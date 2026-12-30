@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "abgaben"
-version = "0.3.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc478853d36fc12a9fc850c20122aa39119bf0d44421034a37cd909840a27ecc"
+checksum = "c2051c84cae95698e497075f649e128b3d0056877555d195d96be1b6718272d4"
 dependencies = [
  "rust_decimal",
 ]
@@ -57,6 +57,7 @@ dependencies = [
  "cipher 0.5.2",
  "cpubits",
  "cpufeatures 0.3.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -89,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "agentd"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "agentplane",
  "anyhow",
@@ -1002,26 +1003,15 @@ dependencies = [
 
 [[package]]
 name = "bacnet-bip-codec"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19f1d0d61a2f1b3e94380ed21bbd498f9b0bf78a08d03b2d60e85f0137a427d1"
-
-[[package]]
-name = "bacnet-bip-core"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c1e1dcf3e07f4846e6ae6d482045eeb813e3f6e0cb7babe9bbe6d7857a72730"
-dependencies = [
- "bacnet-bip-codec",
- "bacnet-npdu",
- "bacnet-time",
-]
+checksum = "da20838ef0908ad7ee132249ef6c32216cfd5c5fd1fc1110747479095b706f99"
 
 [[package]]
 name = "bacnet-encoding"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "209e6b2b29339858c0c96e248276da4e391d70a05f6b3c2a92f02113ee1485d7"
+checksum = "1a43ffc268acb0c58cc0d0ca7c75e7cc113a3b82cb8e103e658ba64628221222"
 dependencies = [
  "bacnet-npdu",
  "bacnet-types",
@@ -1030,36 +1020,37 @@ dependencies = [
 
 [[package]]
 name = "bacnet-kit"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c1e373638b5f4239985d2e2a00930765d9ec9282ad9ebfaa906e5e1dbaf0d41"
+checksum = "71454e6e8672095eaa50ceec20d0389c3fb3d6f0f17ef7e4d3e33598c97f418c"
 dependencies = [
- "bacnet-bip-core",
+ "bacnet-bip-codec",
  "bacnet-encoding",
  "bacnet-mstp-codec",
  "bacnet-npdu",
  "bacnet-services",
  "bacnet-types",
  "bytes",
+ "if-addrs 0.16.0",
 ]
 
 [[package]]
 name = "bacnet-mstp-codec"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2fee9b70c8374e0536394648eb8328ac27b3cdc6677197f8b89d9277934779de"
+checksum = "1d986d0022f08c1b82377c6db045fe4b9ec02b2f7457dd127d27c36c80424a6b"
 
 [[package]]
 name = "bacnet-npdu"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d00e872b8df4e1d1971616bf6ce394b250846e51adec15b91ed0c706cc5d79d7"
+checksum = "bde4795eb8a0623627d861549c34d401b67921d3d54526839374bec87b2178dd"
 
 [[package]]
 name = "bacnet-services"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2f85e8129f061e3d96db4c790e9c10aa64b8899c9606761b2b1693c913a411c"
+checksum = "fe864d78e6670d13fe5f6278d5c3882326955fcfc0cc30c0a750f17f9a8e800e"
 dependencies = [
  "bacnet-encoding",
  "bacnet-types",
@@ -1067,16 +1058,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "bacnet-time"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59fe4d3a21b4b1acbb70556fcb71a09d9c10fd29dd6dc66a0a6b81c0ce73c7dd"
-
-[[package]]
 name = "bacnet-types"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "035904d771da718e3b9261d1d7cdbd2c3519dabc13ffe395cf68cd47f21dd5e8"
+checksum = "852037f1dbb47cbd63412e45b291c8b8daf66af26acdd607e64640346552bebb"
 dependencies = [
  "bacnet-npdu",
  "bitflags 2.13.2",
@@ -1110,7 +1095,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bemsd"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1448,6 +1433,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cbc"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
+dependencies = [
+ "cipher 0.5.2",
+]
+
+[[package]]
 name = "cc"
 version = "1.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1461,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "cemsd"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1521,10 +1515,10 @@ dependencies = [
  "base64 0.23.1",
  "cap-fs-ext",
  "cap-std",
- "chronix-core",
- "chronix-encoding",
- "chronix-engine",
- "chronix-query",
+ "chronix-core 0.13.0",
+ "chronix-encoding 0.13.0",
+ "chronix-engine 0.13.0",
+ "chronix-query 0.13.0",
  "crc32c",
  "dashmap",
  "fs2",
@@ -1540,6 +1534,37 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "chronix"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c6bac52c4f4a95c7b3b48eb684e3b7dd59c58edadad01dbeb89ede83db153d5"
+dependencies = [
+ "arrow 60.2.0",
+ "base64 0.23.1",
+ "cap-fs-ext",
+ "cap-std",
+ "chronix-core 0.15.0",
+ "chronix-encoding 0.15.0",
+ "chronix-engine 0.15.0",
+ "chronix-query 0.15.0",
+ "crc32c",
+ "dashmap",
+ "fs2",
+ "jiff 1.1.1",
+ "metrics",
+ "parking_lot",
+ "parquet 60.2.0",
+ "postcard",
+ "rayon",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -1560,12 +1585,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "chronix-core"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "906c3e9d28039307769c57ffcdb6fd207511f043adb8d8e3692a92209f7732c1"
+dependencies = [
+ "dashmap",
+ "fnv",
+ "jiff 1.1.1",
+ "postcard",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "chronix-encoding"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3cbdfa79058063ecefa13647e7e28ac92323b706d0f5651935c27595bd2b644"
 dependencies = [
- "chronix-core",
+ "chronix-core 0.13.0",
+ "pco",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "chronix-encoding"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ade9aa814ed7e8263acc377e44ed1605806656c2b37ecdc1614cefae639c9491"
+dependencies = [
  "pco",
  "thiserror 2.0.21",
 ]
@@ -1579,8 +1630,8 @@ dependencies = [
  "aes-gcm 0.11.1",
  "arrow 60.2.0",
  "bytes",
- "chronix-core",
- "chronix-encoding",
+ "chronix-core 0.13.0",
+ "chronix-encoding 0.13.0",
  "crc32c",
  "crossbeam-skiplist",
  "dashmap",
@@ -1599,14 +1650,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "chronix-engine"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43d5c18d16b8714f0654ee42f262093096290a23f23406532866e0a5688c09a3"
+dependencies = [
+ "aes-gcm 0.11.1",
+ "arrow 60.2.0",
+ "bytes",
+ "chronix-core 0.15.0",
+ "chronix-encoding 0.15.0",
+ "crc32c",
+ "crossbeam-skiplist",
+ "dashmap",
+ "fnv",
+ "lz4_flex 0.14.2",
+ "memmap2",
+ "metrics",
+ "parking_lot",
+ "postcard",
+ "rand 0.10.4",
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
+ "zstd 0.13.5",
+]
+
+[[package]]
 name = "chronix-query"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68f797971c33127c3d40d499538f4b12475a4b274d44bf041acb8ed192e7a80c"
 dependencies = [
  "arrow 60.2.0",
- "chronix-core",
- "chronix-engine",
+ "chronix-core 0.13.0",
+ "chronix-engine 0.13.0",
+ "fnv",
+ "postcard",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "chronix-query"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73c2bc1b8fa8d6909714df8d9f7926e27531e5ecb3bb09a7203ed2b42b6ffac2"
+dependencies = [
+ "arrow 60.2.0",
+ "chronix-core 0.15.0",
+ "chronix-engine 0.15.0",
  "fnv",
  "postcard",
  "thiserror 2.0.21",
@@ -1656,6 +1749,7 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout 0.2.6",
+ "zeroize",
 ]
 
 [[package]]
@@ -3144,19 +3238,23 @@ dependencies = [
 
 [[package]]
 name = "eebus"
-version = "0.19.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6954e6b380bafd48c859697a4948fe8f992b8c866cb9c1ffa4d95d0642f80097"
+checksum = "07bc67e1690a4741eeb2c171e65e8909cf52e3373749b10e8de2debc3b47fae9"
 dependencies = [
+ "aes 0.9.4",
+ "cbc 0.2.1",
  "futures-util",
+ "hmac 0.13.0",
  "mdns-sd",
  "pem",
  "rcgen",
  "rustls",
  "serde",
  "serde_json",
- "sha1 0.10.7",
- "sha2 0.10.9",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "subtle",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -3167,9 +3265,9 @@ dependencies = [
 
 [[package]]
 name = "eeg"
-version = "0.6.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87c62240636c9bbc2cbf619d30b42261b748fbacd987d81dea08e04394900d63"
+checksum = "0a166f97930c955c3e68a5f2967377f358a7cd2a7a7207a107c157f5b7deeb5c"
 dependencies = [
  "rust_decimal",
  "time",
@@ -3198,7 +3296,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "ems-core"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "flexibility",
  "metering",
@@ -3212,7 +3310,7 @@ dependencies = [
 
 [[package]]
 name = "ems-device"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "ems-core",
  "serde",
@@ -3220,7 +3318,7 @@ dependencies = [
 
 [[package]]
 name = "ems-drv"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "eebus",
  "ems-core",
@@ -3242,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "ems-events"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "cloudevents-kit",
  "schemars 1.2.3",
@@ -3254,7 +3352,7 @@ dependencies = [
 
 [[package]]
 name = "ems-flex"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "ems-core",
  "ems-device",
@@ -3268,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "ems-forecast"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "ems-core",
  "renewables",
@@ -3280,7 +3378,7 @@ dependencies = [
 
 [[package]]
 name = "ems-grid"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "eeg",
  "ems-core",
@@ -3293,7 +3391,7 @@ dependencies = [
 
 [[package]]
 name = "ems-optimizer"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "ems-core",
  "ems-forecast",
@@ -3308,7 +3406,7 @@ dependencies = [
 
 [[package]]
 name = "ems-realtime"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "ems-core",
  "ems-device",
@@ -3319,7 +3417,7 @@ dependencies = [
 
 [[package]]
 name = "ems-service"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3353,7 +3451,7 @@ dependencies = [
 
 [[package]]
 name = "ems-sim"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "ems-core",
@@ -3365,7 +3463,7 @@ dependencies = [
 
 [[package]]
 name = "ems-tariff"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "abgaben",
  "ems-core",
@@ -3381,7 +3479,7 @@ dependencies = [
 
 [[package]]
 name = "ems-wasm"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "ems-core",
  "ems-device",
@@ -3563,7 +3661,7 @@ dependencies = [
 
 [[package]]
 name = "fleetd"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3590,9 +3688,9 @@ dependencies = [
 
 [[package]]
 name = "flexibility"
-version = "0.10.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f53f50e6641f80c1916e2c6b3b23bc355d0488142fa3885627805e09973a7ae6"
+checksum = "cd0c3b27ee12be4a7e0194fc0610df4a91478180c8f667d8044bd9e888ec9890"
 dependencies = [
  "eebus",
  "jiff 1.1.1",
@@ -3629,7 +3727,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forecastd"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3994,13 +4092,14 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hemsd"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",
- "chronix",
+ "chronix 0.13.0",
+ "chronix 0.15.0",
  "clap",
  "eebus",
  "ems-core",
@@ -4019,7 +4118,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hex",
- "if-addrs",
+ "if-addrs 0.15.0",
  "metering",
  "modbus-kit",
  "ocpp-kit",
@@ -4074,7 +4173,7 @@ dependencies = [
 
 [[package]]
 name = "histd"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4202,6 +4301,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
 dependencies = [
  "typenum",
+ "zeroize",
 ]
 
 [[package]]
@@ -4492,6 +4592,16 @@ name = "if-addrs"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -5020,9 +5130,9 @@ dependencies = [
 
 [[package]]
 name = "matter-kit"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a050fa765dd4830318e6db896d968fcba78d8828536e4ac8c5b4e4373fb0a44"
+checksum = "76b384c60461dc4db58601f70d50463485d6ef864b31dc1c04cbef4c3818ec00"
 dependencies = [
  "bitflags 2.13.2",
  "heapless",
@@ -5060,7 +5170,7 @@ checksum = "8f8b7c8adf0f20ef79dcd97e3d53ef9b733ed47496611a9abbccd2f8fd4eeaef"
 dependencies = [
  "fastrand",
  "flume",
- "if-addrs",
+ "if-addrs 0.15.0",
  "mio",
  "socket-pktinfo",
  "socket2",
@@ -5083,9 +5193,9 @@ dependencies = [
 
 [[package]]
 name = "metering"
-version = "0.40.0"
+version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efb2e953b7bcd8f68802b6efd3fded8d973130501d49ed5d9a9e558ee7060c82"
+checksum = "3ead381d7bd06cc92944aa2a97db65b4ac8e9ff6b7bfc04fe2b7cc478d793ed8"
 dependencies = [
  "bnum 0.14.4",
  "jiff 1.1.1",
@@ -5096,9 +5206,9 @@ dependencies = [
 
 [[package]]
 name = "meterstore"
-version = "0.26.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8432f8af2e3173cc4a63744f473d482c617164cf9880f9630d70a66a8a5302fd"
+checksum = "2627c695f1563917136f1132073b727640aec7d43b0912d3f08af988724680f3"
 dependencies = [
  "arrow 58.4.2",
  "async-stream",
@@ -5217,9 +5327,9 @@ dependencies = [
 
 [[package]]
 name = "modbus-kit"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd8cbc34eacf6b8cfc023cbb3da3928f79dbc7a1e039dd584b6158ad7af429b0"
+checksum = "8283517d536117d81024b4dc2ccde67936aa1b1193d44d5d30a0bbc06d733bf2"
 
 [[package]]
 name = "moka"
@@ -5420,7 +5530,7 @@ dependencies = [
 
 [[package]]
 name = "obsd"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5446,9 +5556,9 @@ dependencies = [
 
 [[package]]
 name = "ocpp-kit"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d0881d5c9c2870594c127ed3f103820e09e8255b2739bf313f96f8dac9ffdab"
+checksum = "72dbc8948f95591a0ce2782d7723ab386a10c11c7ffbf91ec28e69eed50ad958"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -5500,7 +5610,7 @@ checksum = "5fa679fc47cfb1b788aa8035c7252cebed46e72c82d4d0509d38d5a186fede04"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
- "cbc",
+ "cbc 0.1.2",
  "getrandom 0.4.3",
  "hmac 0.12.1",
  "rsa",
@@ -5518,18 +5628,19 @@ dependencies = [
 
 [[package]]
 name = "openadr"
-version = "0.14.1"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f364ba3699bd60d11cf33a0815ff681dc2f52bea30693157aa452ee9060d357"
+checksum = "11d1277be2337e12fbb84d279e6fa7835dfc061fa0e228acda32169616256dd1"
 dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
  "futures-util",
  "http",
+ "hyper",
+ "hyper-util",
  "jiff 1.1.1",
  "rust_decimal",
- "rust_decimal_macros",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5863,7 +5974,7 @@ dependencies = [
 
 [[package]]
 name = "portald"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5967,9 +6078,9 @@ dependencies = [
 
 [[package]]
 name = "probcast"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0edd0f0b9bf50783255f7188f9bb804ba625c2f56b7fd933033a71b51f63fe70"
+checksum = "67d45c7c42e123d4256f5310926bb45d8bd5b80c00c71ee5d82f4b5a95935a22"
 dependencies = [
  "jiff 1.1.1",
 ]
@@ -6353,9 +6464,9 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "renewables"
-version = "0.4.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14fc2f60ed0dd0ab1d70af4caa86d016500ad75e48ad3256aad4934ae0e2bfc0"
+checksum = "e54891b5db9af4107333d2655ff6ff4580897c30bbf36a8053ed80fdeaeb5eb9"
 
 [[package]]
 name = "reqwest"
@@ -6692,9 +6803,9 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s2-kit"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd2f0c8ce6fd835e82a1a4dac07358b8c43e9afe7c7cb25667a57a922edb112c"
+checksum = "8f9ba25b37c54912b37ef89a4a32b743923bbed6c30ebd64cca0df65ba91804e"
 dependencies = [
  "base64 0.23.1",
  "bon",
@@ -6703,7 +6814,6 @@ dependencies = [
  "jiff 1.1.1",
  "rand 0.10.4",
  "rustls",
- "rustls-pki-types",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
@@ -7434,9 +7544,9 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sunspec-kit"
-version = "0.3.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86c8fcb9b6c0acf682eed2a22158c50ff3de4ba407804a41f2dee533173dd40f"
+checksum = "342d4d91731f1a2f8cd36fe91e74c98feeaf9086ab91eb9fb49b1577b6bd1f5e"
 
 [[package]]
 name = "syn"
@@ -7510,7 +7620,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "tariffd"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -8699,7 +8809,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "anyhow",
  "ems-events",

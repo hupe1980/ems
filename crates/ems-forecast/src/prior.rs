@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(prior.basis(), PriorBasis::Anchored);
 
         // The night trough a box usually starts from implies a small household,
-        // and under-scaling is the expensive direction: held at the floor.
+        // and on an ordinary winter day under-scaling costs more: held at the floor.
         let trough = profile.power_at(at, 2_000.0).unwrap();
         let held = profile.clone().anchored(at, trough);
         assert_eq!(held.kwh_per_year(), TYPICAL_HOUSE_KWH_PER_YEAR);

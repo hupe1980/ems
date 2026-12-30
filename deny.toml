@@ -63,7 +63,7 @@ ignore = [
     { id = "RUSTSEC-2026-0542", reason = "DataFusion object_store uses humantime. Revisit when MeterStore updates object_store." },
     { id = "RUSTSEC-2024-0436", reason = "Parquet 58 uses paste at compile time. Revisit when MeterStore updates Parquet." },
     # Revisit when Arrow changes its time dependency.
-    { id = "RUSTSEC-2026-0543", reason = "unmaintained, transitive via Apache Arrow under chronix; hems uses `time`" },
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, transitive via Apache Arrow under chronix; ems uses `time`" },
 ]
 
 [sources]

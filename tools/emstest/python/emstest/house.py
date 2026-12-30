@@ -301,6 +301,25 @@ class House:
     def load_kw(self, kw: float) -> None:
         self._native.set_load(_kw(kw, "load_kw"))
 
+    def silence(self, device: str) -> None:
+        """Cut the line to ``"meter"``, ``"inverter"`` or ``"battery"``.
+
+        Its reads and writes fail as behind a gateway that cannot reach it; the
+        household itself runs on, and the other devices answer. A limit still
+        has to be kept: see :meth:`answer`.
+        """
+        self._native.set_silent(self._unit(device), True)
+
+    def answer(self, device: str) -> None:
+        """Let a device cut off with :meth:`silence` answer again."""
+        self._native.set_silent(self._unit(device), False)
+
+    def _unit(self, device: str) -> int:
+        try:
+            return self.units[device]
+        except KeyError:
+            raise ValueError(f"no device {device!r}: {', '.join(self.units)}") from None
+
     @property
     def feed_in_cap_kw(self) -> float | None:
         """The most the household may export, judged on every step from when it is set.

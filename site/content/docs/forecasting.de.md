@@ -12,7 +12,7 @@ Das ems-Gateway prognostiziert für jede Viertelstunde der nächsten zwei Tage d
 | Eingabe | Wie das Gateway sie schätzt |
 |---|---|
 | PV-Anlage auf dem Dach | Sonnengeometrie, Einstrahlung, Modulausrichtung und -temperatur, Umwandlung und Kappung im Wechselrichter, dann eine Korrektur, die am eigenen Dach gelernt wird |
-| Haushaltslast | Viertelstundenhistorie nach Tagtyp gruppiert, mit einer Vorannahme bei wenigen Beobachtungen |
+| Haushaltslast | Die Viertelstunden der letzten acht Wochen, nach Aktualität und nach Tagtyp, mit einer Vorannahme bei wenigen Beobachtungen |
 | Verfügbarkeit des E-Autos | Ankunft, Abfahrt und Ladestand aus der Ladehistorie nach Wochentag, ersetzt durch frische Beobachtungen des Geräts |
 | Gebäudetemperatur | Ein thermisches Modell, angepasst an aussagekräftige Zeiträume mit Innen- und Außentemperatur und Heizdaten |
 
@@ -34,7 +34,7 @@ Die Neigung ist 0° für flach und 90° für senkrecht; der Azimut läuft im Uhr
 Das Modell aus dem Crate [renewables](https://crates.io/crates/renewables) verkettet:
 
 - den Sonnenstandsalgorithmus des NREL mit Refraktion, gemittelt über jede Viertelstunde;
-- die Aufteilung der Einstrahlung in Direkt- und Diffuslicht nach Erbs;
+- die Aufteilung der Einstrahlung in Direkt- und Diffuslicht nach DIRINT;
 - die Transposition nach Perez auf jede Fläche;
 - die Zelltemperatur nach Faiman;
 - die Verluste und die Wechselrichterkurve nach PVWatts.
@@ -53,6 +53,19 @@ Die gelernte Korrektur beschreibt den durchschnittlichen Tag; an einem bedeckten
 ### Leistungsverlust des Dachs erkennen {#detecting-a-loss-in-roof-performance}
 
 Eine langsamere Überwachung vergleicht die jüngste Leistung des Dachs mit einer längeren Basislinie. So lässt sich ein anhaltender Verlust erkennen, etwa durch Verschmutzung oder einen ausgefallenen String, den die adaptive Korrektur bereits aufgefangen hat. Ihre Einstrahlung ist modelliert, nicht gemessen; nimm eine Veränderung also als Anlass, die Anlage zu prüfen. Eine messtechnische Leistungsbewertung braucht einen unabhängigen Einstrahlungssensor und Zähler.
+
+## Haushaltsverbrauch {#household-demand}
+
+Das Gateway behält die Viertelstunden der letzten acht Wochen und mittelt zwei Sichten darauf:
+
+- alle Tage der letzten vier Wochen; das sind viele Messwerte, und sie folgen der Jahreszeit;
+- Tage gleichen Typs (Werktag, Samstag, Sonntag oder Feiertag) aus allen acht Wochen; so gleicht ein Sonntagmittag keinem Dienstagmittag.
+
+Jede Sicht nimmt die zwei Viertelstunden davor und danach hinzu, denn niemand kocht jeden Tag zur selben Minute Tee.
+
+Manche Veränderung ist schneller: Eine Familie kommt aus dem Urlaub zurück, oder ein Trockner läuft wochenlang. Das Gateway bewertet seine Prognose an jedem abgeschlossenen Tag gegen eine zweite, die nur auf den letzten vier Tagen beruht, und plant mit der, die in den letzten zwei Wochen besser war.
+
+An 61 gemessenen Haushaltsjahren aus Niedersachsen schlug das in 55 Fällen die beste einfache Vergleichsprognose des Haushalts. [Wie gemessen wurde](@/docs/simulation.de.md#score-the-forecast-on-metered-homes).
 
 ## Der erste Abend {#the-first-evening}
 
@@ -88,4 +101,4 @@ cargo run -p hemsd -- backtest --day summer --days 20
 
 Die ersten beiden Läufe verwenden dasselbe simulierte Wetter und denselben Haushalt; `--perfect-foresight` gibt dem Planer die tatsächlich eingetretenen Eingaben. Die Kostendifferenz ist das, was der Prognosefehler kostet, und die ungesteuerte Vergleichsbasis muss in beiden Läufen identisch sein. `backtest` bewertet das Prognoseband über 20 unabhängige Wetterrealisierungen. [Simulation und Auswertung](@/docs/simulation.de.md#one-day-cannot-answer-some-questions).
 
-Um die Lastprognose des Haushalts auf gemessenen Daten neben einfachen Vergleichsprognosen zu bewerten, nutze `hemsd benchmark`. [Bewertung der Haushaltsprognose](@/docs/simulation.de.md#household-forecast-score).
+Um die Lastprognose an den Werten deines eigenen Zählers neben einfachen Vergleichsprognosen zu bewerten, nutze `hemsd forecast-score`. [Die Prognose an gemessenen Haushalten bewerten](@/docs/simulation.de.md#score-the-forecast-on-metered-homes).

@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -151,6 +153,19 @@ def test_hemsd_holds_the_roofs_statutory_feed_in_cap(hemsd):
     house.assert_feed_in_cap_held()
 
 
+def test_hemsd_keeps_the_cap_while_the_grid_meter_is_silent(hemsd):
+    house, _, _ = hemsd
+    house.wait(10)
+    house.assert_export_at_most(FEED_IN_CAP_KW, within=60, hold=5)
+    house.silence("meter")
+    house.wait(60)  # past the age at which a reading still counts
+    house.feed_in_cap_kw = FEED_IN_CAP_KW
+    for sun in (3, 8, 5, 8):
+        house.sun_kw = sun
+        house.wait(15)
+    house.assert_feed_in_cap_held()
+
+
 def test_hemsd_acknowledges_a_limit_and_the_failsafe_values(hemsd):
     house, box, ship = hemsd
     box.watch(house).connect(ship, timeout=30)
@@ -160,3 +175,32 @@ def test_hemsd_acknowledges_a_limit_and_the_failsafe_values(hemsd):
     # Acknowledged is not taken: the meter has to agree.
     house.wait(20)
     house.assert_limits_taken()
+
+
+def test_a_box_nobody_approved_keeps_neither_the_steuerbox_nor_a_shutdown_waiting(hemsd):
+    """A device of the neighbour's, or a mistyped SKI: it may wait for minutes."""
+    _, box, ship = hemsd
+    refused = []
+
+    def wait_for_approval(stranger: et.Steuerbox) -> None:
+        try:
+            stranger.connect(ship, timeout=60)
+        except et.NotConnected as error:
+            refused.append(error)
+
+    with et.Steuerbox(accept_first=True) as first, et.Steuerbox(accept_first=True) as late:
+        waiting = [threading.Thread(target=wait_for_approval, args=(s,)) for s in (first, late)]
+        # hemsd listens a moment after it starts, so the box's own connect says when.
+        waiting[0].start()
+        time.sleep(5)
+        started = time.monotonic()
+        box.connect(ship, timeout=30)
+        assert box.limit(4.2).active
+        assert time.monotonic() - started < 10
+        box.close()
+        # The place is free again, and the next stranger takes nothing but a wait.
+        waiting[1].start()
+        time.sleep(5)
+    for thread in waiting:
+        thread.join(90)
+    assert len(refused) == 2, "neither was let in"

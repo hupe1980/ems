@@ -279,10 +279,13 @@ async fn get_mispel(
             StatusCode::NOT_FOUND.into_response()
         }
         // The request was well formed and the **registers** cannot support a
-        // settlement — a negative quantity, case A4 without its storage meter.
+        // settlement — a gap, a negative quantity, case A4 without its storage meter.
         // That is a fact about the record rather than about the question,
         // which is what `422` is for.
-        Err(e @ crate::export::MispelExportError::Arithmetic(_)) => {
+        Err(
+            e @ (crate::export::MispelExportError::Arithmetic(_)
+            | crate::export::MispelExportError::Incomplete { .. }),
+        ) => {
             tracing::warn!(error = %e, "a MiSpeL settlement was refused");
             explained(StatusCode::UNPROCESSABLE_ENTITY, &e)
         }

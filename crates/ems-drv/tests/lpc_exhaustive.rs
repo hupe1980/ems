@@ -4,12 +4,12 @@
 //! # Why breadth-first over an alphabet rather than random walks
 //!
 //! The exploration is exhaustive **up to bisimulation**, not a sample of paths.
-//! A random walk of two thousand steps sampled past a write-window defect for
-//! the life of the project; the first breadth-first run found it. Nothing here
-//! reads an absolute instant — every decision compares a *difference* against a
-//! constant — so two states whose differences agree are the same state, and the
-//! frontier is deduplicated on a fingerprint of exactly those differences,
-//! capped just past the largest constant any of them is compared with.
+//! A random walk of two thousand steps can sample past a write-window defect
+//! that a breadth-first run finds. Nothing here reads an absolute instant —
+//! every decision compares a *difference* against a constant — so two states
+//! whose differences agree are the same state, and the frontier is deduplicated
+//! on a fingerprint of exactly those differences, capped just past the largest
+//! constant any of them is compared with.
 //!
 //! The time grains land **on** each constant as well as either side of it,
 //! because a boundary the alphabet steps over is one no test can see: `[LPC-906]`

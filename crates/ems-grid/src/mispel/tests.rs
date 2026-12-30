@@ -243,14 +243,24 @@ fn plant(fall: PauschalFall, kwp: f64, kwh: f64) -> PauschalPlant {
     }
 }
 
+/// Every quarter hour of 2026: `given`, and idle ones around them.
+fn whole_year(given: &[QuarterHour]) -> Vec<QuarterHour> {
+    let mut given = given.iter().peekable();
+    let end = Slot::containing(time::macros::datetime!(2027-01-01 00:00:00 +01:00));
+    let start = Slot::containing(time::macros::datetime!(2026-01-01 00:00:00 +01:00));
+    (0..start.distance_to(end))
+        .map(|i| start.offset(i))
+        .map(|slot| {
+            given
+                .next_if(|q| q.slot == slot)
+                .copied()
+                .unwrap_or_else(|| QuarterHour::empty(slot))
+        })
+        .collect()
+}
+
 fn year_of(p: PauschalPlant) -> Pauschal {
-    pauschal_period(
-        p,
-        RULES,
-        PauschalPeriod::Year(2026),
-        &[q(0, 0.0, 0.0, 0.0, 0.0, 8.0)],
-    )
-    .unwrap()
+    pauschal_period(p, RULES, PauschalPeriod::Year(2026), &whole_year(&[])).unwrap()
 }
 
 #[test]
@@ -341,7 +351,7 @@ fn only_feed_in_above_the_threshold_and_at_non_negative_prices_is_settleable() {
         plant(PauschalFall::P1, 1.0, 10.0),
         RULES,
         PauschalPeriod::Year(2026),
-        &year,
+        &whole_year(&year),
     )
     .unwrap();
     assert_eq!(r.feed_in_at_non_negative_prices, dec(550.0), "(P7)");

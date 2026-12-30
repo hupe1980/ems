@@ -50,7 +50,7 @@ Ein `Asset` ist etwas hinter dem Netzanschlusspunkt mit einer Identität, einer 
 | `PvArray` | Sein Status nach § 9 EEG ist eine **Erklärung** über die Installation, keine Ableitung aus dem Typenschild. |
 | `FlexibleLoad` | `LoadKind::Shiftable` **trägt** das `Programme`, das die Last ausführen wird, Viertelstunde für Viertelstunde. |
 
-Die verschiebbare Last zeigt eine Tatsache, die das Typsystem verpflichtend macht. Das Programm einer Spülmaschine hat eine Form: zwei Kilowatt zum Aufheizen, zweihundert Watt zum Spülen, wieder zwei Kilowatt zum Trocknen. Ein Gerät, das Flexibilität ohne ihre Form anbietet, gibt einem Manager nichts, womit er arbeiten kann, deshalb ist die Form nicht optional.
+Eine verschiebbare Last muss die Form ihres Programms angeben, zum Beispiel zwei Kilowatt zum Aufheizen, zweihundert Watt zum Spülen und zwei Kilowatt zum Trocknen.
 
 ### Verdrahtung und Betriebsart sind verschiedene Fragen {#wiring-and-mode-are-different-questions}
 
@@ -72,7 +72,7 @@ flowchart TD
   R --> PV["Dach 9,8 kWp"]
 </pre>
 
-`Circuits` bilden einen Baum, dessen Wurzel der Netzanschluss ist. Der Wächter verengt das Intervall jeder Anlage um jede Grenze auf ihrem Weg zur Wurzel. Die Grenzen nach § 14a und § 9 EEG nutzen denselben Mechanismus: Sie sind Grenzen an der Wurzel. Ein Lastmanagement, das nur die Hauptsicherung kennt, löst entweder eine Unterverteilung aus oder lässt Kapazität ungenutzt.
+`Circuits` bilden einen Baum, dessen Wurzel der Netzanschluss ist. Der Wächter verengt das Intervall jeder Anlage um jede Grenze auf ihrem Weg zur Wurzel. Die Grenzen nach § 14a und § 9 EEG nutzen denselben Mechanismus: Sie sind Grenzen an der Wurzel.
 
 ## Hüllen: Jede Ebene verengt, keine erweitert {#envelopes-every-layer-narrows-nobody-widens}
 
@@ -86,9 +86,9 @@ flowchart LR
   D --> E["Gerät: was es<br/>tatsächlich annimmt"]
 </pre>
 
-Die Idee stammt von OpenEMS, dessen Scheduler jedem Controller ein Intervall übergibt, das spätere Controller nur verkleinern können. Eine `Envelope` hat einen `floor` und eine `ceiling`, die beide negativ sein dürfen. Ein **leeres** Intervall ist ein gültiges Ergebnis und kein Fehler: Es bedeutet, dass zwei Regeln nicht gleichzeitig erfüllbar sind. `Envelope::resolve` behält dann die Obergrenze, weil das Überschreiten einer Netzgrenze schlimmer ist als das Unterschreiten einer Untergrenze.
+Eine `Envelope` hat einen `floor` und eine `ceiling`, die beide negativ sein dürfen. Ein **leeres** Intervall ist ein gültiges Ergebnis und kein Fehler: Es bedeutet, dass zwei Regeln nicht gleichzeitig erfüllbar sind. `Envelope::resolve` behält dann die Obergrenze, weil das Überschreiten einer Netzgrenze schlimmer ist als das Unterschreiten einer Untergrenze.
 
-Die Netzgrenze einzuhalten ist damit eine Schnittmenge von Intervallen und kein Codepfad, an den jemand denken muss. [Der Wächter](@/docs/architecture.de.md#the-guard)
+[Der Wächter](@/docs/architecture.de.md#the-guard)
 
 ## Ein Befehl kann nicht ohne Grund existieren {#a-command-cannot-exist-without-a-reason}
 
@@ -113,7 +113,7 @@ Die Konstruktoren der Einheiten sind unfehlbar und günstig und prüfen Endlichk
 
 `ems-core::thermal` modelliert das Haus als RC-Netzwerk mit zwei Massen: einen Luftknoten mit einer Zeitkonstante von etwa dreizehn Minuten und einen Bauteilknoten, dessen Zeitkonstante in Tagen gemessen wird. Die Bausubstanz speichert meist ein Mehrfaches dessen, was der Batteriespeicher des Haushalts speichert, und das kostenlos.
 
-Das Modell wird mit einem **exakten Halteglied nullter Ordnung** fortgeschrieben, mit Koeffizienten aus einer Matrixexponentialfunktion, nicht mit dem expliziten Euler-Verfahren. Bei einem Viertelstundenschritt bekommt das explizite Euler-Verfahren das Vorzeichen des schnellen Eigenwerts falsch, macht die Eingangsverstärkung 64 % zu groß und ist nur bedingt stabil. Der exakte Schritt ist bei jeder Schrittweite stabil, fügt unter den Annahmen, die ein Viertelstundenplan ohnehin trifft, keinen Diskretisierungsfehler hinzu und bleibt linear in der Wärmezufuhr, sodass der Planer ein lineares Programm bleibt. [Wärmemodell des Planers](@/docs/optimizer.de.md#the-building-is-discretised-exactly-not-by-explicit-euler)
+Das Modell wird mit einem **exakten Halteglied nullter Ordnung** fortgeschrieben, mit Koeffizienten aus einer Matrixexponentialfunktion. Der Schritt ist bei jeder Schrittweite stabil und bleibt linear in der Wärmezufuhr, sodass der Planer ihn direkt verwenden kann. [Wärmemodell des Planers](@/docs/optimizer.de.md#the-building-is-discretised-exactly)
 
 Dasselbe `Rc2Discrete` dient dem Planer, der regelbasierten Vergleichsbasis und dem Simulator. Mit einem einzigen Modell können Plan und simuliertes Haus nicht aus numerischen Gründen über die Physik uneins sein.
 
@@ -121,9 +121,7 @@ Dasselbe `Rc2Discrete` dient dem Planer, der regelbasierten Vergleichsbasis und 
 
 Das Modell hat zwei weitere Parameter, die beide zusammen mit der Bausubstanz aus den eigenen Aufzeichnungen des Haushalts bestimmt werden: eine effektive **solare Apertur** (Sonne durch die Verglasung) und einen konstanten **inneren Wärmegewinn** (Menschen, Kochen und jede elektrische Last, die am Ende zu Wärme wird).
 
-Es sind Effekte erster Ordnung. Das durchschnittliche deutsche Einfamilienhaus als Archetyp verliert `(21 − T_out) / 6` kW, also 2,7 kW bei 5 °C Außentemperatur. Ein klarer Märzmittag bringt etwa 550 W/m² auf eine senkrechte, nach Süden ausgerichtete Fläche; durch 4,5 m² Apertur sind das 2,5 kW, und die inneren Gewinne fügen weitere 0,45 kW hinzu. **An den Tagen, an denen sich ein Heizplan am meisten lohnt, übersteigt die kostenlose Wärme den Bedarf**, und im Januar deckt sie etwa die Hälfte davon. Ein Plan, der sie ignoriert, würde einen Raum heizen, den die Sonne schon wärmt, und die Komfortstrafe für das Überschwingen zahlen.
-
-Sie einzubeziehen kostet das lineare Programm nichts: Kostenlose Wärme ist eine bekannte Konstante je Zeitscheibe und keine Entscheidung, also ein Versatz auf der rechten Seite der Zustandsgleichung.
+An einem klaren Märzmittag können Sonne und innere Gewinne den Wärmeverlust eines durchschnittlichen Hauses übersteigen, und im Januar decken sie etwa die Hälfte davon. Der Plan zählt sie deshalb mit, bevor er heizt.
 
 ## Alles nimmt die Zeit als Parameter {#everything-takes-time-as-a-parameter}
 

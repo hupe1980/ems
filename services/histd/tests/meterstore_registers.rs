@@ -191,7 +191,7 @@ async fn settlement_reads_the_commissioned_month_at_each_cutoff() {
             .unwrap()
         };
         let actual = export("meter").await;
-        assert_eq!(actual["complete"], true);
+        assert_eq!(actual["quarter_hours"], 2_880);
         let reference = export("reference").await;
         let expected = reference["figures"]["abgrenzung"].as_object().unwrap();
         for (key, value) in expected {

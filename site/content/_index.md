@@ -146,8 +146,8 @@ q = "How do I test a home energy manager with ems?"
 a = "Install emstest with pip install emstest. It runs a simulated household (PV inverter, battery and grid meter over SunSpec Modbus TCP) and a § 14a Steuerbox that sends limits over EEBUS LPC. pytest then asserts what any HEMS does with them, ems's own gateway or another."
 
 [[extra.faq]]
-q = "Does ems work with evcc?"
-a = "emstest runs evcc in a container against its simulated household and Steuerbox. evcc 0.321.0 acknowledges a § 14a limit, brings its loadpoint under it within one control cycle, accepts the failsafe values and falls back to them when the box goes silent. The interoperability page shows each step."
+q = "How does evcc handle a § 14a limit?"
+a = "evcc 0.321.0 acknowledges a § 14a limit, brings its loadpoint under it within one control cycle, accepts the failsafe values and falls back to them when the box goes silent. emstest runs it in a container against a simulated household and Steuerbox; the interoperability page shows each step."
 
 [[extra.faq]]
 q = "How much solar power may a new roof feed in from 2027?"

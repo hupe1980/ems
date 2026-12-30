@@ -152,7 +152,7 @@ impl PriceStack {
 
     /// The quarter hours in which § 51 EEG takes the support to zero.
     ///
-    /// Fewer than [`Self::negative_price_slots`]: the rule does not reach every
+    /// Fewer than those with a negative price: the rule does not reach every
     /// plant, and a household with nothing to lose loses nothing.
     #[must_use]
     pub fn unpaid_slots(&self, tariff: &Tariff) -> usize {
@@ -185,38 +185,6 @@ impl PriceStack {
         let mut sorted: Vec<&SlotPrice> = self.slots.iter().collect();
         sorted.sort_by(|a, b| a.import_ct.cmp(&b.import_ct).then(a.slot.cmp(&b.slot)));
         sorted.into_iter().take(count).collect()
-    }
-
-    /// The quarter hours where feeding in earns nothing (§ 51 EEG).
-    #[must_use]
-    pub fn negative_price_slots(&self) -> Vec<Slot> {
-        self.slots
-            .iter()
-            .filter(|p| p.negative_price_hour)
-            .map(|p| p.slot)
-            .collect()
-    }
-
-    /// The spread between the dearest and cheapest slot, ct/kWh.
-    ///
-    /// The number that decides whether charging a battery from the grid pays at
-    /// all: it has to cover the round-trip losses and the wear before anything
-    /// is left over.
-    #[must_use]
-    pub fn spread_ct(&self) -> Decimal {
-        let max = self
-            .slots
-            .iter()
-            .map(|p| p.import_ct)
-            .max()
-            .unwrap_or(Decimal::ZERO);
-        let min = self
-            .slots
-            .iter()
-            .map(|p| p.import_ct)
-            .min()
-            .unwrap_or(Decimal::ZERO);
-        max - min
     }
 }
 
@@ -504,8 +472,6 @@ mod tests {
             cheapest[0].slot,
             Slot::containing(base + time::Duration::minutes(105))
         );
-        // 20 ct down to 6 ct is 14 ct of spread, grossed up by VAT.
-        assert_eq!(stack.spread_ct(), Decimal::new(1666, 2));
     }
 
     #[test]

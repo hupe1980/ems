@@ -389,6 +389,43 @@ fn a_steuerbox_discovers_the_box_and_writes_a_limit_that_reaches_the_guard() {
     );
 }
 
+/// A limit with a duration ends, and the planner is told when: `[LPC-909]`.
+#[test]
+fn a_timed_limit_over_the_wire_says_when_it_ends() {
+    let mut wire = Wire::new();
+    wire.open(0);
+    wire.settle(0);
+    for second in [1_i64, 2, 3, 60, 61] {
+        wire.tick(second);
+    }
+    let device = wire
+        .guard
+        .peers()
+        .next()
+        .expect("the household is attached")
+        .device
+        .clone();
+    wire.guard
+        .require(
+            &device,
+            Direction::Consumption,
+            Some(LimitWrite::active_for(
+                4_200.0,
+                StdDuration::from_secs(1_800),
+            )),
+        )
+        .expect("a finite, non-negative limit");
+    wire.tick(62);
+    wire.tick(63);
+
+    assert_eq!(wire.box_driver.ceiling(), Some(Power::from_kw(4.2)));
+    let ends = wire.box_driver.limit_ends_at().expect("a limit that ends");
+    assert!(
+        (ends - at(62 + 1_800)).abs() <= time::Duration::seconds(2),
+        "{ends}"
+    );
+}
+
 #[test]
 fn a_dropped_session_does_not_by_itself_restrain_the_household() {
     // A TCP reset is not a lost Energy Guard. `[LPC-911]` times the failsafe by
@@ -465,10 +502,8 @@ fn the_connection_points_curtailment_factor_reaches_the_box() {
     // Monitoring Appliance and reads it — it never writes one, because the
     // factor is set by whoever configures the connection.
     //
-    // The chain this closes had no live end at all: `GridLimits::mgcp_factor`
-    // was a field the guard already folded into § 9 EEG's ceiling, and nothing
-    // in any driver could ever set it. The documented "smaller of the statutory
-    // cap and the EEBUS factor" was a minimum over one arm.
+    // It feeds `GridLimits::mgcp_factor`, which the guard folds into § 9 EEG's
+    // ceiling as the smaller of the statutory cap and this factor.
     let mut wire = Wire::new();
     wire.open(0);
     wire.settle(0);

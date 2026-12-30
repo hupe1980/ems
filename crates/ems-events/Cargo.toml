@@ -11,11 +11,11 @@ license.workspace    = true
 repository.workspace = true
 homepage.workspace   = true
 # Older than the platform's own toolchain on purpose: a receiver building its
-# own service against EMS should not have to track it (umbrella EMS-07).
+# own service against EMS should not have to track it.
 rust-version = "1.85"
 
-# SR-176: with default features the catalogue resolves no other package and
-# builds without the standard library. Payload types are opt-in.
+# With default features the catalogue resolves no other package and builds
+# without the standard library. Payload types are opt-in.
 [features]
 default  = []
 ## Typed payloads that have no domain-crate home (`departure`).

@@ -5,7 +5,7 @@ By opening a pull request, you license your contribution under the [Platform Con
 ## Before you open a pull request
 
 ```sh
-just ci      # format, lint, purity, tests, guards, deny, docs
+just ci      # portal build, format, lint, purity, tests, guards, packaging, deny, docs (needs Node)
 ```
 
 `just test` needs `EMS_TEST_POSTGRES` or a container runtime. Run the focused tests for what you changed first, then `just ci`.

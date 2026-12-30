@@ -41,12 +41,12 @@
 //! from the box would throw its own driver off the first. What the box already
 //! knows about a configured device — heard or silent — is the answer.
 
-use std::collections::BTreeSet;
-use std::net::IpAddr;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use ems_core::asset::Fallgruppe;
-use ems_core::prelude::{Asset, AssetId, Site};
+use ems_core::prelude::{Asset, AssetId, Power, Site};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -201,6 +201,83 @@ pub struct Handover {
     /// Each steuerbare Verbrauchseinrichtung, as the network operator's
     /// registration asks for it.
     pub devices: Vec<Device>,
+    /// How each heat pump is reached, and what crosses that connection. The
+    /// ESanMV asks a subsidised one for an interface that carries the § 14a
+    /// limit and its status and feedback `[ESanMV Anlage 6 Nr. 6.3]`.
+    pub heat_pumps: Vec<HeatPumpLink>,
+}
+
+/// A heat pump's connection to this box.
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
+pub struct HeatPumpLink {
+    /// The asset.
+    pub asset: String,
+    /// What the household calls it.
+    pub label: String,
+    /// What the connection carries.
+    pub path: HeatPumpPath,
+    /// The limit it last confirmed, watts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_w: Option<f64>,
+    /// When, RFC 3339.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<String>,
+}
+
+/// What crosses a heat pump's connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeatPumpPath {
+    /// EEBUS LPC: a limit in watts, its status and its confirmation.
+    EebusLimit,
+    /// EEBUS OHPCF: the compressor is started and stopped, no limit in watts.
+    EebusProcess,
+    /// Modbus registers: operating modes, no limit in watts.
+    Modbus,
+    /// No driver speaks for it.
+    None,
+}
+
+/// The heat pumps of `site`, each with how `commissioning` reaches it.
+fn heat_pumps(
+    site: &Site,
+    commissioning: &Commissioning,
+    confirmed: &BTreeMap<AssetId, (Power, OffsetDateTime)>,
+) -> Vec<HeatPumpLink> {
+    use ems_core::asset::HeatPumpControl;
+    site.assets
+        .iter()
+        .filter_map(|asset| {
+            let Asset::HeatPump(pump) = asset else {
+                return None;
+            };
+            let id = asset.id();
+            let path = if commissioning.eebus.iter().any(|(a, _)| a == id) {
+                match pump.control {
+                    HeatPumpControl::PowerCeiling => HeatPumpPath::EebusLimit,
+                    HeatPumpControl::Compressor => HeatPumpPath::EebusProcess,
+                    // Modes are not something the EEBUS driver writes.
+                    HeatPumpControl::SgReady | HeatPumpControl::OperationModes => {
+                        HeatPumpPath::None
+                    }
+                }
+            } else if commissioning.modbus.iter().any(|(a, _)| a == id) {
+                HeatPumpPath::Modbus
+            } else {
+                HeatPumpPath::None
+            };
+            let last = confirmed
+                .get(id)
+                .filter(|_| path == HeatPumpPath::EebusLimit);
+            Some(HeatPumpLink {
+                asset: id.to_string(),
+                label: label(asset),
+                path,
+                confirmed_w: last.map(|(power, _)| power.get()),
+                confirmed_at: last.map(|(_, at)| rfc3339(*at)),
+            })
+        })
+        .collect()
 }
 
 /// One steuerbare Verbrauchseinrichtung.
@@ -233,6 +310,7 @@ pub fn sheet(
     fingerprint: Option<&str>,
     https_fingerprint: Option<&str>,
     commissioning: &Commissioning,
+    confirmed: &BTreeMap<AssetId, (Power, OffsetDateTime)>,
 ) -> Handover {
     use ems_grid::para14a::{ControlMode, MINDESTLEISTUNG, minimum_power};
     let classified = ems_grid::classify_at(&site.assets, now);
@@ -272,6 +350,7 @@ pub fn sheet(
             .max(MINDESTLEISTUNG)
             .get(),
         devices,
+        heat_pumps: heat_pumps(site, commissioning, confirmed),
     }
 }
 
@@ -943,8 +1022,8 @@ fn ship_nodes(
             brand: node.record.brand.as_deref().map(printable),
             device_type: node.record.device_type.as_deref().map(printable),
             model: node.record.model.as_deref().map(printable),
-            addresses: node.addresses.iter().map(ToString::to_string).collect(),
-            port: Some(node.port),
+            addresses: node.addresses.iter().map(|a| a.ip().to_string()).collect(),
+            port: node.addresses.first().map(SocketAddr::port),
         });
     }
     for (asset, ski) in &commissioning.eebus {
@@ -990,6 +1069,92 @@ fn rfc3339(at: OffsetDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a limit over EEBUS carries what the ESanMV asks for; the page says
+    /// so for each connection, and shows what the unit last confirmed.
+    #[test]
+    fn a_heat_pump_is_shown_with_what_its_connection_carries() {
+        use ems_core::asset::HeatPumpControl;
+        let link = |control, eebus: bool, modbus: bool, answered: bool| {
+            let mut config = crate::HouseholdConfig::default();
+            config.heat_pump.as_mut().expect("a heat pump").control = control;
+            let site = crate::Household::build(&config).unwrap().site;
+            let pump = site
+                .assets
+                .iter()
+                .find(|a| matches!(a, Asset::HeatPump(_)))
+                .expect("a heat pump")
+                .id()
+                .clone();
+            let commissioning = Commissioning {
+                eebus: eebus
+                    .then(|| (pump.clone(), "ab".into()))
+                    .into_iter()
+                    .collect(),
+                modbus: modbus
+                    .then(|| (pump.clone(), "h:502".into()))
+                    .into_iter()
+                    .collect(),
+                ..Commissioning::default()
+            };
+            let confirmed: BTreeMap<_, _> = answered
+                .then(|| (pump, (Power::from_kw(4.2), OffsetDateTime::UNIX_EPOCH)))
+                .into_iter()
+                .collect();
+            let mut links = heat_pumps(&site, &commissioning, &confirmed);
+            assert_eq!(links.len(), 1);
+            let link = links.remove(0);
+            (link.path, link.confirmed_w)
+        };
+        for (control, eebus, modbus, path, confirmed) in [
+            (
+                HeatPumpControl::PowerCeiling,
+                true,
+                false,
+                HeatPumpPath::EebusLimit,
+                Some(4_200.0),
+            ),
+            (
+                HeatPumpControl::Compressor,
+                true,
+                false,
+                HeatPumpPath::EebusProcess,
+                None,
+            ),
+            (
+                HeatPumpControl::SgReady,
+                false,
+                true,
+                HeatPumpPath::Modbus,
+                None,
+            ),
+            (
+                HeatPumpControl::PowerCeiling,
+                false,
+                true,
+                HeatPumpPath::Modbus,
+                None,
+            ),
+            (
+                HeatPumpControl::PowerCeiling,
+                false,
+                false,
+                HeatPumpPath::None,
+                None,
+            ),
+        ] {
+            assert_eq!(
+                link(control, eebus, modbus, true),
+                (path, confirmed),
+                "{control:?}"
+            );
+        }
+        assert_eq!(
+            link(HeatPumpControl::PowerCeiling, true, false, false),
+            (HeatPumpPath::EebusLimit, None),
+            "a limit nobody answered is not shown as confirmed"
+        );
+    }
 
     /// A record for a house with six controllable devices, about as much as a
     /// household's connection carries.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import http.server
 import re
@@ -173,7 +174,7 @@ JEEBUS_LOG = "\n".join(
     [
         _MAIN + "Initial Limit: 1.2E7 W, active for PT2H",
         _MAIN + "Event LIMIT_DEACTIVATED was fired resulting in State: CONTROLLED; "
-        "Active LPC limit: 1.2E7 W, active for PT2H",
+        "Active LPC limit: null",
         _MAIN + "Event ACTIVE_LIMIT_RECEIVED was fired resulting in State: LIMITED; "
         "Active LPC limit: 4200.0 W, active for PT1M30S",
     ]
@@ -184,11 +185,15 @@ def test_jeebus_reports_its_last_lpc_event():
     seen = jeebus_observation(JEEBUS_LOG)
     assert seen.limited is True and seen.limit_kw == pytest.approx(4.2)
     assert seen.grid_kw is None and seen.offered_kw is None, "it reads no household"
-    lifted = JEEBUS_LOG.replace(
-        "LIMITED; Active LPC limit: 4200.0", "CONTROLLED; Active LPC limit: 1.2E7"
+    lifted = JEEBUS_LOG + (
+        "\nEvent LIMIT_DEACTIVATED was fired resulting in State: CONTROLLED; Active LPC limit: null"
     )
     assert jeebus_observation(lifted).limited is False
     assert jeebus_observation(lifted).limit_kw is None
+    feed_in = JEEBUS_LOG + (
+        "\nEvent LIMIT_DEACTIVATED was fired resulting in State: CONTROLLED; Active LPP limit: null"
+    )
+    assert jeebus_observation(feed_in).limited is True, "the feed-in side says nothing about it"
 
 
 def test_jeebus_before_its_first_event_shows_nothing():
@@ -197,7 +202,7 @@ def test_jeebus_before_its_first_event_shows_nothing():
 
 
 class _Unreachable:
-    """A peer whose handshake fails, as jEEBus's does against rustls."""
+    """A peer whose handshake fails."""
 
     name, version = "jEEBus", "1.1.0"
     box = None
@@ -220,6 +225,22 @@ def test_a_peer_without_a_session_gets_one_row_saying_why():
     assert row.step == "connection" and row.outcome == "failed"
     assert row.observed == "no SHIP session: the TLS handshake fails (no cipher suite in common)"
     assert not record.passed
+
+
+@pytest.mark.parametrize(
+    ("limited", "kw", "verdict"),
+    [
+        (None, None, None),
+        (False, None, False),
+        (True, None, None),
+        (True, 4.2, True),
+        (True, 5, False),
+    ],
+)
+def test_an_unlimited_peer_is_waited_for_and_an_unreadable_one_is_not(limited, kw, verdict):
+    seen = jeebus_observation("")
+    seen = dataclasses.replace(seen, limited=limited, limit_kw=kw)
+    assert interop._limited_at(4.2)(seen) is verdict
 
 
 def test_every_peer_is_built_from_pinned_inputs():

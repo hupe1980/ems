@@ -15,11 +15,10 @@
 //! # A request that would be altered is refused
 //!
 //! A [`Request`] exists only when it is valid: a read of 1–125 registers, a
-//! write of 1–123, no range past address 65535. This module used to shorten a
-//! read that asked for more and to saturate a write's byte count, so the device
-//! received a different request from the one the driver made — for a setpoint
-//! write, half a value or a misaligned one. Now the driver gets an error that
-//! names the function, the count and the limit, and nothing reaches the wire.
+//! write of 1–123, no range past address 65535. Shortening one that asks for more
+//! would send the device a different request from the one the driver made — for a
+//! setpoint write, half a value or a misaligned one. The driver gets an error
+//! that names the function, the count and the limit, and nothing reaches the wire.
 //!
 //! # A reply is matched, not assumed
 //!

@@ -766,8 +766,7 @@ mod tests {
     #[test]
     fn a_map_with_no_points_is_refused_at_construction() {
         // It would connect, poll nothing, and report a device that is perfectly
-        // reachable and says nothing — which is the shape of defect this
-        // workspace keeps finding in itself.
+        // reachable and says nothing.
         let err = Registers::new(asset(), 1, Cadence::default(), Vec::new())
             .expect_err("a map with no points is not a map");
         assert!(matches!(err, DriverError::Unsupported(_)), "{err}");

@@ -498,17 +498,10 @@ fn check_notes(root: &Path) -> Result<()> {
 /// define.
 ///
 /// A note that describes what exists is a map, and a map naming a road that was
-/// renamed is worse than one that leaves it out. Three of these were found by
-/// hand in one pass: an `ARCHITECTURE.md` row marked ✅ that named a
-/// `TariffId` catalogue which does not exist and is still an open question in
-/// `ROADMAP.md`; `GRID_RULES.md` describing the § 14a evidence flag as a variant
-/// when it is a predicate; and `HEMSD.md` carrying an `obsd` summary field under
-/// a name the decision log had already recorded as renamed.
+/// renamed is worse than one that leaves it out.
 ///
 /// The corpus is `crates/` and `services/` — **not** `xtask/`. Including this
-/// file made the guard blind to any defect its own doc comment described: the
-/// first version quoted the renamed field by name, so the corpus contained it
-/// and the reintroduced defect passed.
+/// file would make the guard blind to any name its own doc comments quote.
 ///
 /// **Snake-case only**, and that is the whole of the precision. A field or a
 /// function is almost always this workspace's own and is exactly what gets
@@ -600,9 +593,7 @@ fn stale_names(root: &Path, wrong: &mut Vec<String>) -> Result<usize> {
 /// Fenced blocks are removed first. Splitting the whole document on the backtick
 /// and taking alternate spans is the obvious reading and it is wrong: a ``` fence
 /// is three of them, so one code block inverts the parity and every inline span
-/// after it is read as prose. The first draft checked whatever happened to fall
-/// on the right side of the first fence — it passed on a document where the
-/// defect this guard exists for had been put back by hand.
+/// after it is read as prose.
 fn backticked_snake_case(text: &str) -> Vec<String> {
     let mut prose = String::with_capacity(text.len());
     let mut fenced = false;
@@ -1431,7 +1422,7 @@ catalogue! {
 
     #[test]
     fn a_type_only_a_test_names_has_no_sender() {
-        // SR-173: the way `site.plan.published` survived for months.
+        // SR-173: a type only a fixture names is never sent.
         let sender = "out.push(ems_events::DEVICE_LOST);";
         assert_eq!(unsent_types(CATALOGUE, &[sender]), ["SITE_PLAN_PUBLISHED"]);
         assert!(unsent_types(CATALOGUE, &[sender, "SITE_PLAN_PUBLISHED"]).is_empty());

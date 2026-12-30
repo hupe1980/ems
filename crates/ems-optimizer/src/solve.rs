@@ -67,14 +67,14 @@
 //! non-negative variables whose difference the balance fixes, so adding the same
 //! watt to both is always feasible and the objective charges `import − export`
 //! for it. Where that is negative — a deeply negative quarter hour, a legacy
-//! feed-in tariff above retail — the plan used to report a household importing
-//! its whole load *and* exporting its whole roof at once and book the spread as
-//! revenue. No inequality implies `g_in · g_out = 0`, so the direction is a
+//! feed-in tariff above retail — an unconstrained plan imports the whole load
+//! *and* exports the whole roof at once and books the spread as revenue. No inequality implies `g_in · g_out = 0`, so the direction is a
 //! binary; `direction_binary` declares one only in the slots that could pay for
 //! the round trip, which on a modern tariff is none of them.
 
 use ems_core::prelude::{
-    AssetId, AssetTarget, Envelope, Plan, PlanId, Power, SlotPlan, ThermalMode,
+    AssetId, AssetTarget, Envelope, Inventory, Plan, PlanId, Power, SlotPlan, ThermalMode,
+    ThermalState,
 };
 use good_lp::constraint::ConstraintReference;
 use good_lp::{
@@ -119,6 +119,15 @@ const DUAL_OBJECTIVE_SCALE: f64 = 1e5;
 /// wrong does not make the model infeasible — it silently rescales one term
 /// against another, and the plan quietly stops caring about whichever term lost.
 const SLOT_KWH_PER_W: f64 = DT_HOURS / 1000.0;
+
+/// What it weighs to be short of the battery's reserve, per slot.
+///
+/// Per kilowatt-hour, and as much for the whole shortfall where that is smaller:
+/// a pack its standby draw has taken a few watt-hours under would otherwise cost
+/// less than the relative gap the solver may stop at, and never be topped up.
+/// A price rather than a bound, because a bound would leave the house without a
+/// plan until the pack is back.
+const RESERVE_EUR_PER_SLOT: f64 = 1.0;
 
 /// Why a plan could not be produced.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -245,6 +254,8 @@ pub struct Flows {
     pub dhw_stored: ems_core::prelude::Energy,
     /// Indoor air temperature at the end of the slot, °C.
     pub indoor_c: f64,
+    /// Temperature of the walls at the end of the slot, °C.
+    pub mass_c: f64,
     /// Kelvin outside the comfort band in this slot — what the plan decided the
     /// household could put up with, and the number to show them before it does.
     pub discomfort_k: f64,
@@ -287,21 +298,10 @@ pub struct Solved {
     pub commitment: crate::model::Commitment,
 }
 
-// There is deliberately no `Solved::service_is_at_risk` here, and the absence is
-// a decision rather than an omission.
-//
-// It existed, and it read the plan's own predicted shortfall to decide whether
-// the household was worth planning against three futures. Measured, it **never
-// fires**: on the reference evening the median plan expects to make the target,
-// the weather disappoints, and by then it is too late. A plan that has looked
-// only at the median cannot know it is at risk — asking it is asking the wrong
-// oracle. `EvSession::tightness` is the replacement, because it is a property of
-// the *session* and needs no solve at all.
-//
-// Keeping the method would leave a public API whose documentation recommended
-// the thing this project measured and rejected. `Solved::unmet_charge` and
-// `Solved::unmet_hot_water` are still there for a caller that wants to *report*
-// a shortfall, which is the honest use.
+// There is deliberately no `Solved::service_is_at_risk`. `EvSession::tightness`
+// decides this: a median plan cannot know it is at risk. `Solved::unmet_charge`
+// and `Solved::unmet_hot_water` are for a caller that wants to *report* a
+// shortfall.
 
 /// Solve `problem` and turn the result into a [`Plan`].
 ///
@@ -609,6 +609,8 @@ struct Vars<'a> {
     b_ch: &'a [Variable],
     b_dis: &'a [Variable],
     b_e: &'a [Variable],
+    /// Missing from the household's reserve. Empty unless the pack starts below it.
+    b_short: &'a [Variable],
     ev: &'a [Variable],
     /// `1` while the charge point is delivering on every conductor it has. A
     /// charge point below 6 A is not charging slowly, it is idle, so its power is
@@ -671,6 +673,7 @@ struct Variables {
     b_ch: Vec<Variable>,
     b_dis: Vec<Variable>,
     b_e: Vec<Variable>,
+    b_short: Vec<Variable>,
     ev: Vec<Variable>,
     ev_on: Vec<Variable>,
     ev_e: Vec<Variable>,
@@ -704,6 +707,7 @@ impl Variables {
             b_ch: &self.b_ch,
             b_dis: &self.b_dis,
             b_e: &self.b_e,
+            b_short: &self.b_short,
             ev: &self.ev,
             ev_on: &self.ev_on,
             ev_e: &self.ev_e,
@@ -795,11 +799,10 @@ fn build_variables(
     // of the conditional value at risk. ζ is free: at the optimum it is the
     // value at risk itself, which can be any sign.
     //
-    // Declared **only** where the tail carries weight. A risk-neutral solve then
-    // hands the backend exactly the model it had before any of this existed —
-    // no free unbounded column, no dead rows — which is what makes
-    // `Risk::deterministic` a comparison against the old planner rather than
-    // against a differently-conditioned one.
+    // Declared **only** where the tail carries weight. A risk-neutral solve
+    // gets the model without these columns — no free unbounded column, no dead
+    // rows — which is what makes `Risk::deterministic` a comparison against the
+    // plain planner rather than against a differently-conditioned one.
     let risk = (problem.risk.tail_weight() > 0.0).then(|| RiskVars {
         zeta: vars.add(variable()),
         tail: futures
@@ -819,8 +822,7 @@ struct SharedBinaries {
     ///
     /// One refrigerant circuit and one reversing valve: a unit heats or cools
     /// and cannot do both, and this is the only thing in the model that says so.
-    /// Pinned to zero for a heating-only unit, so a household that cannot cool
-    /// hands the backend exactly the model it had before cooling existed.
+    /// Pinned to zero for a heating-only unit.
     cool_on: Vec<Variable>,
     sh_start: Vec<Vec<Variable>>,
     sh_short: Vec<Variable>,
@@ -899,6 +901,7 @@ fn recourse_variables(
         b_ch: Vec::with_capacity(n),
         b_dis: Vec::with_capacity(n),
         b_e: Vec::with_capacity(n),
+        b_short: Vec::new(),
         ev: Vec::with_capacity(n),
         ev_on: Vec::with_capacity(n),
         ev_e: Vec::with_capacity(n),
@@ -950,10 +953,8 @@ fn recourse_variables(
         // **Not declared at all** where there is no community, rather than
         // declared and pinned to zero. A pinned column is not free: it changes
         // the order the backend sees the model in, and the reference winter day
-        // came back a cent different for it. A household outside a community
-        // gets the model byte for byte as it was before § 42c existed, which is
-        // what makes every figure measured before this still a figure about the
-        // same planner.
+        // comes back a cent different for it. A household outside a community
+        // gets the model without these columns.
         if has_sharing {
             v.shared
                 .push(vars.add(variable().min(0.0).max(problem.community_share_at(k))));
@@ -976,17 +977,17 @@ fn recourse_variables(
 
         let (charge_max, discharge_max, floor, ceiling) =
             problem.battery.map_or((0.0, 0.0, 0.0, 0.0), |b| {
-                (
-                    b.max_charge.get(),
-                    b.max_discharge.get(),
-                    b.floor_energy().get(),
-                    b.ceiling_energy().get(),
-                )
+                let (floor, ceiling) = b.energy_band();
+                (b.max_charge.get(), b.max_discharge.get(), floor, ceiling)
             });
         v.b_ch.push(vars.add(variable().min(0.0).max(charge_max)));
         v.b_dis
             .push(vars.add(variable().min(0.0).max(discharge_max)));
         v.b_e.push(vars.add(variable().min(floor).max(ceiling)));
+        let missing = problem.battery.map_or(0.0, |b| b.missing_from_reserve());
+        if missing > 0.0 {
+            v.b_short.push(vars.add(variable().min(0.0).max(missing)));
+        }
 
         charge_point_variables(problem, vars, &mut v);
         v.ev_on.push(shared.ev_on[k]);
@@ -1134,8 +1135,7 @@ fn direction_binary(
 ///
 /// So it is a binary — one per slot per future, and **only** for a household
 /// that asked for it. A battery that may take grid energy gets the model
-/// unchanged, which is every household in the reference set and is what keeps
-/// their figures comparable with the ones measured before this existed.
+/// without this column.
 fn charge_source_binary(
     problem: &Problem<'_>,
     vars: &mut ProblemVariables,
@@ -1156,6 +1156,21 @@ fn charge_source_binary(
     })
 }
 
+/// Whether running a kilowatt-hour in and out of the pack at once could gain
+/// anything: its loss, at the most the horizon pays to be rid of energy, against
+/// the wear of both legs.
+fn burning_pays(problem: &Problem<'_>, b: &crate::model::BatteryModel) -> bool {
+    let round_trip = b.efficiency_charge * b.efficiency_discharge;
+    let disposal = (0..problem.horizon.len)
+        .map(|k| {
+            let (import, export) = connection_prices(problem, k);
+            (-import).max(-export)
+        })
+        .fold(problem.curtailment_penalty_eur_per_kwh, f64::max);
+    let wear = b.degradation_eur_per_kwh / 2.0 * (1.0 + round_trip);
+    wear <= (1.0 - round_trip) * disposal
+}
+
 /// Which way the pack is running in slot `k`, per future.
 ///
 /// `1` charging, `0` discharging. **One pack cannot do both**: charging X and
@@ -1167,15 +1182,17 @@ fn charge_source_binary(
 /// physics rather than a commitment, and a bright afternoon fills a pack where a
 /// dull one empties it.
 ///
-/// `None` where the question cannot arise — no battery, or a pack that can only
-/// go one way — so a household without one hands the backend the model it had.
+/// `None` where the question cannot arise: no battery, a pack that can only go
+/// one way, or one whose wear costs more than the loss could ever be worth
+/// ([`burning_pays`]). Without that the search spends most of its time proving
+/// what the prices already say.
 fn battery_direction_binary(
     problem: &Problem<'_>,
     vars: &mut ProblemVariables,
     pins: Option<&Pins>,
 ) -> Option<Variable> {
     let b = problem.battery?;
-    if b.max_charge <= Power::ZERO || b.max_discharge <= Power::ZERO {
+    if b.max_charge <= Power::ZERO || b.max_discharge <= Power::ZERO || !burning_pays(problem, &b) {
         return None;
     }
     // **Absent in the dual pass**, rather than pinned like every other binary
@@ -1203,9 +1220,12 @@ fn import_cap(problem: &Problem<'_>, realisation: crate::model::Realisation, k: 
     let (_, load) = problem.forecasts_in(realisation, k);
     let switchable = problem.battery.map_or(0.0, |b| b.max_charge.get())
         + problem.ev.map_or(0.0, |e| e.max_charge.get())
-        + problem
-            .thermal
-            .map_or(0.0, |t| t.heat_pump.max_electrical.get())
+        + problem.thermal.map_or(0.0, |t| {
+            t.heat_pump
+                .max_electrical
+                .max(t.heat_pump.max_cooling)
+                .get()
+        })
         + problem.dhw.map_or(0.0, |d| d.heater.get())
         + problem
             .shiftable
@@ -1475,8 +1495,7 @@ fn shiftable_total(problem: &Problem<'_>, vars: &Vars<'_>, k: usize) -> Expressi
 /// dull cold one".
 ///
 /// `λ = 0` collapses it to expected cost, and a single-future set collapses the
-/// whole construction to the deterministic objective — the same expression the
-/// planner minimised before any of this existed, which is what makes
+/// whole construction to the deterministic objective, which is what makes
 /// [`Risk::deterministic`] an honest comparison rather than a different model.
 ///
 /// [`ScenarioSet::Swanson`]: crate::model::ScenarioSet::Swanson
@@ -1576,6 +1595,12 @@ fn scenario_cost(problem: &Problem<'_>, vars: &Vars<'_>) -> Expression {
             // pays it once.
             let wear = b.degradation_eur_per_kwh / 2.0;
             objective += (vars.b_ch[k] + vars.b_dis[k]) * wear * SLOT_KWH_PER_W;
+            if let Some(short) = vars.b_short.get(k) {
+                let missing = problem
+                    .battery
+                    .map_or(1000.0, |b| b.missing_from_reserve().clamp(1.0, 1000.0));
+                objective += *short * (RESERVE_EUR_PER_SLOT / missing);
+            }
         }
         if let Some(t) = problem.thermal {
             // Kelvin-hours outside the comfort band, priced.
@@ -1616,15 +1641,10 @@ fn scenario_cost(problem: &Problem<'_>, vars: &Vars<'_>) -> Expression {
     // it would cost to put back — the same argument as the battery's terminal
     // value, and the reason a plan does not let the house coast cold into its
     // own last slot. Valuing it at the replacement cost keeps it neutral: the
-    // plan pre-heats when that is genuinely cheaper, and not otherwise.
+    // plan pre-heats when that is genuinely cheaper, and not otherwise. In a
+    // season that needs no heating it is worth nothing.
     if let Some(t) = problem.thermal {
-        let mean_outdoor = if problem.outdoor_c.is_empty() {
-            10.0
-        } else {
-            problem.outdoor_c.iter().sum::<f64>() / problem.outdoor_c.len() as f64
-        };
-        let mean_import = mean_import_price(problem);
-        let value_per_kelvin = mean_import / t.heat_pump.cop(mean_outdoor);
+        let value_per_kelvin = mean_import_price(problem) * problem.electricity_per_heat();
         let last = problem.horizon.len - 1;
         objective -= vars.t_in[last] * (value_per_kelvin * t.building.air_capacity_kwh_per_k);
         objective -= vars.t_mass[last] * (value_per_kelvin * t.building.mass_capacity_kwh_per_k);
@@ -1690,8 +1710,7 @@ struct Rows {
     /// different purpose from the rest: it is not what a store holds, it is what
     /// a **kilowatt of relief from the network operator's limit** is worth to
     /// this household. That is the number a § 41e offer or an OpenADR bid is
-    /// made of, and until now the design's answer to "what is your flexibility
-    /// worth" was "assume 30 % of nominal" (§ 24.3).
+    /// made of.
     steuve: Vec<Option<ConstraintReference>>,
 }
 
@@ -1756,6 +1775,7 @@ fn non_anticipativity<M: SolverModel>(mut model: M, problem: &Problem<'_>, per: 
             (first.b_dis[0], o.b_dis[0]),
             (first.ev[0], o.ev[0]),
             (first.hp[0], o.hp[0]),
+            (first.cool[0], o.cool[0]),
             (first.dhw[0], o.dhw[0]),
         ] {
             model = model.with(constraint!(a - b == 0.0));
@@ -1899,6 +1919,9 @@ fn storage<M: SolverModel>(
             == previous + vars.b_ch[k] * (b.efficiency_charge * DT_HOURS)
                 - vars.b_dis[k] * (DT_HOURS / b.efficiency_discharge)
     )));
+    if let Some(short) = vars.b_short.get(k) {
+        model = model.with(constraint!(vars.b_e[k] + *short >= b.floor_energy().get()));
+    }
     if let Some(charging) = vars.charging[k] {
         // One pack, one direction.
         model = model.with(constraint!(vars.b_ch[k] <= charging * b.max_charge.get()));
@@ -2365,14 +2388,17 @@ fn baseline_cost(problem: &Problem<'_>) -> ems_core::prelude::CostBreakdown {
 
         // The ceiling one device faces while a reduction is in force. The plan
         // is given the sum for everything behind it; a household with no energy
-        // manager is not, so each of its devices is turned down on its own.
-        let device_ceiling = slot_k
+        // manager is not, so each of its controllable devices is turned down on
+        // its own, and one that is not controllable is not turned down at all.
+        let ceiling = slot_k
             .and_then(|s| problem.limits.steuve_at(s))
             .and(problem.limits.direct_control_ceiling)
             .map_or(f64::INFINITY, Power::get);
+        let controllable = problem.limits.steuve_devices;
+        let ceiling_of = |bound: bool| if bound { ceiling } else { f64::INFINITY };
 
-        let ev = house.charge_point(problem, k, device_ceiling, &mut cost);
-        let hp = house.heat_pump(problem, k, device_ceiling);
+        let ev = house.charge_point(problem, k, ceiling_of(controllable.ev), &mut cost);
+        let hp = house.heat_pump(problem, k, ceiling_of(controllable.heat_pump));
         let dhw = house.hot_water(problem, k, &mut cost);
         let appliances: f64 = house.appliances(problem, k);
 
@@ -2436,7 +2462,12 @@ fn baseline_cost(problem: &Problem<'_>) -> ems_core::prelude::CostBreakdown {
     // The life the factory controller spent, at the rate the plan pays for its
     // own. Both households own the same pack.
     cost.wear_eur += Unmanaged::wear_eur(problem, throughput);
-    cost.stored_eur = borrowed_eur(problem, house.battery_stored, house.dhw_stored);
+    cost.stored_eur = drawn_down_eur(
+        problem,
+        house.battery_stored,
+        house.dhw_stored,
+        Some(house.thermal_state),
+    );
 
     // A departure outside the horizon is not a missed deadline, so the baseline
     // is held to exactly what the plan is held to out there: the pro-rata floor
@@ -2462,26 +2493,37 @@ fn baseline_cost(problem: &Problem<'_>) -> ems_core::prelude::CostBreakdown {
     cost
 }
 
-/// What a horizon **borrowed** from the stores, valued at what it costs to put
-/// back — [`CostBreakdown::stored_eur`](ems_core::prelude::CostBreakdown), for
-/// the plan and for the baseline by one rule.
-///
-/// A horizon that opens with a full battery and closes with an empty one has not
-/// saved what its meter says. The day report closes that ledger; a plan that
-/// did not would put a saving beside it that means something else. The same
-/// arithmetic as the report's: the battery's electrical energy plus the
-/// electricity the tank's heat would take, one quantity, one clamp, at the
-/// horizon's mean import price. Never a credit — see the field.
-fn borrowed_eur(problem: &Problem<'_>, battery_wh: f64, dhw_wh: f64) -> f64 {
-    let stores = |battery: f64, dhw: f64| {
-        problem.battery.map_or(0.0, |_| battery)
-            + problem.dhw.map_or(0.0, |d| dhw / d.cop.max(f64::EPSILON))
+/// What a horizon took out of its stores, or left in them —
+/// [`CostBreakdown::stored_eur`](ems_core::prelude::CostBreakdown), for the plan
+/// and for the baseline by one rule, which is the day report's too.
+fn drawn_down_eur(
+    problem: &Problem<'_>,
+    battery_wh: f64,
+    dhw_wh: f64,
+    thermal: Option<ThermalState>,
+) -> f64 {
+    let hold = |battery: f64, dhw: f64, state: Option<ThermalState>| Inventory {
+        battery_kwh: problem.battery.map_or(0.0, |_| battery / 1000.0),
+        tank_kwh: problem
+            .dhw
+            .map_or(0.0, |d| dhw / 1000.0 / d.cop.max(f64::EPSILON)),
+        building_kwh: problem.thermal.zip(state).map_or(0.0, |(t, state)| {
+            t.building.stored_kwh(state, t.comfort_min_c) * problem.electricity_per_heat()
+        }),
     };
-    let open = stores(
+    let cheapest = problem
+        .prices
+        .slots
+        .iter()
+        .map(ems_tariff::SlotPrice::import_f64)
+        .reduce(f64::min)
+        .unwrap_or(DEFAULT_IMPORT_EUR_PER_KWH);
+    hold(
         problem.battery.map_or(0.0, |b| b.energy_now().get()),
         problem.dhw.map_or(0.0, |d| d.stored_now.get()),
-    );
-    ((open - stores(battery_wh, dhw_wh)) / 1000.0 * mean_import_price(problem)).max(0.0)
+        problem.thermal.map(|t| t.state),
+    )
+    .drawn_down_eur(&hold(battery_wh, dhw_wh, thermal), cheapest)
 }
 
 /// The state an unmanaged household carries from slot to slot.
@@ -2557,7 +2599,9 @@ impl Unmanaged {
                 if self.car_remaining > 0.0
                     && slot_k.is_some_and(|s| e.present_in(s) && problem.ev_price_allows(s)) =>
             {
-                let p = e.max_charge.get().min(device_ceiling);
+                // The slot's mean: a car that is full after a minute stops there.
+                let to_full = self.car_remaining / (e.efficiency * DT_HOURS).max(f64::EPSILON);
+                let p = e.max_charge.get().min(device_ceiling).min(to_full);
                 self.car_remaining = (self.car_remaining - p * e.efficiency * DT_HOURS).max(0.0);
                 p
             }
@@ -2698,14 +2742,13 @@ impl Unmanaged {
     ///
     /// # Why the baseline has a battery at all
     ///
-    /// It did not, for five versions, and that made every saving this project
-    /// quoted the value of *owning a battery* rather than the value of managing
-    /// one. A household choosing whether to run hems already has the battery —
-    /// nobody removes one to go back to an unmanaged house — so the counterfactual
-    /// that answers their question is the same hardware on its factory
-    /// controller. Measuring against an idle store credits the planner with
-    /// roughly the import/export spread on everything the battery would have
-    /// cycled anyway, which is most of what a German home battery is worth.
+    /// A household choosing whether to run hems already has the battery —
+    /// nobody removes one to go back to an unmanaged house — so the
+    /// counterfactual that answers their question is the same hardware on its
+    /// factory controller. Measuring against an idle store credits the planner
+    /// with roughly the import/export spread on everything the battery would
+    /// have cycled anyway, which is most of what a German home battery is
+    /// worth.
     ///
     /// It is also the baseline the literature uses: rule-based self-consumption
     /// is the reference every MPC comparison reports against, and a saving over
@@ -2902,8 +2945,7 @@ fn slot_targets(
             // unit's own thermostat stops it, and the household is warm either
             // way. In cooling the sign flips and that reasoning inverts — more
             // power is a *colder* house, and an arbiter absorbing surplus into a
-            // reversible unit drove the reference May day to 12,8 °C before this
-            // line existed.
+            // reversible unit would drive the reference May day to 12,8 °C.
             //
             // So the ceiling is what the plan asked for. The floor stays at zero
             // because a § 14a reduction must still be able to take it away: the
@@ -2996,6 +3038,7 @@ fn read_flows(solution: &impl Solution, vars: &Vars<'_>, appliances: &[Power], k
         shiftable: appliances.iter().copied().sum(),
         dhw_stored: ems_core::prelude::Energy::new(solution.value(vars.dhw_e[k]).max(0.0)),
         indoor_c: solution.value(vars.t_in[k]),
+        mass_c: solution.value(vars.t_mass[k]),
         discomfort_k: solution.value(vars.cold[k]) + solution.value(vars.warm[k]),
     }
 }
@@ -3046,8 +3089,7 @@ fn charge_the_report(
 
 /// The marginal value of a kilowatt-hour where the dual pass did not run.
 ///
-/// The price the plan faces in this slot — what the first four versions used,
-/// and enough to rank slots even though it cannot rank devices.
+/// The price the plan faces in this slot: enough to rank slots, not devices.
 fn fallback_marginal(problem: &Problem<'_>, f: &Flows, k: usize) -> f64 {
     let price = problem.prices.slots.get(k);
     if f.grid_import > f.grid_export {
@@ -3114,7 +3156,15 @@ fn read_back(
 
     let baseline = baseline_cost(problem);
     if let Some(last) = flows.last() {
-        cost.stored_eur = borrowed_eur(problem, last.battery_energy.get(), last.dhw_stored.get());
+        cost.stored_eur = drawn_down_eur(
+            problem,
+            last.battery_energy.get(),
+            last.dhw_stored.get(),
+            Some(ThermalState {
+                indoor_c: last.indoor_c,
+                mass_c: last.mass_c,
+            }),
+        );
     }
 
     // ── The soft terms, in **expectation** ───────────────────────────────────
@@ -3181,16 +3231,8 @@ fn read_back(
         // 0,999 999 999 for a binary and a hint is only useful if it is the
         // decision rather than a number near it.
         commitment: crate::model::Commitment {
-            ev_on: (0..n)
-                .map(|k| solution.value(vars.ev_on[k]).round())
-                .collect(),
             hp_on: (0..n)
                 .map(|k| solution.value(vars.hp_on[k]).round())
-                .collect(),
-            shiftable: vars
-                .sh_start
-                .iter()
-                .map(|starts| starts.iter().map(|v| solution.value(*v).round()).collect())
                 .collect(),
         },
     }

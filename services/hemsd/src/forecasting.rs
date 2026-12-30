@@ -38,7 +38,7 @@
 use ems_core::prelude::{Energy, GeoPoint, Horizon, Power, Slot};
 use ems_forecast::{
     Band, Calibration, Forecast, HouseholdProfile, LoadProfile, Prior, PvPlant, ResidualModel,
-    Session, SessionForecast, SessionHistory,
+    Session, SessionForecast, SessionHistory, Sunlight,
 };
 use ems_sim::Realisation;
 use time::{Duration, OffsetDateTime};
@@ -86,20 +86,12 @@ impl WeatherSpec {
     /// therefore **bit for bit the same** on both runs, which is the property
     /// that makes the difference attributable to foresight at all.
     ///
-    /// # It used to change the day instead
+    /// # Why the amplitudes are not simply set to zero
     ///
-    /// This was a `const` that set every amplitude to zero and the soiling to
-    /// one, so `--perfect-foresight` ran a **different day** — a roof 8,7 %
-    /// cleaner, a January night five kelvin milder, no cloud variability, an
-    /// average household — and reported the difference as the price of
-    /// imperfect knowledge. Two of those are not forecast error under
-    /// any reading: `temperature_swing_k` is in the forecast as well as in the
-    /// realisation, so zeroing it removed no error and merely flattened the
-    /// diurnal cycle; and `soiling` is a property of the roof that
-    /// [`ResidualModel`] is built to learn, so after the warm-up it is not a
-    /// forecast error on either side. The giveaway was the baseline: a
-    /// household with no planner in it moved by €1,71 between the two runs, and
-    /// nothing a *forecast* does can move a household that does not make one.
+    /// That would be a **different day** — a cleaner roof, a milder night, no
+    /// cloud variability — and its difference would be reported as the price of
+    /// imperfect knowledge. The baseline shows it: nothing a *forecast* does can
+    /// move a household that does not make one.
     ///
     /// # What it does not cover
     ///
@@ -250,9 +242,7 @@ impl Weather {
         facade_azimuth_deg: f64,
     ) -> f64 {
         let slot = Slot::containing(at);
-        let sun = ems_forecast::solar::sun_position(location, slot);
-        let ghi = ems_forecast::clear_sky_ghi(sun) * (1.0 - self.cloud_at(at)).max(0.0);
-        ems_forecast::solar::window_irradiance(sun, ghi, facade_azimuth_deg)
+        Sunlight::under_cloud(location, slot, self.cloud_at(at)).on_facade(facade_azimuth_deg)
     }
 
     /// The same, as the *forecast* sees it — the mean cloud rather than this
@@ -267,9 +257,7 @@ impl Weather {
         if self.spec.oracle_forecast {
             return self.window_at(location, slot_middle(slot), facade_azimuth_deg);
         }
-        let sun = ems_forecast::solar::sun_position(location, slot);
-        let ghi = ems_forecast::clear_sky_ghi(sun) * (1.0 - self.mean_cloud).max(0.0);
-        ems_forecast::solar::window_irradiance(sun, ghi, facade_azimuth_deg)
+        Sunlight::under_cloud(location, slot, self.mean_cloud).on_facade(facade_azimuth_deg)
     }
 
     /// What the roof actually produces, as a positive magnitude in watts.

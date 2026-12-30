@@ -75,10 +75,25 @@ pub struct Window {
 }
 
 impl Window {
-    /// The horizon this window names, with the daemon's own defaults.
-    fn horizon(&self, now: OffsetDateTime) -> Horizon {
-        Horizon::new(self.from.unwrap_or(now), self.slots.unwrap_or(96).min(384))
+    fn horizon(&self) -> Result<Horizon, (StatusCode, &'static str)> {
+        horizon(self.from, self.slots).ok_or((StatusCode::BAD_REQUEST, OUT_OF_RANGE))
     }
+}
+
+/// What a caller is told whose window has no quarter hours in the calendar.
+pub(crate) const OUT_OF_RANGE: &str = "`from` is too close to the end of the calendar";
+
+/// The horizon a window names: one day from now unless it says otherwise, and
+/// at most four. Longer than the auction publishes is answered with
+/// mostly-absent slots, which is a slow way to be told nothing.
+///
+/// `None` where the calendar ends inside it.
+pub(crate) fn horizon(from: Option<OffsetDateTime>, slots: Option<usize>) -> Option<Horizon> {
+    let from = from.unwrap_or_else(OffsetDateTime::now_utc);
+    let margin = time::Duration::days(5);
+    from.checked_add(margin)?;
+    from.checked_sub(margin)?;
+    Some(Horizon::new(from, slots.unwrap_or(96).min(384)))
 }
 
 /// One quarter hour, as it is served.
@@ -110,9 +125,8 @@ pub struct Answer {
 async fn prices_handler(
     State(prices): State<Prices>,
     Query(window): Query<Window>,
-) -> (StatusCode, axum::Json<Answer>) {
-    let now = OffsetDateTime::now_utc();
-    let horizon = window.horizon(now);
+) -> Result<axum::Json<Answer>, (StatusCode, &'static str)> {
+    let horizon = window.horizon()?;
     let cache = prices.cache.read().await;
     let points: Vec<Point> = horizon
         .slots()
@@ -135,20 +149,19 @@ async fn prices_handler(
     // A partial answer is a `200` with a coverage below one, not a `404`: the
     // caller asked what the service has, and "less than you wanted" is an
     // answer to that question.
-    (StatusCode::OK, axum::Json(answer))
+    Ok(axum::Json(answer))
 }
 
 async fn coverage_handler(
     State(prices): State<Prices>,
     Query(window): Query<Window>,
-) -> axum::Json<serde_json::Value> {
-    let now = OffsetDateTime::now_utc();
-    let horizon = window.horizon(now);
+) -> Result<axum::Json<serde_json::Value>, (StatusCode, &'static str)> {
+    let horizon = window.horizon()?;
     let cache = prices.cache.read().await;
-    axum::Json(serde_json::json!({
+    Ok(axum::Json(serde_json::json!({
         "coverage": cache.coverage(horizon),
         "cached_slots": cache.len(),
-    }))
+    })))
 }
 
 /// One quarter hour's carbon intensity, as it is served.
@@ -185,9 +198,8 @@ pub struct Carbon {
 async fn carbon_handler(
     State(prices): State<Prices>,
     Query(window): Query<Window>,
-) -> (StatusCode, axum::Json<Carbon>) {
-    let now = OffsetDateTime::now_utc();
-    let horizon = window.horizon(now);
+) -> Result<axum::Json<Carbon>, (StatusCode, &'static str)> {
+    let horizon = window.horizon()?;
     let carbon = prices.carbon.read().await;
     let points: Vec<CarbonPoint> = horizon
         .slots()
@@ -204,5 +216,19 @@ async fn carbon_handler(
     } else {
         points.len() as f64 / horizon.len as f64
     };
-    (StatusCode::OK, axum::Json(Carbon { points, coverage }))
+    Ok(axum::Json(Carbon { points, coverage }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn a_window_at_the_end_of_the_calendar_is_refused_rather_than_computed() {
+        assert!(horizon(Some(datetime!(9999-12-31 23:50 UTC)), Some(384)).is_none());
+        assert!(horizon(Some(datetime!(-9999-01-01 0:00 UTC)), None).is_none());
+        let year = horizon(Some(datetime!(2026-12-29 0:00 UTC)), Some(9_999));
+        assert_eq!(year.map(|h| h.len), Some(384));
+    }
 }

@@ -51,6 +51,8 @@ reqwest      = { workspace = true }
 # redb holds evidence and the outbox. Chronix stores sampled power history.
 redb         = { workspace = true }
 chronix      = { workspace = true }
+# Reads the series hemsd up to 0.22 wrote, which chronix 0.15 refuses (series::import).
+chronix-013  = { package = "chronix", version = "0.13", default-features = false }
 rust_decimal = { workspace = true }
 getrandom    = { workspace = true }
 hex          = { workspace = true }
@@ -63,7 +65,7 @@ rcgen        = { workspace = true }
 # The handover sheet's QR codes, as SVG (runtime::handover).
 qrcode       = { workspace = true }
 # `hemsd benchmark` scores the household forecast against its baselines.
-probcast     = "0.11"
+probcast     = "0.12"
 serde        = { workspace = true }
 schemars     = { workspace = true }
 serde_json   = { workspace = true }

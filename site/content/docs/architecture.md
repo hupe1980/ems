@@ -57,7 +57,7 @@ This rule only ever reduces what plan tracking asks for. The guard bounds the re
 
 ### The planner
 
-The planner solves a linear program over a default horizon of 192 quarter hours (48 hours). The gateway acts on the current slot and replans every five minutes by default, and whenever measurements or household goals change. A battery needs a fresh state of charge to take part, and a car needs to be connected with enough state known for its goal. A device left out of a plan receives no target from it. [Planner inputs and costs](@/docs/optimizer.md)
+The planner solves a mixed-integer linear program over a default horizon of 192 quarter hours (48 hours). The gateway acts on the current slot and replans every five minutes by default, and whenever measurements or household goals change. A battery needs a fresh state of charge to take part, and a car needs to be connected with enough state known for its goal. A device left out of a plan receives no target from it. [Planner inputs and costs](@/docs/optimizer.md)
 
 ## Measurements and network connections
 

@@ -25,6 +25,26 @@ fn quarter(i: i64) -> QuarterHour {
     QuarterHour::empty(Slot::containing(datetime!(2027-06-01 00:00:00 +02:00)).offset(i))
 }
 
+/// Every quarter hour from `first` to `last`, idle where `given` has none.
+fn whole_period(
+    first: time::OffsetDateTime,
+    last: time::OffsetDateTime,
+    given: &[QuarterHour],
+) -> Vec<QuarterHour> {
+    let mut given = given.iter().peekable();
+    let (start, end) = (Slot::containing(first), Slot::containing(last));
+    (0..)
+        .map(|i| start.offset(i))
+        .take_while(|slot| *slot < end)
+        .map(|slot| {
+            given
+                .next_if(|q| q.slot == slot)
+                .copied()
+                .unwrap_or_else(|| QuarterHour::empty(slot))
+        })
+        .collect()
+}
+
 fn plant(fall: PauschalFall, kwp: i64, storage: i64) -> PauschalPlant {
     PauschalPlant {
         fall,
@@ -76,7 +96,7 @@ fn anlage_1_beispielrechnung_2_the_feed_in_comes_out_of_the_store_first() {
 /// `drawn` kWh from the grid, spread over whole kilowatt-hour quarter hours.
 fn year(fed_in: i64, drawn: i64) -> Vec<QuarterHour> {
     let n = (fed_in.max(drawn) + 9) / 10;
-    (0..n)
+    let given: Vec<_> = (0..n)
         .map(|i| QuarterHour {
             grid_feed_in: kwh((fed_in - i * 10).clamp(0, 10)),
             grid_draw: kwh((drawn - i * 10).clamp(0, 10)),
@@ -84,7 +104,12 @@ fn year(fed_in: i64, drawn: i64) -> Vec<QuarterHour> {
             spot_price: Some(kwh(5)),
             ..quarter(i)
         })
-        .collect()
+        .collect();
+    whole_period(
+        datetime!(2027-01-01 00:00:00 +01:00),
+        datetime!(2028-01-01 00:00:00 +01:00),
+        &given,
+    )
 }
 
 /// Evidence for SR-026.
@@ -156,13 +181,14 @@ fn anlage_2_tabelle_1_every_cell() {
         (15, [7750, 7875, 8250, 8625, 8906, 9375, 10313]),
         (30, [16000, 16500, 18000, 19500, 20625, 22500, 26250]),
     ];
+    let year = year(1, 0);
     for (kwp, row) in table {
         for (sk, printed) in storage.iter().zip(row) {
             let p = pauschal_period(
                 plant(PauschalFall::P1, kwp, *sk),
                 RULES,
                 PauschalPeriod::Year(2027),
-                &year(1, 0),
+                &year,
             )
             .expect("a year");
             assert_eq!(
@@ -179,15 +205,12 @@ fn anlage_2_tabelle_1_every_cell() {
 fn anlage_2_section_9_3_the_two_rumpfjahre_of_a_year() {
     // A second store (5 kWh) is commissioned on 16 May of an ordinary year; the
     // day of the change counts to the Rumpfjahr before it.
-    let rumpf = |first, last, storage, at| {
+    let rumpf = |first, last, storage, (from, to)| {
         pauschal_period(
             plant(PauschalFall::P1, 8, storage),
             RULES,
             PauschalPeriod::Rumpfjahr { first, last },
-            &[QuarterHour {
-                anzulegender_wert: Some(kwh(8)),
-                ..QuarterHour::empty(Slot::containing(at))
-            }],
+            &whole_period(from, to, &[]),
         )
         .expect("a Rumpfjahr")
     };
@@ -195,7 +218,10 @@ fn anlage_2_section_9_3_the_two_rumpfjahre_of_a_year() {
         date!(2027 - 01 - 01),
         date!(2027 - 05 - 16),
         10,
-        datetime!(2027-03-01 12:00:00 +01:00),
+        (
+            datetime!(2027-01-01 00:00:00 +01:00),
+            datetime!(2027-05-17 00:00:00 +02:00),
+        ),
     );
     let days = before.rumpfjahr.expect("a Rumpfjahr");
     assert_eq!((days.days, days.summer_days), (136, 46));
@@ -207,7 +233,10 @@ fn anlage_2_section_9_3_the_two_rumpfjahre_of_a_year() {
         date!(2027 - 05 - 17),
         date!(2027 - 12 - 31),
         15,
-        datetime!(2027-07-01 12:00:00 +02:00),
+        (
+            datetime!(2027-05-17 00:00:00 +02:00),
+            datetime!(2028-01-01 00:00:00 +01:00),
+        ),
     );
     let days = after.rumpfjahr.expect("a Rumpfjahr");
     assert_eq!((days.days, days.summer_days), (229, 137));

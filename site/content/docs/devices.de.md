@@ -39,7 +39,7 @@ Viele Hybrid-Wechselrichter messen Dach, Batteriespeicher und Netzanschluss, ver
 | `kostal-plenticore` | Wechselrichter, die sich als KOSTAL PLENTICORE ausweisen | Netzanschluss, PV, Batteriespeicher | Handbuch |
 | `sungrow-sh` | Sungrow-Hybrid-Wechselrichter SH und MG für Wohngebäude | Netzanschluss, PV, Batteriespeicher | Handbuch |
 
-**Handbuch** heißt: Die Register stammen aus dem Dokument des Herstellers, und noch kein echtes Gerät wurde aufgezeichnet. **Aufgezeichnet** heißt: Das Profil reproduziert außerdem die Werte eines echten Geräts. In beiden Fällen vergleichst du die ersten Messwerte mit der Anzeige des Wechselrichters.
+**Handbuch** heißt: Die Register stammen aus dem Dokument des Herstellers und sind nicht gegen ein aufgezeichnetes Gerät geprüft. **Aufgezeichnet** heißt: Das Profil reproduziert außerdem die Werte eines echten Geräts. In beiden Fällen vergleichst du die ersten Messwerte mit der Anzeige des Wechselrichters.
 
 1. Liste die Profile auf und lies das Gerät einmal aus:
 
@@ -204,14 +204,14 @@ EEBUS ist das Protokoll, das deutsche Steuerboxen nach § 14a und viele Geräte 
 
 | Treiber | Gegenstelle | Use Cases | Was das Gateway tut |
 |---|---|---|---|
-| `eebus-lpc` | Steuerbox | LPC | Nimmt die SHIP-Verbindung der gekoppelten Box an, zeichnet Reduzierung, Bestätigung und Heartbeat auf und gibt die Grenze an den Wächter weiter |
+| `eebus-lpc` | Steuerbox | LPC, LPP, MGCP | Nimmt die SHIP-Verbindung der gekoppelten Box an, meldet ihr die Leistung des Anschlusses, zeichnet Reduzierung, Bestätigung und Heartbeat auf und gibt die Grenze an den Wächter weiter |
 | `eebus-ev` | Ladepunkt | EVCC, EVSOC | Liest Verbindung, Ladezustand und Kapazität. Ladebefehle brauchen einen eigenen Aktortreiber. |
 | `eebus-dhw` | Warmwasserkreis | MDT, CDSF | Liest die Speichertemperatur und kann eine einmalige Aufladung anfordern |
-| `eebus-heat-pump` | Wärmepumpe | OHPCF, MRT, MOT | Startet und stoppt den Verdichter; liest Raum- und Außentemperatur |
+| `eebus-heat-pump` | Wärmepumpe | LPC, OHPCF, MRT, MOT | Gibt die Grenze nach § 14a an das Gerät weiter und hält seine Bestätigung fest; startet und stoppt den Verdichter; liest Raum- und Außentemperatur |
 
 Bei Geräten wählt sich das Gateway in den SHIP-Endpunkt des Geräts ein (per Konvention Port 4712) und akzeptiert nur die in `ski` konfigurierte SKI. Öffne **Setup**, um den letzten Heartbeat der Steuerbox zu prüfen. Wie Grenzen, Heartbeats und der Failsafe zusammenwirken, beschreibt [der EEBUS-Zustandsautomat für die Leistungsbegrenzung](@/docs/grid-rules.de.md#the-eebus-limitation-machine).
 
-Das TLS des Gateways bietet die ECDHE-ECDSA-Suiten mit AES-GCM und ChaCha20-Poly1305 an. `TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256`, die Suite, die SHIP verpflichtend macht, bietet es nicht an, weil die verwendete TLS-Bibliothek keine CBC-Suite implementiert. Eine Box oder ein Gerät, das nur diese Suite anbietet, bekommt keine Sitzung: der TLS-Handshake scheitert mangels gemeinsamer Cipher-Suite. [Interoperabilität](@/docs/interop.de.md#jeebus-results) hält eine solche Gegenstelle fest.
+Das TLS des Gateways bietet zuerst die ECDHE-ECDSA-Suiten mit AES-GCM und ChaCha20-Poly1305 an und zuletzt `TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256`, die eine Suite, die SHIP vorschreibt. Auch eine Box oder ein Gerät, das nur diese Suite anbietet, bekommt eine Verbindung; [Interoperabilität](@/docs/interop.de.md#jeebus-results) hält eine solche Gegenstelle fest.
 
 ## Einen industriellen OPC-UA-Zähler in Betrieb nehmen {#commission-an-industrial-opc-ua-meter}
 

@@ -31,7 +31,9 @@
 <label>Modbus Unit <input type="number" name="roof_unit" min="0" max="255" data-hint="auto" placeholder="automatisch"></label></details>
 <label><span data-word="roofSize">PV-Leistung (kWp)</span> <input type="number" name="roof_size" step="any" min="0.001" max="1000" required></label>
 <label><span data-word="power">AC-Nennleistung (kW)</span> <input type="number" name="roof_power" step="any" min="0.001" max="1000" required></label>
-<label><span data-word="date">Inbetriebnahme laut Anlagenblatt</span> <input type="date" name="roof_date" required></label></fieldset></fieldset>
+<label><span data-word="date">Inbetriebnahme laut Anlagenblatt</span> <input type="date" name="roof_date" required></label>
+<label><span data-word="others">Solaranlagen anderer auf dem Gebäude (kWp, 0 = keine)</span> <input type="number" name="roof_others" step="any" min="0" max="10000" aria-describedby="others-hint"></label>
+<p id="others-hint" data-word="othersHint">Es zählen Anlagen, die innerhalb derselben zwölf Kalendermonate in Betrieb gingen. Danach richtet sich, wie viel das Dach einspeisen darf (§ 9 Abs. 3 EEG).</p></fieldset></fieldset>
 <fieldset><legend><label><input type="checkbox" name="storage"><span data-word="storage">Speicher beobachten</span></label></legend>
 <fieldset id="storage-fields" hidden disabled>
 <label><span data-word="address">IP-Adresse</span> <input name="storage_host" data-hint="same" placeholder="wie der Anschlusszähler" autocomplete="off" autocapitalize="off" spellcheck="false"></label>

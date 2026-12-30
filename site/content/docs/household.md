@@ -25,7 +25,7 @@ The household gateway `hemsd` serves a web page on the home network with four vi
 
 The screenshots and the film show the real page rendering a simulated January day through the real guard, arbiter and planner. Run it yourself with `hemsd demo` ([Try it without a box](#try-it-without-a-box)).
 
-## Four views, one idea each
+## What do the four views show?
 
 | View | Question | What it shows |
 |---|---|---|
@@ -34,13 +34,13 @@ The screenshots and the film show the real page rendering a simulated January da
 | **Day** | What did it cost? | A receipt and the monthly history: energy, grid limits, tariffs and whether the day qualifies for a bill comparison. |
 | **Setup** | Is everything working? | Device health, Steuerbox pairing, discovery, notifications and the handover sheet. The operator details show the certificate fingerprints. |
 
-## Every watt says why
+## Why is a device running or waiting?
 
 Select a device on **Now** to see its reading and the reason for its current command: a grid limit, a household override, an external energy manager, the active plan or the local fallback. A requested ceiling and the measured power can differ for a while as the device responds.
 
-## A goal, answered before you leave
+## Set a goal for the car or hot water
 
-*Car at 80 % by 07:00* and *hot water at 50 °C by 18:00* are goals, not boost buttons. The page answers each one immediately from the planner's model of the device:
+*Car at 80 % by 07:00* and *hot water at 50 °C by 18:00* are goals. The page answers each one at once with a verdict:
 
 | Verdict | Meaning |
 |---|---|
@@ -74,7 +74,7 @@ During a reduction, **Now** shows the grid limit and how the gateway shares it: 
 
 If the Steuerbox stops sending heartbeats and the stored failsafe limit takes effect, the page shows *failsafe*. **Setup** shows when the last heartbeat was accepted.
 
-## The box speaks first
+## Which notifications does the gateway send?
 
 In **Setup**, enable notifications for the events you want and grant permission in a browser that supports Web Push. On iPhone, add the gateway to the Home Screen first.
 
@@ -85,7 +85,7 @@ In **Setup**, enable notifications for the events you want and grant permission 
 | A device stops following | after ten minutes, once | Now |
 | Failsafe | when the control box falls silent | Setup, whose trust lines say what the control box last did |
 
-Each occasion has its own switch, plus optional quiet hours from 22:00 to 07:00; a message held back by quiet hours is sent only if it is still true when they end. A notification carries the sentence the page would show and no measured value. It is encrypted for the one browser that subscribed, signed by the gateway and sent only to the browser vendors' push services. Nothing is queued: a gateway without internet sends nothing, because a reduction that ended an hour ago is not news. Delivery depends on a working push subscription and a reachable push service.
+Each occasion has its own switch, plus optional quiet hours from 22:00 to 07:00; a message held back by quiet hours is sent only if it is still true when they end. A notification carries the sentence the page would show and no measured value. It is encrypted for the one browser that subscribed, signed by the gateway and sent only to the browser vendors' push services. Nothing is queued: a gateway without internet sends nothing, and sends nothing later either. Delivery depends on a working push subscription and a reachable push service.
 
 ### Events for other systems
 
@@ -159,7 +159,7 @@ The handover sheet is one A4 page printed from **Setup**. It carries:
 - every controllable device with its § 14a group, its power and the minimum power it is owed during a reduction;
 - a QR code that signs a phone in.
 
-The sheet is a key and says so. **Issue a new access code** in Setup makes a lost sheet worthless.
+Anyone holding the sheet can sign in. **Issue a new access code** in Setup makes a lost sheet worthless.
 
 ### Completion code for the installer's order
 
@@ -219,7 +219,7 @@ The timestamp is when the gateway received the reading.
 
 - **HTTPS on the household network by default.** The gateway issues its own certificate on first start and keeps it, so the fingerprint on the Setup view and the handover sheet stays the same after a restart. Plain HTTP on a network address is refused unless `[api] insecure_lan = true` is set, for a gateway behind a proxy that terminates TLS.
 - **One sign-in.** The access code is exchanged once for a cookie no script on the page can read (`HttpOnly`, `SameSite=Strict`). A link with the code in its fragment signs in by scanning, and the code is then wiped from the address bar.
-- **Nothing loaded from elsewhere.** The page loads no fonts, scripts or images from the internet, so it works with the internet connection down, which is when a household most wants to know what its gateway is doing.
+- **Nothing loaded from elsewhere.** The page loads no fonts, scripts or images from the internet, so it works with the internet connection down.
 - **An energy manager's credential does not open it.** An external manager may drive devices; it may not read the household's history.
 
 ## Try it without a box

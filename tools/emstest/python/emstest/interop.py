@@ -124,9 +124,10 @@ def _no_session(error: NotConnected) -> str:
 
 def _limited_at(kw: float) -> Callable[[Observation], bool | None]:
     def holds(o: Observation) -> bool | None:
-        if o.limited is None or o.limit_kw is None:
-            return None
-        return o.limited and abs(o.limit_kw - kw) < 0.05
+        # An unlimited peer names no limit: that is "not yet", not "cannot say".
+        if not o.limited:
+            return o.limited
+        return None if o.limit_kw is None else abs(o.limit_kw - kw) < 0.05
 
     return holds
 
@@ -266,6 +267,8 @@ def run(peer: Peer, house: House) -> Record:
             f"falls back to the failsafe {_kw(seen.limit_kw)} within "
             f"{HEARTBEAT_TIMEOUT_S // 60} min of silence"
             if ok
+            else f"falls back to {_kw(seen.limit_kw)}, not to the failsafe {_kw(FAILSAFE_KW)}"
+            if seen.limited
             else f"does not fall back to the failsafe within {bound} s",
             took,
         )

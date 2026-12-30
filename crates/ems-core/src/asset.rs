@@ -167,7 +167,7 @@ impl CapRelief {
 /// because they are choices only the operator makes.
 ///
 /// `ems_grid::para9::GenerationProfile` turns these into a ceiling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Para9Status {
     /// What, if anything, has lifted the temporary cap.
@@ -230,6 +230,16 @@ pub struct Para9Status {
     /// the income from every exported kilowatt-hour.
     #[cfg_attr(feature = "serde", serde(default))]
     pub zero_feed_in: bool,
+    /// Declared: the installed power of the solar plants **somebody else** runs
+    /// on the same plot or building, commissioned within the same twelve
+    /// calendar months.
+    ///
+    /// § 9 Abs. 3 S. 1 EEG adds them to this plant's for the size bands of
+    /// Abs. 2, whoever owns them; Steckersolargeräte and plants behind another
+    /// connection point do not count (S. 2 and 3). `None` is "nobody said",
+    /// which is not the same answer as zero.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub others_dc: Option<Power>,
 }
 
 impl Para9Status {
@@ -243,6 +253,7 @@ impl Para9Status {
             steckersolargeraet: false,
             legacy_70_percent: false,
             zero_feed_in: false,
+            others_dc: None,
         }
     }
 
@@ -260,6 +271,13 @@ impl Para9Status {
         self
     }
 
+    /// Say how much somebody else has installed on the same building.
+    #[must_use]
+    pub const fn with_others(mut self, installed: Power) -> Self {
+        self.others_dc = Some(installed);
+        self
+    }
+
     /// A Steckersolargerät — see [`Para9Status::steckersolargeraet`]. The size
     /// tests are `ems_grid::para9`'s, because they are the statute's.
     #[must_use]
@@ -270,6 +288,7 @@ impl Para9Status {
             steckersolargeraet: true,
             legacy_70_percent: false,
             zero_feed_in: false,
+            others_dc: None,
         }
     }
 
@@ -282,6 +301,7 @@ impl Para9Status {
             steckersolargeraet: false,
             legacy_70_percent: false,
             zero_feed_in: true,
+            others_dc: None,
         }
     }
 
@@ -294,6 +314,7 @@ impl Para9Status {
             steckersolargeraet: false,
             legacy_70_percent: true,
             zero_feed_in: false,
+            others_dc: None,
         }
     }
 }
@@ -364,6 +385,14 @@ pub struct AssetMeta {
     /// a contractual fact that is stored rather than derived.
     #[cfg_attr(feature = "serde", serde(default))]
     pub switched_voluntarily: bool,
+    /// Who operates this device, if not the household: a landlord's or a
+    /// contractor's heat pump.
+    ///
+    /// Heat pumps and cooling are summed per Fallgruppe **and operator** before
+    /// the 4,2 kW threshold is applied `[A1 2.4.2]`, so the name only has to be
+    /// the same for the devices of one operator.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub operated_by: Option<String>,
     /// What the driver can do with it.
     pub capabilities: Capabilities,
 }
@@ -387,6 +416,7 @@ impl AssetMeta {
             steuve_exemption: None,
             legacy_status: LegacyStatus::None,
             switched_voluntarily: false,
+            operated_by: None,
             capabilities: Capabilities::MEASURE,
         }
     }
@@ -411,6 +441,12 @@ impl AssetMeta {
         self.steuve_exemption = Some(reason);
         self
     }
+    /// Name an operator other than the household, `[A1 2.4.2]`.
+    #[must_use]
+    pub fn operated_by(mut self, operator: impl Into<String>) -> Self {
+        self.operated_by = Some(operator.into());
+        self
+    }
     /// Record the irreversible move into the netzorientierte Steuerung,
     /// `[A1 10.4]`.
     #[must_use]
@@ -423,8 +459,8 @@ impl AssetMeta {
 /// Which Fallgruppe of `[BK6-22-300 A1 2.4.1]` an asset belongs to.
 ///
 /// This is `metering`'s type, not a copy of it. The grouping matters — heat
-/// pumps and cooling are each summed **per Fallgruppe** behind one connection
-/// before the 4,2 kW threshold is applied `[A1 2.4.2]`, charge points and
+/// pumps and cooling are each summed **per Fallgruppe** and operator behind one
+/// connection before the 4,2 kW threshold is applied `[A1 2.4.2]`, charge points and
 /// storage are not — and `metering::grid::para14a` is where the arithmetic that
 /// depends on it lives. Two enumerations of the same four Fallgruppen are two
 /// things that can disagree about a regulation, which is the one kind of

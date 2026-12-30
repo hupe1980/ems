@@ -1,6 +1,6 @@
 # hemsd
 
-The household energy gateway: a box in the meter cabinet that runs the local control loop, the day planner and the household's browser UI. It reads and controls devices over SunSpec (Modbus TCP or RTU), receives the network operator's § 14a EnWG limits from the control box (Steuerbox) over EEBUS LPC, and offers its resources to an external energy manager over S2. The guard keeps every device inside the grid limits whether or not a plan, a forecast or the fleet is reachable.
+The household energy gateway: a box in the meter cabinet that runs the local control loop, the day planner and the household's browser UI. It reads and controls devices over SunSpec (Modbus TCP or RTU), receives the network operator's § 14a EnWG limits from the control box (Steuerbox) over EEBUS LPC, passes them on to an EEBUS heat pump, and offers its resources to an external energy manager over S2. The guard keeps every device inside the grid limits whether or not a plan, a forecast or the fleet is reachable.
 
 hemsd is experimental and has no EEBUS certification.
 

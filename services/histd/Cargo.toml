@@ -11,7 +11,7 @@ homepage.workspace     = true
 rust-version.workspace = true
 
 [dependencies]
-meterstore = { version = "0.26", default-features = false }
+meterstore = { version = "0.27", default-features = false }
 datafusion-common = "54.1"
 url = "2"
 ems-core    = { workspace = true }
@@ -45,8 +45,6 @@ tracing      = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "sync", "io-util"] }
-# A real PostgreSQL, started by the test. See `ems_service::testdb` for what
-# that costs and why a fleet service tested on a different engine is a fleet
-# service whose queries are checked by nothing.
+# A real PostgreSQL for the tests.
 ems-service = { workspace = true, features = ["testkit"] }
 toml = { workspace = true }

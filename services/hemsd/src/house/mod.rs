@@ -74,8 +74,10 @@ fn allowed_power(
             previous: &BTreeMap::new(),
             delivered: &BTreeMap::new(),
             phases: &BTreeMap::new(),
+            thermal: &BTreeMap::new(),
         },
         None,
+        std::collections::BTreeSet::new(),
     );
     decision
         .commanded
@@ -571,7 +573,7 @@ fn wire_site(
                 .iter()
                 .any(|asset| asset.id().as_str() == id.as_str())
         })
-        .map(|(id, facts)| (id, crate::config::DeclaredSettings::from(*facts)))
+        .map(|(id, facts)| (id, crate::config::DeclaredSettings::from(facts.clone())))
         .collect();
     let mut site = toml::Table::new();
     site.insert("declared".into(), toml::Value::try_from(declared)?);

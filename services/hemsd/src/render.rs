@@ -23,15 +23,9 @@ pub fn day(scenario: &Scenario, r: &DayResult) -> String {
         }
     );
     // A day the planner could not be surprised by is not a measurement of a
-    // controller, and its saving is an upper bound rather than a result. Saying
-    // so here is the whole of this project's argument applied to its own output,
-    // and until this line existed the two printed identically.
-    //
-    // The bound is a good deal tighter than it used to look. With the flag
-    // fixed to change the forecast rather than the day, the January
-    // premium is €0,13 of a €0,74 bill saving rather than the €2,60 a
-    // different-day comparison reported — so the warning is about the *kind* of
-    // number this is rather than about its size.
+    // controller, and its saving is an upper bound rather than a result. On the
+    // January day the premium is €0,13 of a €0,74 bill saving, so the warning
+    // is about the *kind* of number this is rather than about its size.
     if r.foresight_is_perfect {
         let _ = writeln!(
             out,
@@ -154,9 +148,7 @@ pub fn day(scenario: &Scenario, r: &DayResult) -> String {
         );
         // …and the other question the same numbers answer. The correction above
         // is what the *planner* uses and it is accurate whatever the roof does —
-        // that is its job. This is the one a household has money riding on, and
-        // until it was rendered here it existed only as a `tracing::warn!`,
-        // which is not a way to tell anybody anything.
+        // that is its job. This is the one a household has money riding on.
         row(
             &mut out,
             "roof, is it still the roof it was",
@@ -236,10 +228,6 @@ pub fn day(scenario: &Scenario, r: &DayResult) -> String {
         format!("{:.2} €", r.cost.energy_eur),
     );
     // What the same day costs if the quarter hour is netted before it is priced
-    // — the way a meter does not work and most published comparisons do. Shown
-    // only when it differs by a cent, because on a day with no quarter hour
-    // carrying both directions there is nothing to say.
-    // What the same day costs if the quarter hour is netted before it is priced
     // — the way a meter does not work and most published comparisons do. What is
     // printed is its effect on the **saving**, because netting does not forgive
     // the two households equally and a difference is where that shows.
@@ -285,10 +273,11 @@ pub fn day(scenario: &Scenario, r: &DayResult) -> String {
             format!("{:.2} €", r.cost.unserved_eur),
         );
     }
-    if r.cost.stored_eur > 0.005 {
+    // Signed: a day that ends warmer and fuller than it began left something.
+    if r.cost.stored_eur.abs() > 0.005 {
         row(
             &mut out,
-            "borrowed from the stores",
+            "taken from battery, tank, walls",
             format!("{:.2} €", r.cost.stored_eur),
         );
     }
@@ -380,12 +369,11 @@ pub fn day(scenario: &Scenario, r: &DayResult) -> String {
         format!("{} ticks ({:.2} kWh)", r.clipped_ticks, r.clipped_kwh),
     );
     // The § 51 EEG hours the day contained, and the carbon behind what the
-    // household drew. Both are numbers the objective's own terms owe a day:
-    //§ 51 is applied per slot inside the price stack and no day used to
-    // say whether it had bound, and the carbon term could be priced with
-    // nothing reporting its effect. The intensity is the *import-weighted* one
-    // rather than the grid's average, because moving load from the evening ramp
-    // into the middle of the day changes the first and leaves the second alone.
+    // household drew. § 51 is applied per slot inside the price stack, so
+    // nothing else says whether it bound. The intensity is the
+    // *import-weighted* one rather than the grid's average, because moving load
+    // from the evening ramp into the middle of the day changes the first and
+    // leaves the second alone.
     row(
         &mut out,
         "quarter hours § 51 EEG zeroed",

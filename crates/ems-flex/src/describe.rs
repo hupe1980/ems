@@ -550,6 +550,35 @@ pub fn describe_ev(
     }
 }
 
+/// The limits a manager may set on a device whose power has one sign.
+///
+/// S2 asks for at least one range for each limit (`PEBC.PowerConstraints
+/// .allowed_limit_ranges`), so the side that cannot move is stated as zero
+/// rather than left out: without it the whole description is invalid.
+pub(crate) fn allowed_limits(
+    commodity_quantity: CommodityQuantity,
+    movable: pebc::PowerEnvelopeLimitType,
+    range: NumberRange,
+) -> Vec<pebc::AllowedLimitRange> {
+    use pebc::PowerEnvelopeLimitType::{LowerLimit, UpperLimit};
+    let fixed = match movable {
+        LowerLimit => UpperLimit,
+        UpperLimit => LowerLimit,
+    };
+    let zero = NumberRange {
+        start_of_range: 0.0,
+        end_of_range: 0.0,
+    };
+    [(movable, range), (fixed, zero)]
+        .map(|(limit_type, range_boundary)| pebc::AllowedLimitRange {
+            commodity_quantity,
+            limit_type,
+            range_boundary,
+            abnormal_condition_only: false,
+        })
+        .into()
+}
+
 /// Describe a charge point as a power envelope.
 ///
 /// The consequence of a tighter envelope is [`Defer`] — the car charges later,
@@ -580,15 +609,14 @@ pub fn describe_evse(
         .id(stable_id(&evse.meta.id, "evse/envelope"))
         .valid_from(utc(valid_from))
         .consequence_type(pebc::PowerEnvelopeConsequenceType::Defer)
-        .allowed_limit_ranges(vec![pebc::AllowedLimitRange {
-            commodity_quantity: quantity(evse.meta.phases, mode),
-            limit_type: pebc::PowerEnvelopeLimitType::UpperLimit,
-            range_boundary: NumberRange {
+        .allowed_limit_ranges(allowed_limits(
+            quantity(evse.meta.phases, mode),
+            pebc::PowerEnvelopeLimitType::UpperLimit,
+            NumberRange {
                 start_of_range: floor,
                 end_of_range: ceiling,
             },
-            abnormal_condition_only: false,
-        }])
+        ))
         .build()
 }
 
@@ -605,17 +633,16 @@ pub fn describe_pv(pv: &PvArray, valid_from: OffsetDateTime) -> pebc::PowerConst
         .id(stable_id(&pv.meta.id, "pv/envelope"))
         .valid_from(utc(valid_from))
         .consequence_type(pebc::PowerEnvelopeConsequenceType::Vanish)
-        .allowed_limit_ranges(vec![pebc::AllowedLimitRange {
-            commodity_quantity: quantity(pv.meta.phases, pv.meta.phases.default_mode()),
-            limit_type: pebc::PowerEnvelopeLimitType::LowerLimit,
+        .allowed_limit_ranges(allowed_limits(
+            quantity(pv.meta.phases, pv.meta.phases.default_mode()),
+            pebc::PowerEnvelopeLimitType::LowerLimit,
             // Load convention: full production is the most negative value the
             // envelope may reach, and zero is full curtailment.
-            range_boundary: NumberRange {
+            NumberRange {
                 start_of_range: -pv.ac_nominal.get(),
                 end_of_range: 0.0,
             },
-            abnormal_condition_only: false,
-        }])
+        ))
         .build()
 }
 

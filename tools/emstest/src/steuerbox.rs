@@ -19,7 +19,7 @@ use eebus::usecases::limitation::{
     self, Direction, EnergyGuardActor, Failsafe, FailsafeValue, FailsafeValues, GuardEvent, Hold,
     LimitWrite, NextWrite, Unanswered,
 };
-use eebus::usecases::lpc;
+use eebus::usecases::{lpc, lpp};
 use time::OffsetDateTime;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -135,14 +135,23 @@ pub struct Steuerbox {
 }
 
 impl Steuerbox {
-    /// Start the box's task on the current runtime.
+    /// Start the box's task on the current runtime. With `feed_in` the box is
+    /// the Energy Guard of LPP as well as of LPC, as one that also serves § 9
+    /// EEG is; it never limits the feed-in itself.
     #[must_use]
-    pub fn start(identity: Identity, trust: Trust) -> Self {
+    pub fn start(identity: Identity, trust: Trust, feed_in: bool) -> Self {
         let ski = identity.ski;
         let (commands, inbox) = mpsc::unbounded_channel();
         let (status, watcher) = watch::channel(Status::default());
         let events = Arc::new(Mutex::new(Vec::new()));
-        tokio::spawn(run(identity, trust, inbox, status, Arc::clone(&events)));
+        tokio::spawn(run(
+            identity,
+            trust,
+            feed_in,
+            inbox,
+            status,
+            Arc::clone(&events),
+        ));
         Self {
             commands,
             status: watcher,
@@ -164,7 +173,7 @@ fn consumption_values(wanted: Failsafe) -> FailsafeValues {
     FailsafeValues::new(wanted.duration_minimum).consumption(wanted.limit)
 }
 
-fn guard() -> (Engine, EnergyGuardActor) {
+fn guard(feed_in: bool) -> (Engine, EnergyGuardActor) {
     let mut device = LocalDevice::new(
         "n:emstest",
         "Steuerbox-1",
@@ -182,13 +191,13 @@ fn guard() -> (Engine, EnergyGuardActor) {
     let diagnosis = device.address_of(&[1], 2);
     let mut engine = Engine::new(device);
     engine.add_use_case([1], 1, &lpc::ENERGY_GUARD);
-    let actor = EnergyGuardActor::new(
-        client,
-        diagnosis,
-        opening_failsafe(),
-        core::time::Duration::ZERO,
-    )
-    .expect("the opening failsafe values are in range");
+    let mut failsafe = opening_failsafe();
+    if feed_in {
+        engine.add_use_case([1], 1, &lpp::ENERGY_GUARD);
+        failsafe = failsafe.production(0);
+    }
+    let actor = EnergyGuardActor::new(client, diagnosis, failsafe, core::time::Duration::ZERO)
+        .expect("the opening failsafe values are in range");
     (engine, actor)
 }
 
@@ -253,6 +262,7 @@ fn awaiting_limit(
 async fn run(
     identity: Identity,
     trust: Trust,
+    feed_in: bool,
     mut inbox: mpsc::UnboundedReceiver<Command>,
     status: watch::Sender<Status>,
     events: Arc<Mutex<Vec<Event>>>,
@@ -266,7 +276,7 @@ async fn run(
         }
         Trust::First => None,
     };
-    let (engine, mut guard) = guard();
+    let (engine, mut guard) = guard(feed_in);
     let mut hub = Hub::new(Node::new(SHIP_ID, ShipTls::new(identity), store), engine);
     let mut accepted_first: Option<Ski> = None;
     let mut target: Option<SocketAddr> = None;
@@ -465,17 +475,27 @@ async fn run(
                 }
             }
             HubEvent::PeerDiscovered { device: found, .. } => {
-                if let Some(peer) = hub
-                    .engine()
-                    .peer(&found)
-                    .and_then(|remote| limitation::locate(remote, lpc::DIRECTION))
-                {
+                for (direction, name) in [(lpc::DIRECTION, "LPC"), (lpp::DIRECTION, "LPP")] {
+                    if direction == lpp::DIRECTION && !feed_in {
+                        continue;
+                    }
+                    let Some(peer) = hub
+                        .engine()
+                        .peer(&found)
+                        .and_then(|remote| limitation::locate(remote, direction))
+                    else {
+                        log.push(
+                            "discovered",
+                            format!("no Controllable System for {name} on this peer"),
+                        );
+                        continue;
+                    };
                     match guard.attach(hub.engine_mut(), peer, now) {
-                        Ok(()) => log.push("discovered", "a Controllable System for LPC"),
+                        Ok(()) => {
+                            log.push("discovered", format!("a Controllable System for {name}"));
+                        }
                         Err(error) => log.push("discovered", format!("not served: {error}")),
                     }
-                } else {
-                    log.push("discovered", "no Controllable System for LPC on this peer");
                 }
             }
             HubEvent::Spine(event) => {
@@ -485,6 +505,14 @@ async fn run(
             _ => {}
         }
         for report in reports {
+            // The test speaks about consumption alone; what the feed-in side
+            // reports is evidence, never an answer.
+            if report.direction() == lpp::DIRECTION {
+                if let Some(said) = feed_in_report(&report) {
+                    log.push("feed-in", said);
+                }
+                continue;
+            }
             match report {
                 GuardEvent::Ready { device: ready, .. } => {
                     log.push("ready", "the Controllable System is bound");
@@ -574,6 +602,24 @@ async fn run(
             settle(&mut failsafe, FailsafeAnswer::InForce);
         }
     }
+}
+
+/// What the LPP side reported, in words.
+fn feed_in_report(report: &GuardEvent) -> Option<String> {
+    Some(match report {
+        GuardEvent::Ready { .. } => "the Controllable System is bound".into(),
+        GuardEvent::LimitAccepted { .. } => "limit accepted".into(),
+        GuardEvent::LimitRefused { error, .. } => {
+            format!("limit refused: error {}", error.number())
+        }
+        GuardEvent::FailsafeAccepted { value, .. } => format!("failsafe accepted: {value}"),
+        GuardEvent::FailsafeRefused { value, error, .. } => {
+            format!("failsafe refused: {value}: error {}", error.number())
+        }
+        GuardEvent::PeerUnresponsive { outstanding, .. } => format!("unanswered: {outstanding:?}"),
+        GuardEvent::PeerHeartbeatLost { .. } => "the household's heartbeat stopped".into(),
+        _ => return None,
+    })
 }
 
 /// Answer the failsafe values waiting, if any.

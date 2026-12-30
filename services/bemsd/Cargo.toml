@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 knx = { version = "0.1.1", default-features = false }
-bacnet-kit = { version = "0.1.0", default-features = false, features = ["std"] }
+bacnet-kit = { version = "0.2", default-features = false, features = ["std"] }
 ems-core = { workspace = true }
 ems-grid = { workspace = true }
 ems-realtime = { workspace = true }

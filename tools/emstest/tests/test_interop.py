@@ -8,8 +8,12 @@ its two-minute heartbeat timeout. Each test checks the container is gone after.
 from __future__ import annotations
 
 import stat
+import time
+
+import pytest
 
 from emstest import interop
+from emstest.peers import EVCC_IMAGE, Image
 
 
 def test_evcc_goes_through_every_step(evcc):
@@ -31,18 +35,39 @@ def test_evcc_goes_through_every_step(evcc):
     assert _gone(container)
 
 
-def test_jeebus_is_recorded_with_why_the_box_gets_no_session(jeebus):
+@pytest.mark.skipif(
+    tuple(map(int, Image(EVCC_IMAGE).tag.split("."))) <= (0, 321, 1),
+    reason="evcc limits a charger without its grid meter from the release after 0.321.1 (PR 37483)",
+)
+def test_evcc_limits_its_charger_while_the_grid_meter_is_silent(evcc):
+    evcc.connect()
+    offered = interop._wait(evcc, lambda o: (o.offered_kw or 0) > interop.LIMIT_KW, 60)
+    assert offered[1], "the charger runs before the limit"
+    evcc.house.silence("meter")
+    time.sleep(interop.CYCLE_S)
+    evcc.box.limit(interop.LIMIT_KW, duration=600, timeout=30)
+    seen, limited, _ = interop._wait(
+        evcc,
+        lambda o: None if o.offered_kw is None else o.offered_kw <= interop.LIMIT_KW + 0.05,
+        2 * interop.CYCLE_S,
+    )
+    assert limited, f"the charger is still offered {seen.offered_kw} kW"
+
+
+def test_jeebus_falls_back_to_the_wrong_failsafe_value(jeebus):
     bindings = jeebus.bindings()
     assert all(
         b["HostIp"] == "127.0.0.1" for published in bindings["ports"].values() for b in published
     )
     record = interop.run(jeebus, jeebus.house)
     print(record.markdown())
-    # jEEBus offers only TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256; the box's
-    # rustls has no CBC suite. When either side changes, so does this.
-    [connection] = record.results
-    assert connection.outcome == "failed"
-    assert "no cipher suite in common" in connection.observed
+    assert [r.step for r in record.results] == list(interop.STEPS)
+    *others, silence = record.results
+    assert all(r.outcome == "passed" for r in others), record.markdown()
+    # jEEBus 1.1.0 falls back to the feed-in side's failsafe value, which the
+    # box sets to 0 W. When it takes its own, so does this.
+    assert silence.outcome == "failed"
+    assert silence.observed == "falls back to 0.0 kW, not to the failsafe 4.2 kW"
     container = jeebus._container._running.get_wrapped_container().id
     jeebus.close()
     assert _gone(container)

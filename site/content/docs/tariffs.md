@@ -98,7 +98,7 @@ The transmission system operators publish three national levies each October for
 | Offshore-Netzumlage | 0,816 | 0,941 | 1,143 |
 | Stromsteuer | 2,05 | 2,05 | 0,1 |
 
-Each quarter hour is priced with the figures of its own year. A plan made on New Year's Eve prices 23:45 and 00:00 on two tables: 00:00 is 1.52 ct/kWh cheaper, gross, because the 2027 Stromsteuer falls to the EU minimum of 0.1 ct/kWh [§ 16 Abs. 2 StromStG]. For a year not yet published, the gateway prices with the last published year and says so on the household page; it never invents a figure. Where a figure is published under reservation, the household page says so while a price uses it. The 2027 Stromsteuer is one: the Haushaltsbegleitgesetz 2027 that sets it is passed and not yet promulgated.
+Each quarter hour is priced with the figures of its own year. A plan made on New Year's Eve prices 23:45 and 00:00 on two tables: 00:00 is 1.52 ct/kWh cheaper, gross, because the 2027 Stromsteuer falls to the EU minimum of 0.1 ct/kWh [§ 16 Abs. 2 StromStG]. For a year not yet published, the gateway prices with the last published year and says so on the household page; it never invents a figure. Where a figure is published under reservation, the household page says so while a price uses it.
 
 The Konzessionsabgabe is set by the municipality, capped by its population at 1.32, 1.59, 1.99 or 2.39 ct/kWh (§ 2 KAV); ems uses 1.59 where nothing is configured. The supplier's price sheet is the authority for one customer, and `[tariff.levies]` overrides any of the figures:
 
@@ -179,7 +179,7 @@ The Modul advisor prices the household's quarter-hourly history under each § 14
 
 A household in an energy-sharing community pays the community's energy price for the kilowatt-hours the allocation key (*Aufteilungsschlüssel*) assigns to it, and its supplier's price for the rest. `SlotPrice::shared_import_ct` is the same stack with the community's energy price substituted, so the two compare directly. Network charges, levies and VAT still apply, because the electricity crosses the public grid, unless the community's contract sets its own network charge.
 
-The saving is therefore smaller than "free solar from the neighbours" suggests. With a 10 ct/kWh network charge and the 2026 levies, a community selling at **12 ct/kWh net** delivers a **34.0 ct** kilowatt-hour gross, against **49.5 ct** from a supplier charging 25 ct/kWh net for energy: about 31 % less.
+With a 10 ct/kWh network charge and the 2026 levies, a community selling at **12 ct/kWh net** delivers a **34.0 ct** kilowatt-hour gross, against **49.5 ct** from a supplier charging 25 ct/kWh net for energy: about 31 % less.
 
 `SlotPrice::sharing_discount_f64` never goes below zero, which keeps the planner's sharing term convex. A community dearer than the supplier is priced at no advantage, because the allocation applies whether the household wants it or not. [The planner](@/docs/optimizer.md#ss-42c-the-neighbours-roof-as-a-cheap-block-of-import).
 

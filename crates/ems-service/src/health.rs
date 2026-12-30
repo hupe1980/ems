@@ -150,12 +150,9 @@ impl Health {
     /// Run a task the process cannot do its job without, and fail `/livez` if
     /// it ever stops.
     ///
-    /// `set_live` had no caller for the life of the project, so `/livez`
-    /// returned 200 from any process whose HTTP server was still answering —
-    /// including one whose control loop had panicked half an hour earlier. That
-    /// is the shape of liveness probe that is worse than none: an orchestrator
-    /// told to restart a wedged process never restarts it, and the fault is
-    /// invisible precisely because the daemon looks healthy.
+    /// Without it `/livez` answers 200 from a process whose control loop has
+    /// panicked, and an orchestrator told to restart a wedged process never
+    /// restarts it.
     ///
     /// A **clean** end is not a fault. A vital task that returns because
     /// shutdown was asked for is a process on its way out, and failing liveness
@@ -165,8 +162,7 @@ impl Health {
     /// and nothing else notices.
     ///
     /// `cargo xtask check-vital` fails the build on a daemon that spawns a
-    /// background loop without this, because three of them did for months after
-    /// vital tasks were introduced and the symptom of each was a green liveness probe.
+    /// background loop without this.
     pub fn vital<F>(
         &self,
         name: &'static str,

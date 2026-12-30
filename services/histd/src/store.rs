@@ -484,7 +484,8 @@ impl Store {
 
     /// Write a closed control event and its compliance trace.
     ///
-    /// Returns the row identifier, so a caller can attach more to it.
+    /// Returns the row identifier. An event the site has already sent keeps the
+    /// row and the trace it was first recorded with.
     ///
     /// # Errors
     /// [`StoreError::Sql`], [`StoreError::Pool`] or
@@ -510,17 +511,19 @@ impl Store {
 
         let mut client = self.db.get().await?;
         let transaction = client.transaction().await?;
-        let id: i64 = transaction
-            .query_one(
+        let rule = rule_name(event.rule);
+        let inserted = transaction
+            .query_opt(
                 "INSERT INTO control_event (
                      site_id, document, rule, received_at, released_at, first_ceiling_w,
                      strictest_ceiling_w, minimum_power_w, below_minimum, expires_at
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 ON CONFLICT (site_id, received_at, rule) DO NOTHING
                  RETURNING id",
                 &[
                     &site,
                     &document,
-                    &rule_name(event.rule),
+                    &rule,
                     &event.received_at,
                     &event.released_at,
                     &event.first_ceiling().get(),
@@ -533,8 +536,18 @@ impl Store {
                     &expires_at,
                 ],
             )
-            .await?
-            .get(0);
+            .await?;
+        let Some(row) = inserted else {
+            return Ok(transaction
+                .query_one(
+                    "SELECT id FROM control_event
+                     WHERE site_id = $1 AND received_at = $2 AND rule = $3",
+                    &[&site, &event.received_at, &rule],
+                )
+                .await?
+                .get(0));
+        };
+        let id: i64 = row.get(0);
 
         if !event.samples.is_empty() {
             let at: Vec<OffsetDateTime> = event.samples.iter().map(|s| s.at).collect();
@@ -760,6 +773,10 @@ impl Store {
                 .push(crate::erasure::control_evidence(until));
         }
         notice.retained.push(crate::erasure::proof_of_answer(now));
+        // `apply_erasure` takes a connection of its own, and holding this one
+        // meanwhile is how as many erasures as the pool has connections wait for
+        // each other.
+        drop(client);
         let erasure = crate::erasure::Erasure {
             id,
             site: site.to_owned(),
@@ -823,20 +840,24 @@ impl Store {
         Ok(deleted)
     }
 
-    /// Announcements not yet accepted, oldest first, with their subscriber.
+    /// Announcements these subscribers have not yet accepted, with the
+    /// subscriber: the least often refused first, so that one receiver which
+    /// refuses everything does not hold up the others.
     ///
     /// # Errors
     /// A store error.
     pub async fn undelivered_erasures(
         &self,
+        subscribers: &[String],
     ) -> Result<Vec<(crate::erasure::Erasure, String)>, StoreError> {
         let client = self.db.get().await?;
         client
             .query(
                 "SELECT e.id, e.site_id, e.notice, d.subscriber
                  FROM erasure_delivery d JOIN erasure e ON e.id = d.erasure_id
-                 WHERE d.delivered_at IS NULL ORDER BY e.erased_at LIMIT 100",
-                &[],
+                 WHERE d.delivered_at IS NULL AND d.subscriber = ANY($1)
+                 ORDER BY d.attempts, e.erased_at LIMIT 100",
+                &[&subscribers],
             )
             .await?
             .into_iter()
@@ -1106,9 +1127,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_database_can_add_the_registers_up_itself() {
-        // What the `TEXT` column made impossible, and the reason the type
-        // changed: a settlement over a year is 35 040 rows, and summing them
-        // used to mean parsing 35 040 strings in this process.
+        // The reason the registers are `NUMERIC`: a settlement over a year is
+        // 35 040 rows, and summing text would mean parsing them in this process.
         //
         // The `SUM` below is written out in the test and **not** in the daemon,
         // and that is deliberate: the table is versioned, so an aggregate that
@@ -1455,6 +1475,19 @@ mod tests {
             NOW + time::Duration::days(7) + EVIDENCE_RETENTION + time::Duration::hours(1);
         assert_eq!(store.prune(two_years_after_release).await.unwrap(), 1);
         assert_eq!(store.control_event_count("site-1").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_reduction_sent_twice_is_one_reduction() {
+        // The box's outbox sends again whatever it saw no answer to.
+        let (_fixture, store) = store().await;
+        let sent = event(NOW, Some(NOW + time::Duration::hours(1)));
+        let first = store.put_control_event("site-1", &sent).await.unwrap();
+        let again = store.put_control_event("site-1", &sent).await.unwrap();
+
+        assert_eq!(first, again);
+        assert_eq!(store.control_event_count("site-1").await.unwrap(), 1);
+        assert_eq!(store.sample_count(first).await.unwrap(), 3);
     }
 
     #[tokio::test]

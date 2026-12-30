@@ -120,8 +120,11 @@ CREATE TABLE IF NOT EXISTS control_event (
     expires_at          TIMESTAMPTZ NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS control_event_by_site
-    ON control_event (site_id, received_at);
+-- One reduction is one row, however often the box sends it: a box that never
+-- saw the answer sends it again, and a Nachweis that listed it twice would
+-- show the network operator two reductions.
+CREATE UNIQUE INDEX IF NOT EXISTS control_event_by_site
+    ON control_event (site_id, received_at, rule);
 CREATE INDEX IF NOT EXISTS control_event_by_expiry
     ON control_event (expires_at);
 -- The breach list, which is what `obsd` and a network operator ask for and what

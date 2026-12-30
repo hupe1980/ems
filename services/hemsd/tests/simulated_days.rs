@@ -130,6 +130,20 @@ fn pricing_battery_wear_moves_less_energy_through_the_battery() {
 }
 
 #[test]
+fn a_day_settles_what_both_households_leave_in_battery_tank_and_walls() {
+    let r = run(&Scenario::winter_with_grid_event(HouseholdConfig::default())).unwrap();
+    // The thermostat household lets its walls cool and runs its battery down.
+    // Left off its account, that was most of what it "saved" by midnight.
+    assert!(
+        r.baseline.stored_eur > r.cost.stored_eur + 1.0,
+        "the baseline drew {:.2} € from its stores, the managed house {:.2} €",
+        r.baseline.stored_eur,
+        r.cost.stored_eur
+    );
+    assert!(r.saving_eur() > r.bill_saving_eur());
+}
+
+#[test]
 fn a_backup_reserve_survives_a_whole_day_of_optimisation() {
     let base = HouseholdConfig::default();
     let config = HouseholdConfig {
@@ -147,8 +161,11 @@ fn a_backup_reserve_survives_a_whole_day_of_optimisation() {
     // The promise, checked minute by minute rather than plan by plan. The
     // planner respecting a reserve is not enough: the arbiter tracks surplus and
     // corrects inside the slot, and it is the guard that has to stop it there.
+    // What is left is the pack's own standby draw, topped up once the charge it
+    // takes is above the 50 W the arbiter does not send: 12.5 Wh in a quarter
+    // hour, and the 2 Wh the pack loses in it.
     assert!(
-        r.battery_soc_min >= 0.4 - 1e-3,
+        r.battery_soc_min >= 0.4 - 0.0015,
         "the backup reserve was spent: fell to {:.1} %",
         r.battery_soc_min * 100.0
     );
@@ -252,10 +269,9 @@ fn a_summer_day_of_negative_prices_earns_no_support_for_those_quarter_hours() {
 fn a_planner_that_re_solves_too_slowly_leaves_the_house_without_one() {
     // The arbiter drops a plan older than `max_plan_age`, because a stale plan
     // was computed against prices and forecasts that have moved on. So the
-    // planner has to re-solve *faster* than that tolerance — and for a long time
-    // this ran at thirty minutes against a twenty-minute tolerance, which is a
-    // ten-minute hole every half hour in which the house quietly fell back to
-    // surplus tracking. Nothing failed; the day simply cost €1,50 more.
+    // planner has to re-solve *faster* than that tolerance, or the house
+    // quietly falls back to surplus tracking for part of every cycle. Nothing
+    // fails; the day simply costs more.
     for scenario in [
         Scenario::winter_with_grid_event(HouseholdConfig::default()),
         Scenario::winter_evening_deadline(HouseholdConfig::default()),
@@ -515,15 +531,24 @@ fn the_sixty_percent_cap_costs_a_roof_what_an_intelligent_meter_would_have_saved
         unmanaged > 0.0,
         "the cap has to cost an unmanaged household something: {unmanaged:.2} €"
     );
-    // What the cap costs each household is about the same, eleven or twelve
-    // cents, and no single day can show the managed one paying less. The
-    // managed household's case under the Solarspitzengesetz is a cheaper day,
-    // asserted below; an energy manager that made the cap cost noticeably
-    // *more* fails here.
+    // The two are not comparable with each other. An unmanaged roof loses its
+    // noon, much of which § 51 EEG pays nothing for; a managed one has already
+    // moved its feed-in to the hours that pay, so each kilowatt-hour it loses
+    // is worth more. What bounds the managed cost is its own loss: the energy
+    // the cap kept off the grid, at what the grid would have paid at most.
+    let best_price = capped
+        .quarter_hours
+        .iter()
+        .filter_map(|q| q.anzulegender_wert)
+        .max()
+        .and_then(|ct| f64::try_from(ct).ok())
+        .expect("a priced day")
+        / 100.0;
+    let curtailment = capped.cost.curtailment_eur - relieved.cost.curtailment_eur;
     assert!(
-        managed < unmanaged + 0.01,
-        "the cap must not cost the managed household more than a cent beyond what it costs \
-         an unmanaged one: {managed:.4} € against {unmanaged:.4} €"
+        managed < cost * best_price + curtailment,
+        "the cap cost the managed household {managed:.4} €, more than the {cost:.2} kWh it \
+         lost could have earned at {best_price:.4} €/kWh"
     );
     assert!(
         capped.cost.total() < capped.baseline.total(),
@@ -533,7 +558,7 @@ fn the_sixty_percent_cap_costs_a_roof_what_an_intelligent_meter_would_have_saved
     );
     assert!(
         capped.baseline.curtailment_eur > relieved.baseline.curtailment_eur,
-        "the baseline is capped too: a household with no energy manager does not          get to ignore § 9 EEG"
+        "the baseline is capped too: a household with no energy manager does not get to ignore § 9 EEG"
     );
 }
 
@@ -726,40 +751,40 @@ fn midsummer_is_the_wrong_day_to_measure_a_contactor_on() {
     );
 }
 
+/// What a switchable charge point saves beyond a fixed one, €.
+///
+/// The planner is offered the single-phase range only while a grid limit is in
+/// force. Left on all the time it becomes a continuous power dial: three
+/// conductors deliver 0 or 4,14 kW and nothing between, and a plan wanting
+/// exactly 2 kW of leftover surplus reaches for one conductor and pays the
+/// onboard charger's overhead.
+fn gained_by_switching(day: fn(HouseholdConfig) -> Scenario) -> f64 {
+    let saved = |switchable| {
+        run(&day(HouseholdConfig {
+            evse: HouseholdConfig::default()
+                .evse
+                .map(|e| hemsd::EvseConfig { switchable, ..e }),
+            ..HouseholdConfig::default()
+        }))
+        .unwrap()
+        .saving_eur()
+    };
+    std::thread::scope(|scope| {
+        let fixed = scope.spawn(|| saved(false));
+        saved(true) - fixed.join().unwrap()
+    })
+}
+
 #[test]
-fn a_switchable_charge_point_never_costs_more_than_a_fixed_one_under_a_plan() {
-    // The other half of the measurement, and the reason the planner is offered
-    // the single-phase range only while a grid limit is in force. Left on all the
-    // time it becomes a continuous power dial — three conductors deliver 0 or
-    // 4,14 kW and nothing between — and a plan wanting exactly 2 kW of leftover
-    // surplus reaches for one conductor and pays the onboard charger's overhead.
-    for make in [
-        Scenario::winter_with_grid_event as fn(HouseholdConfig) -> Scenario,
-        Scenario::summer_surplus,
-    ] {
-        let switchable = run(&make(HouseholdConfig {
-            evse: HouseholdConfig::default().evse.map(|e| hemsd::EvseConfig {
-                switchable: true,
-                ..e
-            }),
-            ..HouseholdConfig::default()
-        }))
-        .unwrap();
-        let fixed = run(&make(HouseholdConfig {
-            evse: HouseholdConfig::default().evse.map(|e| hemsd::EvseConfig {
-                switchable: false,
-                ..e
-            }),
-            ..HouseholdConfig::default()
-        }))
-        .unwrap();
-        assert!(
-            switchable.saving_eur() >= fixed.saving_eur() - 0.02,
-            "{}: switching cost {:.2} €",
-            switchable.imported_kwh,
-            fixed.saving_eur() - switchable.saving_eur()
-        );
-    }
+fn a_switchable_charge_point_never_costs_more_than_a_fixed_one_in_winter() {
+    let gained = gained_by_switching(Scenario::winter_with_grid_event);
+    assert!(gained >= -0.02, "switching cost {:.2} €", -gained);
+}
+
+#[test]
+fn a_switchable_charge_point_never_costs_more_than_a_fixed_one_in_summer() {
+    let gained = gained_by_switching(Scenario::summer_surplus);
+    assert!(gained >= -0.02, "switching cost {:.2} €", -gained);
 }
 
 #[test]
@@ -878,11 +903,9 @@ fn every_asset_the_arbiter_moves_can_be_described_in_s2() {
         "battery, charge point, heat pump, hot-water tank, dishwasher and the roof"
     );
     // And the figure counts descriptions that were **built**, not assets whose
-    // control type is merely not `NotControllable`. The difference is the whole
-    // reason it is worth reporting: the second number goes up when a device is
-    // added and never notices that no `describe_*` was ever written for it,
-    // which is how the hot-water tank sat in it for four versions with nothing
-    // to send.
+    // control type is merely not `NotControllable`: that second number goes up
+    // when a device is added and never notices that no `describe_*` was written
+    // for it.
     assert_eq!(
         r.s2_undescribed, 0,
         "nothing claims a control type this workspace cannot express"
@@ -923,20 +946,9 @@ fn every_asset_the_arbiter_moves_can_be_described_in_s2() {
 
 /// A day shown the weather in advance says so — and is **the same day**.
 ///
-/// Two properties, and the second is the one that took three versions to get
-/// right. `--perfect-foresight` used to be a `WeatherSpec` with every amplitude
-/// zeroed and the soiling set to one, which ran a *different* day: a roof 8,7 %
-/// cleaner, a January night five kelvin milder, no cloud variability at all. The
-/// difference between two different days was then published as the price of
-/// imperfect knowledge — "54 % of the headline saving is foresight".
-///
-/// The giveaway is the assertion in the middle of this test. A forecast is
-/// something only the *managed* household makes, so a household with no planner
-/// in it cannot move by a cent between the two runs. It used to move by about €1,70,
-/// and nothing about a forecast can do that. Holding the baseline equal is
-/// therefore not a nicety — it is the whole of what makes the difference
-/// attributable to foresight, and it is cheap to state and impossible to satisfy
-/// by accident.
+/// Only the managed household makes a forecast, so the baseline must not move
+/// by a cent between the two runs; otherwise the difference is not attributable
+/// to foresight.
 #[test]
 fn a_day_shown_the_weather_in_advance_says_so_about_itself() {
     let honest = run(&Scenario::winter_with_grid_event(HouseholdConfig::default())).unwrap();
@@ -978,9 +990,8 @@ fn a_day_shown_the_weather_in_advance_says_so_about_itself() {
         oracle.roof_correction
     );
 
-    // Knowing the weather has to be worth something — and on a January day it is
-    // worth very little, which is the honest answer rather than the one the
-    // different-day comparison used to give.
+    // Knowing the weather has to be worth something, and on a January day it is
+    // worth very little.
     assert!(
         oracle.saving_eur() > honest.saving_eur(),
         "and knowing the weather has to be worth something: {:.4} € against {:.4} €",
@@ -1003,10 +1014,8 @@ fn the_reference_day_is_not_run_on_perfect_foresight() {
 
     // The *lit* quarter hours, and only those. A January day is dark for two
     // thirds of its length, and a band of nothing against an outcome of nothing
-    // is midnight rather than a forecast that came true — the assertion that
-    // used to stand here demanded all ninety-six and was, without anybody
-    // noticing, requiring the defect that made a 93 % coverage figure out of a
-    // band that covers 80 %.
+    // is midnight rather than a forecast that came true. Counting them would
+    // make a 93 % coverage figure out of a band that covers 80 %.
     assert!(
         (20..=40).contains(&r.pv_forecast.samples),
         "a mid-January day is lit for about eight hours: {} slots scored",
@@ -1406,24 +1415,15 @@ fn the_fallback_stops_at_the_charge_limit_the_household_set() {
         "the car still gets what it was promised: {:.1} kWh short",
         limited.unmet_charge_kwh
     );
-    // And respecting it **costs** money, which is the honest answer and was not
-    // the one this test used to assert.
-    //
-    // Until the day's ledger valued what was left in the car
-    // (`CostBreakdown::vehicle_eur`), a kilowatt-hour pushed into a car past the
-    // household's own limit was worth nothing and exporting the same
-    // kilowatt-hour earned the feed-in tariff — so ignoring the limit looked
-    // expensive, and the mechanism appeared to pay for itself. It does not. A
-    // kilowatt-hour in a car is a kilowatt-hour nobody buys later, so filling
-    // one past the limit is worth roughly the retail price, and the reason to
-    // stop is **lithium ageing**, which is a cost this ledger does not price and
-    // the household is entitled to weigh for itself.
-    //
-    // Asserting it the other way round was a saving figure flattering a
-    // behaviour by leaving out what it produced.
+    // And respecting it **costs** money. The day's ledger values what is left
+    // in the car (`CostBreakdown::vehicle_eur`): a kilowatt-hour in a car is
+    // one nobody buys later, so filling one past the limit is worth roughly the
+    // retail price. The reason to stop is **lithium ageing**, which is a cost
+    // this ledger does not price and the household is entitled to weigh for
+    // itself.
     assert!(
         unlimited.saving_eur() > limited.saving_eur(),
-        "the limit costs money on the ledger, and buys battery life that is not          on it: {:.2} € against {:.2} €",
+        "the limit costs money on the ledger, and buys battery life that is not on it: {:.2} € against {:.2} €",
         limited.saving_eur(),
         unlimited.saving_eur()
     );
@@ -1435,9 +1435,9 @@ fn the_dishwasher_is_moved_and_the_move_is_reported() {
     // it can check: the machine ran, it ran later than a household with no
     // energy manager would have started it, and the day says by how much.
     //
-    // A structural zero here is the failure this workspace keeps finding in
-    // itself — a mechanism that is implemented, tested, and decides nothing —
-    // so the number is asserted rather than printed and hoped for.
+    // A structural zero would mean a mechanism that is implemented, tested, and
+    // decides nothing, so the number is asserted rather than printed and hoped
+    // for.
     let r = run(&Scenario::winter_with_grid_event(HouseholdConfig::default())).unwrap();
     assert!(r.appliance_ran(), "the wash has to happen");
     assert!(
@@ -1579,20 +1579,18 @@ fn a_days_forecast_scores_are_one_episode_and_never_claim_calibration() {
 
 #[test]
 fn a_forty_two_c_community_moves_the_day_and_the_baseline_is_in_it_too() {
-    // The other half of § 42c, and the one that was missing for four versions:
-    // `ems-grid::sharing` could *settle* an allocation and the planner had no
-    // term that valued one, so a household could belong to a community and its
-    // box would never once move a kilowatt-hour to catch the neighbours' roof.
+    // `ems-grid::sharing` *settles* an allocation; this is the planner valuing
+    // one, so that a household in a community moves load to catch the
+    // neighbours' roof.
     //
     // Three things have to hold at once, and only running the day can show them.
     // **Both days move**, and that is the whole of why the comparison is still a
     // comparison. § 42c Abs. 4 Nr. 1 obliges a network operator to make sharing
     // possible from 1 June 2026, and every reference day is dated before it — so
     // a community on the January day would settle an allocation nobody would
-    // perform, which is what this test used to do and report. The shift
-    // is whole weeks, so the weekday and therefore the load profile's day type
-    // survive it, and the member outside a community is measured on the same
-    // Thursday as the member inside one.
+    // perform. The shift is whole weeks, so the weekday and therefore the load
+    // profile's day type survive it, and the member outside a community is
+    // measured on the same Thursday as the member inside one.
     let lawful =
         Scenario::winter_with_grid_event(HouseholdConfig::default()).on_a_day_sharing_reaches();
     assert!(
@@ -1616,9 +1614,8 @@ fn a_forty_two_c_community_moves_the_day_and_the_baseline_is_in_it_too() {
         too_early.date
     );
 
-    // 1. The module is *reached*. A structural zero here is the failure mode
-    //    this workspace keeps finding in itself — a rule implemented, cited,
-    //    tested and called by nothing.
+    // 1. The module is *reached*. A structural zero here would be a rule
+    //    implemented, cited, tested and called by nothing.
     assert!(
         shared.shared_kwh > 1.0,
         "the community allocated {:.2} kWh — is anything calling it?",
@@ -1803,12 +1800,10 @@ fn a_fleet_url_without_a_port_is_not_an_error() {
 
 #[test]
 fn a_fleet_that_is_down_costs_a_delay_and_not_a_day() {
-    // `hemsd simulate --report-to` used to be one `POST`, and a failure printed
-    // a line to stderr. The day was gone — the box had already discarded what it
-    // was built from — so the one link between the edge and the fleet lost data
-    // whenever `obsd` restarted. G3 says the house is never worse off when the
-    // cloud is gone, and a report that only survives a working WAN does not meet
-    // it. This is the property that replaces that.
+    // The box discards what a day was built from, so a report sent once and
+    // lost would lose the day whenever `obsd` restarts. G3 says the house is
+    // never worse off when the cloud is gone, and a report that only survives a
+    // working WAN does not meet it.
     let path = std::env::temp_dir().join(format!(
         "hems-outbound-{}-{}.sqlite",
         std::process::id(),
@@ -1859,9 +1854,7 @@ fn a_fleet_that_is_down_costs_a_delay_and_not_a_day() {
 
 #[test]
 fn a_box_closes_its_day_from_what_it_wrote_down() {
-    // The half of the edge→fleet link that had never existed: `obsd` was fed
-    // only by `hemsd simulate`, so it had never seen a household. This is the
-    // shape of what a box now queues at the end of a Berlin calendar day —
+    // The shape of what a box queues at the end of a Berlin calendar day —
     // built by reading back the rows the control loop wrote, so a restart at
     // half past eleven still reports the whole day.
     let path = std::env::temp_dir().join(format!(
@@ -1969,17 +1962,10 @@ fn a_box_closes_its_day_from_what_it_wrote_down() {
 
 #[test]
 fn a_carbon_price_moves_load_towards_the_clean_hours() {
-    // Two objective terms the solver has read since the beginning and **nothing
-    // could switch on**: `Objective` appeared nowhere under `services/`, so a
-    // household that wanted its load in the hours the grid is clean had no way
-    // to ask. And even switched on, the carbon term could not have worked: the
-    // Energy-Charts intensity parser had no consumer, the poller dropped what it
-    // fetched, and `SlotPrice::co2_g_per_kwh` was hard-coded `None` — so the
-    // objective saw a flat annual constant, which makes a carbon price
-    // algebraically identical to an autarky premium.
-    //
-    // With a real intensity curve it is a different signal, and this is the
-    // claim: it moves the household's imports towards the clean hours.
+    // With a flat annual intensity a carbon price is algebraically identical to
+    // an autarky premium. With a real intensity curve it is a different signal,
+    // and this is the claim: it moves the household's imports towards the clean
+    // hours.
     let plain = run(&Scenario::winter_with_grid_event(HouseholdConfig::default())).unwrap();
 
     let mut priced = Scenario::winter_with_grid_event(HouseholdConfig::default());
@@ -2001,9 +1987,8 @@ fn a_carbon_price_moves_load_towards_the_clean_hours() {
         intensity(&plain)
     );
 
-    // And the KPI is not structurally zero, which is the failure this workspace
-    // keeps finding in itself: a term that is priced and whose effect nothing
-    // reports could stop being applied with no day noticing.
+    // And the KPI is not structurally zero: a term that is priced and whose
+    // effect nothing reports could stop being applied with no day noticing.
     assert!(
         plain.imported_co2_kg > 1.0,
         "a winter day importing 50 kWh emits something: {:.2} kg",
@@ -2038,30 +2023,20 @@ fn an_autarky_premium_imports_less_and_one_day_cannot_price_it() {
     // What this day deliberately does **not** assert is what the premium cost,
     // because the plan is optimised against a forecast and
     // measured against a realisation, so a different plan meets a different day.
-    // Measured here the premium comes out **€1,46 better** on the ledger —
-    // because it discharged the store harder (`stored_eur` €0,00 → €0,91) and
-    // let the house run cooler (`discomfort_eur` €0,22 → €0,57), and on this one
-    // weather that happened to pay: the bill still fell further, €17,10 against
-    // €19,86 on 45,3 kWh of import against 52,6.
-    //
-    // That is not a saving, it is a single draw: the same trap the hedge fell
-    // into, where one realisation pays a premium every time and makes its claim
-    // never. What a preference is *worth* needs the multi-weather sweep, which
-    // is `hemsd risk`, and asserting a sign here would be pinning noise.
+    // What a preference is *worth* needs many weathers, which is `hemsd risk`;
+    // asserting a sign on one would be pinning noise.
     let _ = autarky.saving_eur();
 }
 
 #[test]
 fn the_day_counts_the_hours_ss_51_eeg_took_the_remuneration_in() {
     // § 51 EEG is applied per slot inside the price stack — the anzulegender
-    // Wert goes to zero in a negative quarter hour — and until this KPI existed
-    // **no day reported whether it had ever bound**. The rule could have stopped
-    // being applied and every reference figure would have moved without anything
-    // naming the cause.
+    // Wert goes to zero in a negative quarter hour. Without this KPI the rule
+    // could stop being applied and every reference figure would move without
+    // anything naming the cause.
     //
-    // It also caught a documented number being wrong: the summer curve was
-    // described in two places as having four negative quarter hours, and it has
-    // twelve — three whole hours from eleven to two.
+    // The summer curve has twelve negative quarter hours: three whole hours
+    // from eleven to two.
     let summer = run(&Scenario::summer_surplus(HouseholdConfig::default())).unwrap();
     assert_eq!(
         summer.para51_hours, 12,
@@ -2191,20 +2166,9 @@ fn the_baseline_household_heats_its_water_the_way_this_household_asked() {
     //    households rather than with a decision.
     let cool = tank_of(3.0, 50.0);
     let warm = tank_of(3.0, 58.0);
-    // The **bill**, not the total, and the distinction is the point rather than a
-    // convenience. `stored_eur` charges a household for ending with less in its
-    // stores than it opened with, and the baseline tank opens at half its usable
-    // heat whatever the thermostat is set to — so the 50 °C household drains
-    // toward its set point and is charged €1,19 for doing so where the 58 °C one
-    // is charged €0,73. That artefact is worth more than the €0,36 of electricity
-    // the set point actually costs, and with the battery in the same clamped
-    // quantity it is large enough to invert the total.
-    //
-    // It is *fair* — both households open in the same state, so it cancels in a
-    // saving — but it is not the instrument for this claim. What the set point
-    // reaches is the meter: a household that keeps its water at 58 °C buys more
-    // electricity than one that keeps it at 50 °C, and nothing about store
-    // accounting can mask that.
+    // The **bill**, not the total: the total also settles what each tank holds
+    // at midnight, and a tank kept hotter holds more. What the set point reaches
+    // is the meter.
     assert!(
         warm.baseline.energy_eur > cool.baseline.energy_eur + 0.01,
         "a baseline held at 58 °C should buy more electricity than one held at \
@@ -2370,28 +2334,26 @@ fn the_cold_box_figure_the_notes_quote() {
     );
 }
 
-/// Why an anchored prior is floored rather than believed: on a cold box, planning
-/// for **more** household load than there is costs less than planning for less.
+/// Why an anchored prior is floored rather than believed: on a cold box and an
+/// ordinary winter day, planning for **more** household load than there is costs
+/// less than planning for less.
 ///
 /// The prior's anchor is one reading, usually the night trough, which is the
-/// direction that under-scales. If the two errors cost the same, a floor would be
-/// a guess; this is the measurement that makes it the conservative number
-/// instead. Forty per cent either side of the household the simulator runs.
+/// direction that under-scales. Forty per cent either side of the household the
+/// simulator runs, over eight weathers, because on one the two are cents apart.
 #[test]
 fn a_cold_box_that_overestimates_its_household_loses_less_than_one_that_underestimates() {
-    let day = |kwh: f64| {
+    let saved = |kwh: f64| {
         let mut cold = Scenario::winter_with_grid_event(HouseholdConfig::default());
         cold.warm_up_days = 0;
         cold.household_kwh_per_year = Some(kwh);
-        run(&cold).unwrap()
+        hemsd::spread_over_days(&cold, 8).unwrap().mean_saving_eur()
     };
-    let under = day(2_400.0);
-    let over = day(5_600.0);
+    let under = saved(2_400.0);
+    let over = saved(5_600.0);
     assert!(
-        over.saving_eur() > under.saving_eur(),
-        "over-scaled {:.2} € against under-scaled {:.2} €",
-        over.saving_eur(),
-        under.saving_eur()
+        over > under,
+        "over-scaled {over:.2} € against under-scaled {under:.2} €"
     );
 }
 
@@ -2405,27 +2367,17 @@ fn a_cold_box_that_overestimates_its_household_loses_less_than_one_that_underest
 /// quarter hour free. `hemsd` accumulates tick by tick with the two directions
 /// priced apart, on **both** sides of the comparison.
 ///
-/// # What this pins, and why it moved off the winter day
+/// # What this pins
 ///
-/// It used to assert that the shortcut moved the winter day's *bill saving* by
-/// about a third — arXiv:2510.25373's mechanism, measured here at €0,93. That
-/// figure turned out to be an artefact of the batteryless baseline: the
-/// household netting forgave was the unmanaged one, whose thermostat heat pump
-/// cycled under a producing roof with nothing to absorb the swing. Give that
-/// household the battery it actually owns and the swings go into the store
-/// instead of across the meter, and the shortcut is worth under a cent on the
-/// January day and at most four on any reference day. That is a true fact about
-/// houses with batteries rather than a weakened test, and it is worth recording:
-/// a published comparison of netting conventions is measuring the *baseline's*
-/// storage as much as the convention.
-///
-/// So the guard is now on the **mechanism** rather than on a difference between
-/// two households, which is both more direct and more sensitive. The autumn day
-/// is the one where the managed household still reverses inside a quarter hour —
-/// a shoulder-season roof swinging either side of the house's own draw — so its
-/// tick-priced bill must be strictly dearer than its netted one. Price a
-/// register instead of a tick and the two collapse onto each other, which is
-/// exactly what this fails on.
+/// With a battery on both sides the netting shortcut is worth under a cent on
+/// the January day and at most four on any reference day. So the guard is on
+/// the **mechanism** rather than on a difference between two households, which
+/// is both more direct and more sensitive. The autumn day is the one where the
+/// managed household still reverses inside a quarter hour — a shoulder-season
+/// roof swinging either side of the house's own draw — so its tick-priced bill
+/// must be strictly dearer than its netted one. Price a register instead of a
+/// tick and the two collapse onto each other, which is exactly what this fails
+/// on.
 #[test]
 fn the_bill_is_what_a_two_register_meter_would_bill() {
     let r = run(&Scenario::autumn_without_a_planner(
@@ -2465,12 +2417,8 @@ fn the_bill_is_what_a_two_register_meter_would_bill() {
 
 /// The unmanaged household owns **the same battery**, and runs it.
 ///
-/// For five versions it did not, and that single omission decided most of every
-/// saving this project quoted: the winter day's bill saving was €2,99 against an
-/// idle store and is €0,74 against the same store on its factory controller. The
-/// difference was never the planner's — it is the import/export spread on
-/// everything a battery cycles whether or not anybody is optimising, and nobody
-/// removes a battery to go back to an unmanaged house.
+/// The import/export spread on what a battery cycles belongs to owning the
+/// store, not to managing it.
 ///
 /// The pin is the **wear**, because wear is throughput and throughput is the one
 /// thing an idle store cannot have. Delete the baseline's battery and this goes

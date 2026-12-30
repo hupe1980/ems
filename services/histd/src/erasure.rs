@@ -317,17 +317,31 @@ pub async fn deliver_once(
     settings: &Settings,
     client: &reqwest::Client,
 ) -> anyhow::Result<()> {
-    for (erasure, name) in store.undelivered_erasures().await? {
-        let Some(subscriber) = settings.subscribers.iter().find(|s| s.name == name) else {
+    let mut keys = std::collections::BTreeMap::new();
+    for subscriber in &settings.subscribers {
+        let key = subscriber
+            .signing_key
+            .resolve_from_process()
+            .map_err(|e| e.to_string())
+            .and_then(|k| ems_service::webhook::parse_secret(&k).map_err(|e| e.to_string()));
+        match key {
+            Ok(key) => {
+                keys.insert(subscriber.name.clone(), (subscriber, key));
+            }
+            Err(error) => {
+                tracing::error!(subscriber = %subscriber.name, %error, "no usable signing key; nothing is announced to it");
+            }
+        }
+    }
+    let names: Vec<String> = keys.keys().cloned().collect();
+    for (erasure, name) in store.undelivered_erasures(&names).await? {
+        let Some((subscriber, key)) = keys.get(&name) else {
             continue;
         };
-        let key =
-            ems_service::webhook::parse_secret(&subscriber.signing_key.resolve_from_process()?)
-                .map_err(|e| anyhow::anyhow!("{}: {e}", subscriber.name))?;
         let body = event(&erasure, settings.source()).to_bytes()?;
         // Signed when sent, so a retry carries a fresh timestamp (G8).
         let signed =
-            ems_service::webhook::sign(&key, &erasure.id, OffsetDateTime::now_utc(), &body)?;
+            ems_service::webhook::sign(key, &erasure.id, OffsetDateTime::now_utc(), &body)?;
         let mut request = client
             .post(&subscriber.url)
             .header(

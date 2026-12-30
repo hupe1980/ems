@@ -16,7 +16,7 @@
 //!   shading loss is 400 W at noon and 40 W at eight in the morning, and an
 //!   additive correction learned at noon would invent 400 W of production at
 //!   midnight;
-//! * **bucketed by hour of the local day**, because a residual at eight in the
+//! * **bucketed by hour of the solar day**, because a residual at eight in the
 //!   morning is a different fact from a residual at noon — that is where the
 //!   shade is;
 //! * **exponentially weighted**, so a roof that has just been cleaned, or a
@@ -85,6 +85,9 @@ use std::collections::BTreeMap;
 
 use ems_core::prelude::Slot;
 
+/// German standard time, all year: the sun knows no summer time.
+const STANDARD_TIME: time::UtcOffset = time::macros::offset!(+1);
+
 use crate::quantile::Band;
 
 /// The share of a new observation that enters the running estimate.
@@ -113,7 +116,7 @@ const RATIO_BOUNDS: (f64, f64) = (0.1, 3.0);
 /// `sigma = 1,2533 x MAD` and the 10-90 half-width is `1,2816 x sigma`, so the
 /// two together are 1,606.
 ///
-/// It is the **seed** for the calibrated tail multipliers below and no longer
+/// It is the **seed** for the calibrated tail multipliers below and not
 /// the answer: a roof's residual is not normal, and where the two disagree the
 /// outcomes win. Starting there rather than at one means a bucket's first few
 /// bands are the ones the Gaussian assumption would have given, which is a
@@ -304,13 +307,14 @@ impl ResidualModel {
         }
     }
 
-    /// Which bucket a slot falls in: the hour of the *local* day.
+    /// Which bucket a slot falls in: the hour in Central European *standard*
+    /// time, all year.
     ///
-    /// Local, because the shade is cast by the sun and the sun keeps local time.
-    /// A model bucketed by UTC hour learns two different corrections for the
-    /// same physical morning and swaps between them at the end of March.
+    /// The shade is cast by the sun, and the sun does not observe summer time.
+    /// By the clock on the wall, a tree learned in the nine o'clock bucket would
+    /// be looked for in the ten o'clock one from the last Sunday of March.
     fn bucket_of(slot: Slot) -> u8 {
-        u8::try_from(slot.local_minute_of_day() / 60).unwrap_or(0)
+        slot.start().to_offset(STANDARD_TIME).hour()
     }
 
     /// Record what the model said and what actually happened.
@@ -389,8 +393,8 @@ impl ResidualModel {
 
     /// The band's relative half-width, averaged over its two sides.
     ///
-    /// A single number for a band that no longer has one — kept because a
-    /// report wants one figure per slot, and because "how uncertain is this
+    /// The band has two half-widths and this is one number, because a report
+    /// wants one figure per slot, and because "how uncertain is this
     /// hour" is a fair question even when the answer is lopsided. Anything
     /// deciding something reads [`ResidualModel::spreads_at`] or the band
     /// itself.
@@ -596,5 +600,21 @@ mod tests {
         m.observe(noon(0), 5000.0, 500_000.0);
         assert!(!m.is_trained());
         assert_eq!(m.ratio_at(noon(0)), 1.0);
+    }
+
+    #[test]
+    fn a_shadow_is_looked_for_where_the_sun_is_after_the_clocks_change() {
+        use time::macros::datetime;
+        let mut model = ResidualModel::default();
+        // A tree at 09:00 UTC in the last week of standard time.
+        let march = Slot::containing(datetime!(2026-03-28 09:00 UTC));
+        for day in 0..20 {
+            model.observe(march.offset(-96 * day), 1000.0, 500.0);
+        }
+        let april = Slot::containing(datetime!(2026-03-30 09:00 UTC));
+        let there = model.correct(april, 1000.0);
+        let hour_later = model.correct(april.offset(4), 1000.0);
+        assert!(there.p50 < 600.0, "{there:?}");
+        assert!(hour_later.p50 > 900.0, "{hour_later:?}");
     }
 }

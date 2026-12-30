@@ -115,7 +115,7 @@ async fn a_restored_backup_is_erased_again_on_start_and_the_next_household_stays
         1,
         "what the next household recorded stays"
     );
-    let pending = store.undelivered_erasures().await.unwrap();
+    let pending = store.undelivered_erasures(&["fleet".into()]).await.unwrap();
     assert_eq!(pending.len(), 1, "and the subscriber is told again");
     assert_eq!(pending[0].1, "fleet");
     std::fs::remove_dir_all(journal_dir).unwrap();
@@ -180,7 +180,42 @@ async fn the_announcement_is_a_signed_cloudevent_with_the_profile_as_its_schema(
     assert_eq!(event["partitionkey"], "haus-1");
     assert_eq!(event["data"]["profile"], "erasure@1");
     assert!(
-        store.undelivered_erasures().await.unwrap().is_empty(),
+        store
+            .undelivered_erasures(&["fleet".into()])
+            .await
+            .unwrap()
+            .is_empty(),
         "delivered once"
     );
+}
+
+#[tokio::test]
+async fn a_receiver_that_is_gone_or_refuses_does_not_hold_up_the_others() {
+    let (_fixture, store) = recorded().await;
+    let everyone = ["gone".to_owned(), "refuses".into(), "fleet".into()];
+    for n in 0..101 {
+        store
+            .erase(
+                "haus-1",
+                &request(),
+                format!("e-{n:03}"),
+                ERASED + time::Duration::seconds(n),
+                None,
+                if n < 100 { &everyone[..2] } else { &everyone },
+            )
+            .await
+            .unwrap();
+        store
+            .erasure_attempted(&format!("e-{n:03}"), "refuses")
+            .await
+            .unwrap();
+    }
+
+    let pending = store.undelivered_erasures(&everyone[1..]).await.unwrap();
+
+    assert_eq!(
+        (pending[0].1.as_str(), pending[0].0.id.as_str()),
+        ("fleet", "e-100")
+    );
+    assert!(pending.iter().all(|(_, name)| name != "gone"));
 }

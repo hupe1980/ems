@@ -89,8 +89,7 @@ async fn main() -> anyhow::Result<()> {
     ems_service::metrics::publish_pool(store.db());
     // **Vital**, and the quietest of the three: a retention loop that has died
     // sweeps nothing, so the two years of `[A1 7.3]` evidence grow without bound
-    // and the only symptom is a disk filling up months later. `/livez` used to
-    // stay green through all of it.
+    // and the only symptom is a disk filling up months later.
     health.vital(
         "retention",
         signal.clone(),
@@ -161,8 +160,7 @@ async fn retention_loop(store: Store, health: Health, every_s: u64, signal: Shut
         let now = time::OffsetDateTime::now_utc();
         // A `DELETE` over two years of evidence can take a while, and on
         // PostgreSQL it takes it on a backend rather than on a runtime worker —
-        // so the sweep no longer has to be pushed off the runtime to keep a
-        // readiness probe answering.
+        // so the readiness probe keeps answering meanwhile.
         match store.prune(now).await {
             Ok(0) => {}
             Ok(gone) => tracing::info!(events = gone, "evidence past its two years deleted"),

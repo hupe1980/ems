@@ -244,9 +244,8 @@ impl Wire {
 
 #[test]
 fn the_tank_temperature_reaches_the_box() {
-    // The number the plan was missing. A store whose state of charge is unknown
-    // cannot be planned, and a plan that guessed it would decide when to heat
-    // from something nobody measured.
+    // A store whose state of charge is unknown cannot be planned, and a plan
+    // that guessed it would decide when to heat from something nobody measured.
     let mut wire = Wire::new();
     wire.open(0);
     wire.settle(0);
@@ -337,12 +336,9 @@ fn a_reconnect_does_not_resolve_a_new_circuits_values_against_an_old_ones_meanin
 
 #[test]
 fn the_box_asks_the_tank_to_heat_and_the_circuit_starts_a_loading() {
-    // The lever this driver never had. It has reported the tank's temperature
-    // since it was written — which is what put a `DhwModel` in the running
-    // plan — and a hot-water tank is a **controllable** asset, so a household
-    // whose only tank driver was this one was refused at start-up with
-    // `CannotCommand`. The plan moved a store nothing could carry the decision
-    // to.
+    // A hot-water tank is a **controllable** asset, so a household whose only
+    // tank driver could not command it would be refused at start-up with
+    // `CannotCommand`.
     //
     // CDSF scenario 2 is the shortest path there is from "the roof is
     // exporting" to "the tank is absorbing it": the button in the bathroom,

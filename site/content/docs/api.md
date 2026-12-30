@@ -23,7 +23,7 @@ and the build fails if a route or response type changes without it.
 
 ## Verify a replacement
 
-ems targets interface level L4 of the open utility stack for the household gateway and the tariff service. The four checks below are what a replacement for either has to pass, and each release measures them on Linux amd64 and arm64. Across the CloudEvent, its signature and its delivery, the sender's event ID is the same value.
+A replacement for the household gateway or the tariff service has to pass the four checks below. Each release runs them on Linux amd64 and arm64. Across the CloudEvent, its signature and its delivery, the sender's event ID is the same value.
 
 | Port | Service | Passing observation |
 |---|---|---|
@@ -175,7 +175,7 @@ This table is generated from the gateway's route table; `cargo xtask check-api` 
 
 `GET /v1/home` is the document the household page renders. Each saved car or tank goal comes as a pair: the saved settings, then the feasibility assessment. The assessment is null while the device telemetry it needs is missing. `shadow: true` marks a gateway that observes but does not control.
 
-When the household Matter pilot is configured, the document includes `matter` with its node, endpoint, signed watts, receipt time and status. The Setup card labels a failed read as stale when an earlier observation exists.
+When `[matter]` is configured, the document includes `matter` with its node, endpoint, signed watts, receipt time and status. The Setup card labels a failed read as stale when an earlier observation exists.
 
 ### Receipts and closed days
 
@@ -370,17 +370,15 @@ To verify one:
    order. A record signed by another box is a valid signature and the wrong
    house.
 3. Check `typ` and that `issued_at` is recent enough for the purpose.
-4. Only then compare `reference` with the order. A record that verifies but
-   names another order — or none: the field is absent when the box was
-   commissioned before the order existed, or nobody entered it — is a
-   different failure from an invalid signature, and should be reported as
-   one: the box is genuine and the record has to be issued again.
+4. Only then compare `reference` with the order. If the reference is missing or
+   names another order, the box is genuine: ask for a new record instead of
+   reporting an invalid signature.
 5. Read it for what it is: the signature proves this box said so at that
    time. It does not prove the work was done well.
 
 ## Building demo
 
-The building and industrial demos are read-only fixtures for evaluating the commercial daemons; the household gateway does not mount their routes.
+The building and industrial demos are read-only fixtures for evaluating `bemsd` and `cemsd`; the household gateway does not mount their routes.
 
 `bemsd demo` serves `GET /v1/demo/building?case=unconfirmed` and the
 corresponding page at `/?case=unconfirmed`. Supported cases are

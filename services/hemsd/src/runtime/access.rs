@@ -43,6 +43,7 @@
 //! given one too widely. They carry no household data — that is the property
 //! that makes it safe, and it is `ems_service`'s to keep.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ems_service::auth::{Authority, Capabilities, Credentials, SiteScope, bearer};
@@ -129,10 +130,12 @@ impl ApiSettings {
 /// the box runs, which is why the set is behind a lock rather than built once.
 #[derive(Clone)]
 pub struct LocalAccess {
-    credentials: Arc<RwLock<Credentials>>,
+    granted: Arc<RwLock<Granted>>,
+    /// Moves on whenever a credential may have stopped working, so a session
+    /// that outlives its request can look again ([`Lease::withdrawn`]).
+    changed: Arc<tokio::sync::watch::Sender<u64>>,
     site: String,
-    /// The household's own token, kept so the set can be **rebuilt** when a
-    /// manager is withdrawn. `Credentials` is deliberately append-only.
+    /// The household's own token.
     ///
     /// Shared and replaceable: the household can issue itself a new one
     /// ([`LocalAccess::replace_token`]), and every clone of this set has to
@@ -142,6 +145,55 @@ pub struct LocalAccess {
     /// that deployment's to rotate, and is not replaced from here.
     issued_here: bool,
     store: Option<Arc<tokio::sync::Mutex<Store>>>,
+}
+
+/// Who is let in. `Credentials` is append-only by design, so it is rebuilt from
+/// the managers whenever one is replaced or withdrawn.
+#[derive(Default)]
+struct Granted {
+    credentials: Credentials,
+    managers: BTreeMap<String, String>,
+}
+
+impl Granted {
+    fn rebuild(&mut self, site: &str, own: String) {
+        self.credentials = self.managers.iter().fold(
+            Credentials::default().with_site(site, own),
+            |credentials, (name, token)| {
+                credentials.with_authority(
+                    Authority::new(
+                        format!("cem:{name}"),
+                        manager_capabilities(),
+                        SiteScope::One(site.to_owned()),
+                    ),
+                    token,
+                )
+            },
+        );
+    }
+}
+
+/// The credential a request came in with, for a connection that stays open.
+///
+/// A bearer token is checked once, when the socket opens. A manager withdrawn
+/// afterwards would otherwise go on driving the house for as long as it keeps
+/// that socket.
+#[derive(Clone)]
+pub struct Lease {
+    access: LocalAccess,
+    token: String,
+}
+
+impl Lease {
+    /// Resolves once the credential no longer opens this box.
+    pub async fn withdrawn(&self) {
+        let mut changed = self.access.changed.subscribe();
+        while self.access.authority_of_token(&self.token).await.is_some() {
+            if changed.changed().await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 /// An energy manager this household has connected.
@@ -197,7 +249,11 @@ impl LocalAccess {
 
     fn new(site: &str, token: &str) -> Self {
         Self {
-            credentials: Arc::new(RwLock::new(Credentials::default().with_site(site, token))),
+            granted: Arc::new(RwLock::new(Granted {
+                credentials: Credentials::default().with_site(site, token),
+                managers: BTreeMap::new(),
+            })),
+            changed: Arc::new(tokio::sync::watch::Sender::new(0)),
             site: site.to_owned(),
             own: Arc::new(std::sync::RwLock::new(token.to_owned())),
             issued_here: true,
@@ -222,18 +278,20 @@ impl LocalAccess {
             return Ok(0);
         };
         let managers = store.lock().await.managers()?;
-        let mut credentials = self.credentials.write().await;
-        for (name, token) in &managers {
-            *credentials = credentials.clone().with_authority(
-                Authority::new(
-                    format!("cem:{name}"),
-                    manager_capabilities(),
-                    SiteScope::One(self.site.clone()),
-                ),
-                token,
-            );
-        }
-        Ok(managers.len())
+        let count = managers.len();
+        self.regrant(|held| held.extend(managers)).await;
+        Ok(count)
+    }
+
+    /// Change the set of managers, rebuild who is let in, and tell every open
+    /// session to look again.
+    async fn regrant<T>(&self, change: impl FnOnce(&mut BTreeMap<String, String>) -> T) -> T {
+        let mut granted = self.granted.write().await;
+        let out = change(&mut granted.managers);
+        granted.rebuild(&self.site, self.household_token());
+        drop(granted);
+        self.changed.send_modify(|n| *n += 1);
+        out
     }
 
     /// Connect an energy manager, and return the credential it presents.
@@ -253,58 +311,36 @@ impl LocalAccess {
         if let Some(store) = &self.store {
             store.lock().await.put_manager(name, &token)?;
         }
-        let mut credentials = self.credentials.write().await;
-        *credentials = credentials.clone().with_authority(
-            Authority::new(
-                format!("cem:{name}"),
-                manager_capabilities(),
-                SiteScope::One(self.site.clone()),
-            ),
-            &token,
-        );
+        self.regrant(|held| held.insert(name.to_owned(), token.clone()))
+            .await;
         Ok(token)
     }
 
     /// Withdraw one. Returns whether it was connected.
     ///
     /// The credential stops working immediately rather than at the end of some
-    /// session: a household that has decided a manager should stop driving its
-    /// house has not decided it may finish the quarter hour first.
+    /// session, and an open one is closed ([`Lease::withdrawn`]): a household
+    /// that has decided a manager should stop driving its house has not decided
+    /// it may finish the quarter hour first.
     ///
     /// # Errors
     /// [`StoreError`](crate::store::StoreError) where the write fails.
     pub async fn forget_manager(&self, name: &str) -> Result<bool, crate::store::StoreError> {
-        let existed = match &self.store {
-            Some(store) => store.lock().await.forget_manager(name)?,
-            None => false,
-        };
-        // Rebuilt from the store rather than removed in place, because
-        // `Credentials` is deliberately append-only: it is a set of things that
-        // are allowed, and a type that could quietly drop one is a type where a
-        // revocation can go missing.
-        let rebuilt = Credentials::default().with_site(&self.site, self.household_token());
-        let mut credentials = self.credentials.write().await;
-        *credentials = rebuilt;
-        drop(credentials);
-        self.restore().await?;
+        if let Some(store) = &self.store {
+            store.lock().await.forget_manager(name)?;
+        }
+        let existed = self.regrant(|held| held.remove(name).is_some()).await;
         Ok(existed)
     }
 
     /// Every manager currently connected.
-    ///
-    /// # Errors
-    /// [`StoreError`](crate::store::StoreError) where the read fails.
-    pub async fn managers(&self) -> Result<Vec<Manager>, crate::store::StoreError> {
-        let Some(store) = &self.store else {
-            return Ok(Vec::new());
-        };
-        Ok(store
-            .lock()
-            .await
-            .managers()?
-            .into_iter()
-            .map(|(name, _)| Manager { name })
-            .collect())
+    pub async fn managers(&self) -> Vec<Manager> {
+        let granted = self.granted.read().await;
+        granted
+            .managers
+            .keys()
+            .map(|name| Manager { name: name.clone() })
+            .collect()
     }
 
     /// Whether this request may act on this household.
@@ -314,13 +350,13 @@ impl LocalAccess {
     /// for anybody else.
     pub async fn authority(&self, header: Option<&str>) -> Option<Authority> {
         let token = bearer(header)?;
-        self.credentials.read().await.authority_of(token)
+        self.granted.read().await.credentials.authority_of(token)
     }
 
     /// The authority a bare token resolves to — the household page's session
     /// cookie carries the token itself.
     pub async fn authority_of_token(&self, token: &str) -> Option<Authority> {
-        self.credentials.read().await.authority_of(token)
+        self.granted.read().await.credentials.authority_of(token)
     }
 
     /// The household's own token, for the sign-in code on the handover sheet.
@@ -338,8 +374,7 @@ impl LocalAccess {
     /// Issue the household a new token and stop answering to the old one.
     ///
     /// What makes a printed handover sheet safe to lose: the sheet carries the
-    /// token, and until this existed the only way to make a lost one worthless
-    /// was a factory reset. Every session cookie and every sign-in code made
+    /// token. Every session cookie and every sign-in code made
     /// before stops working on the next request. The managers the household
     /// connected keep their own credentials — they never held this one.
     ///
@@ -362,9 +397,7 @@ impl LocalAccess {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone_from(&token);
-        let rebuilt = Credentials::default().with_site(&self.site, &token);
-        *self.credentials.write().await = rebuilt;
-        self.restore().await?;
+        self.regrant(|_| ()).await;
         Ok(token)
     }
 
@@ -401,6 +434,9 @@ pub async fn require_token(
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
     let site = access.site().to_owned();
+    let token = bearer(presented)
+        .or_else(|| session_token(request.headers()))
+        .map(ToOwned::to_owned);
     let authority = match presented {
         Some(_) => access.authority(presented).await,
         // The household page signs in once and then presents the token as an
@@ -455,6 +491,9 @@ pub async fn require_token(
     // nothing a household asks.
     let mut request = request;
     request.extensions_mut().insert(authority);
+    if let Some(token) = token {
+        request.extensions_mut().insert(Lease { access, token });
+    }
     Ok(next.run(request).await)
 }
 
@@ -811,6 +850,51 @@ mod tests {
             Err(ReplaceError::Configured)
         ));
         assert!(access.authority_of_token("provisioned").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_manager_connected_again_is_let_in_by_its_new_token_only() {
+        for store in [None, Some(Store::in_memory().expect("a store"))] {
+            let store = store.map(|s| Arc::new(tokio::sync::Mutex::new(s)));
+            let access = LocalAccess::for_testing("site-1", "own").remembering(store);
+            let old = access.connect_manager("cem").await.expect("connected");
+            let other = access.connect_manager("other").await.expect("connected");
+            let new = access
+                .connect_manager("cem")
+                .await
+                .expect("connected again");
+
+            assert!(access.authority_of_token(&old).await.is_none());
+            assert!(access.authority_of_token(&new).await.is_some());
+
+            assert!(!access.forget_manager("nobody").await.expect("answered"));
+            assert!(access.authority_of_token(&other).await.is_some());
+            assert!(access.forget_manager("other").await.expect("answered"));
+            assert!(access.authority_of_token(&other).await.is_none());
+            assert!(access.authority_of_token("own").await.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_session_ends_with_its_credential_and_not_with_another() {
+        let access = LocalAccess::for_testing("site-1", "own");
+        let token = access.connect_manager("cem").await.expect("connected");
+        access.connect_manager("other").await.expect("connected");
+        let lease = Lease {
+            access: access.clone(),
+            token,
+        };
+        let soon = std::time::Duration::from_millis(50);
+
+        access.forget_manager("other").await.expect("forgotten");
+        assert!(tokio::time::timeout(soon, lease.withdrawn()).await.is_err());
+
+        let ended = tokio::spawn(async move { lease.withdrawn().await });
+        access.forget_manager("cem").await.expect("forgotten");
+        tokio::time::timeout(std::time::Duration::from_secs(5), ended)
+            .await
+            .expect("the session is told")
+            .expect("no panic");
     }
 
     #[test]

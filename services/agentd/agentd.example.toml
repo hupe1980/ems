@@ -4,10 +4,8 @@
 # Persistent journal for replaying reviews. Back it up before changing agentplane versions.
 journal = "/var/lib/agentd/journal.redb"
 
-# Which operator's households the specialists read. "*" is every household this
-# deployment knows, which is right for a single tenant and is a cross-tenant read
-# in any other — so it is written down rather than being what happens when a
-# field is missing.
+# Whose households the specialists read. "*" is all of them: right for one
+# tenant only.
 tenant = "*"
 
 # A shared deployment names each operator's households instead:
@@ -20,15 +18,10 @@ tenant = "*"
 
 # ── Where the days come from ─────────────────────────────────────────────────
 #
-# `obsd`'s **API**, not its database. The predicate that keeps one tenant's rows
-# out of another tenant's answer lives in `obsd`'s store, and a second
-# reader with its own SELECT is a second place for that rule to be got wrong.
+# obsd's API, not its database: obsd enforces the tenant boundary.
 obsd = "https://obsd:7780"
 
-# The credential this daemon presents there. It has to hold `hems.fleet.read` at
-# that end — a finding is about a population, and a box's own token reaches one
-# household. Unset stops the daemon: a plane whose every review is refused has an
-# empty queue, and an empty queue is what a fleet in good order looks like.
+# Needs hems.fleet.read at obsd. Required.
 obsd_token = "env:EMS_AGENTD_OBSD_TOKEN"
 
 # A background review rather than a request somebody is waiting on.
@@ -36,17 +29,13 @@ obsd_timeout_s = 30
 
 # ── How often a review runs ──────────────────────────────────────────────────
 #
-# Six hours. The specialists answer questions about a *window* of days, so a much
-# shorter cadence repeats the same answer at the cost of a read each time, and a
-# much longer one makes a § 14a pattern wait a day to be seen. Boxes report once
-# a day. Clamped to a minute at the low end.
+# Seconds between reviews; at least 60. Boxes report once a day.
 review_every_s = 21600
 
 # ── Who may read the queue ───────────────────────────────────────────────────
 #
-# It names households that did not respect a network operator's reduction, so it
-# is the fleet credential and not a site's. Empty means nothing is served — the
-# reviews still run and are still journaled.
+# Needs a fleet credential. Without an operator nothing is served; reviews still
+# run.
 #
 # [[operators]]
 # token = "env:EMS_AGENTD_OPERATOR_TOKEN"
@@ -54,21 +43,14 @@ review_every_s = 21600
 
 # ── The Model Context Protocol surface ───────────────────────────────────────
 #
-# Off by default. It speaks about households, so a token is required when it is
-# switched on, and every call is authorised as whatever authority that token
-# already carries here — the same credential the REST route reads, so the two
-# surfaces cannot come to different conclusions about one caller.
+# Off by default. Each call is authorised by the caller's own credential from
+# [[operators]].
 [mcp]
 enabled = false
-# token = "env:EMS_AGENTD_MCP_TOKEN"
 
 # ── The shell ────────────────────────────────────────────────────────────────
 #
-# A table, as on every other daemon in this workspace: an operator who
-# has written `[service]` for one has written it for all of them.
-#
-# Loopback by default: what this daemon serves is a health surface, the advisory
-# queue at `GET /v1/advice`, and `/mcp` where it is switched on.
+# Loopback by default. Serves health, GET /v1/advice, and /mcp when enabled.
 [service]
 listen = "127.0.0.1:7880"
 # Probes and /metrics, for the orchestrator and the scraper only (OPS-1).
@@ -79,11 +61,8 @@ shutdown_grace_s = 3
 
 # ── Outbound TLS ─────────────────────────────────────────────────────────────
 #
-# `platform` (the default) is the operating system's trust store, and the image
-# has to carry one. `pinned` is a PEM bundle and nothing else — it *replaces*
-# the platform roots, which is what makes pinning a control rather than a
-# decoration. Right when this daemon talks only to its own fleet. A bundle that
-# is missing or empty stops the daemon.
+# "platform" (the default) uses the system trust store. "pinned" trusts only the
+# PEM bundle; a missing or empty one stops the daemon.
 #
 # [service.http]
 # timeout_s = 30

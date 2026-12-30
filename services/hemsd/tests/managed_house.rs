@@ -662,6 +662,7 @@ async fn a_boost_reaches_the_arbiter_and_still_loses_to_the_grid() {
         previous: &previous,
         delivered: &delivered,
         phases: &phases,
+        thermal: &std::collections::BTreeMap::new(),
     });
 
     let budget = decision

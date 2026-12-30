@@ -19,7 +19,7 @@
 //!
 //! # Nothing here decides anything
 //!
-//! A view. The only judgement in the module is [`judge_goal`], and it asks the
+//! A view. The only judgement in the module is [`judge_car_price`], and it asks the
 //! planner's own session model rather than a second heuristic.
 
 use std::collections::BTreeMap;
@@ -70,6 +70,7 @@ pub const ALL_KEYS: &[&str] = &[
     "guard.lpc",
     "guard.lpp",
     "guard.para9_cap",
+    "guard.para9_cap_own_plants",
     "guard.para9_permanent",
     "guard.zero_feed_in",
     "guard.failsafe",
@@ -382,16 +383,9 @@ pub struct GoalAnswer {
 /// other device takes a slot from it.
 pub const TIGHT_ABOVE: f64 = 0.8;
 
-/// Judge a car goal with the planner's own session model.
-///
-/// `session` is the session the planner would plan: what is in the car, the goal
-/// as target and departure, the charge point's limits.
-#[must_use]
-pub fn judge_goal(session: &ems_optimizer::model::EvSession, now: Slot) -> GoalAnswer {
-    judge_car_price(session, now, None, None)
-}
-
-/// Judge the time window using only confirmed prices within the requested cap.
+/// Judge a car goal with the planner's own session model: what is in the car,
+/// the goal as target and departure, the charge point's limits. Under a price
+/// cap only the quarter hours with a confirmed price within it count.
 #[must_use]
 pub fn judge_car_price(
     session: &ems_optimizer::model::EvSession,
@@ -1037,8 +1031,6 @@ pub struct ReservedLevy {
     pub ct_per_kwh: rust_decimal::Decimal,
 }
 
-/// The reserved levy in a price from `now` on. A signed price sheet brings its
-/// own figures, so what it prices uses none.
 /// The two figures a price can carry under a reservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1281,7 +1273,9 @@ fn goal_slope(input: &Live<'_>, id: &AssetId, slot: Slot) -> Option<f64> {
 /// Name the statutory share this roof is under: which one it is depends on the
 /// site, and the guard's reason carries only that one applied.
 fn name_the_share(why: &mut Explanation, site: &Site) {
-    use ems_grid::para9::{GenerationProfile, StatutoryLimit, site_statutory_limit};
+    use ems_grid::para9::{
+        GenerationProfile, StatutoryLimit, rests_on_own_plants_alone, site_statutory_limit,
+    };
 
     let (Some((ceiling, limit)), Some(roof)) =
         (site_statutory_limit(site), GenerationProfile::of_site(site))
@@ -1291,9 +1285,11 @@ fn name_the_share(why: &mut Explanation, site: &Site) {
     why.key = match limit {
         StatutoryLimit::Zero => "guard.zero_feed_in",
         StatutoryLimit::Cap50Permanent => "guard.para9_permanent",
-        StatutoryLimit::Cap50 | StatutoryLimit::Cap60 | StatutoryLimit::Cap70Legacy => {
-            "guard.para9_cap"
-        }
+        _ if rests_on_own_plants_alone(site) => "guard.para9_cap_own_plants",
+        StatutoryLimit::Cap50
+        | StatutoryLimit::Cap60
+        | StatutoryLimit::Cap60Shared
+        | StatutoryLimit::Cap70Legacy => "guard.para9_cap",
     };
     why.citation = Some(limit.citation());
     // Of the whole roof: arrays of different years make a share no paragraph names.
@@ -1649,11 +1645,12 @@ mod tests {
     fn the_feed_in_cap_names_the_roofs_own_share_and_paragraph() {
         use ems_core::asset::CapRelief;
         use time::macros::date;
-        let shown = |commissioned, relief, kwp: f64, zero_feed_in| {
+        let shown = |commissioned, relief, kwp: f64, zero_feed_in, others: Option<f64>| {
             let mut config = crate::site::HouseholdConfig::default();
             let pv = config.pv.as_mut().expect("a roof");
             pv.para9 = pv.para9.with_relief(relief);
             pv.para9.zero_feed_in = zero_feed_in;
+            pv.para9.others_dc = others.map(Power::from_kw);
             config
                 .declared
                 .entry("pv".to_owned())
@@ -1671,11 +1668,11 @@ mod tests {
         };
         let (y2026, y2027) = (date!(2026 - 06 - 01), date!(2027 - 06 - 01));
         assert_eq!(
-            shown(y2026, CapRelief::None, 9.8, false),
+            shown(y2026, CapRelief::None, 9.8, false, None),
             ("guard.para9_cap", "60".to_owned(), "§ 9 Abs. 2 EEG 2023")
         );
         assert_eq!(
-            shown(y2027, CapRelief::None, 9.8, false),
+            shown(y2027, CapRelief::None, 9.8, false, Some(0.0)),
             (
                 "guard.para9_cap",
                 "50".to_owned(),
@@ -1683,15 +1680,28 @@ mod tests {
             )
         );
         assert_eq!(
-            shown(y2027, CapRelief::ImsysWithControl, 30.0, false),
+            shown(y2027, CapRelief::ImsysWithControl, 30.0, false, None),
             (
                 "guard.para9_permanent",
                 "50".to_owned(),
                 "§ 9 Abs. 2b EEG 2027"
             )
         );
+        // Nobody said whether the building carries plants of others.
         assert_eq!(
-            shown(y2026, CapRelief::None, 9.8, true),
+            shown(y2027, CapRelief::None, 9.8, false, None).0,
+            "guard.para9_cap_own_plants"
+        );
+        assert_eq!(
+            shown(y2027, CapRelief::None, 15.0, false, Some(10.0)),
+            (
+                "guard.para9_cap",
+                "60".to_owned(),
+                "§ 9 Abs. 2 S. 1 Nr. 2 lit. b EEG 2027"
+            )
+        );
+        assert_eq!(
+            shown(y2026, CapRelief::None, 9.8, true, None),
             ("guard.zero_feed_in", "0".to_owned(), "§ 9 Abs. 2c EEG 2027")
         );
     }
@@ -1753,11 +1763,14 @@ mod tests {
     fn a_goal_with_a_night_ahead_is_feasible_and_one_with_an_hour_is_not() {
         // 44 % → 80 % of 60 kWh is 21,6 kWh; ten hours at 11 kW is ample.
         let (s, now) = session(26.4, 48.0, 40);
-        assert_eq!(judge_goal(&s, now).verdict, Verdict::Feasible);
+        assert_eq!(
+            judge_car_price(&s, now, None, None).verdict,
+            Verdict::Feasible
+        );
         // One hour delivers about 10 kWh, so 80 % is out of reach — and the
         // answer says what is reachable instead of planning for less silently.
         let (s, now) = session(26.4, 48.0, 4);
-        let a = judge_goal(&s, now);
+        let a = judge_car_price(&s, now, None, None);
         assert_eq!(a.verdict, Verdict::Impossible);
         let reach = a.reachable_soc.expect("a reachable level");
         assert!(reach > 0.44 && reach < 0.80, "{reach}");
@@ -1846,7 +1859,8 @@ mod tests {
         for slots in [9, 12, 20, 40] {
             let (s, now) = session(26.4, 48.0, slots);
             assert!(
-                (judge_goal(&s, now).tightness.unwrap() - s.tightness(now)).abs() < 1e-9,
+                (judge_car_price(&s, now, None, None).tightness.unwrap() - s.tightness(now)).abs()
+                    < 1e-9,
                 "{slots}"
             );
         }
@@ -1856,7 +1870,7 @@ mod tests {
     fn a_goal_that_needs_nearly_all_the_time_left_is_tight() {
         // 2,3 hours at 11 kW × 0,92 ≈ 23,3 kWh deliverable against 21,6 needed.
         let (s, now) = session(26.4, 48.0, 9);
-        assert_eq!(judge_goal(&s, now).verdict, Verdict::Tight);
+        assert_eq!(judge_car_price(&s, now, None, None).verdict, Verdict::Tight);
     }
 
     #[test]
@@ -2069,6 +2083,6 @@ mod tests {
     #[test]
     fn a_car_already_there_is_met() {
         let (s, now) = session(50.0, 48.0, 8);
-        assert_eq!(judge_goal(&s, now).verdict, Verdict::Met);
+        assert_eq!(judge_car_price(&s, now, None, None).verdict, Verdict::Met);
     }
 }

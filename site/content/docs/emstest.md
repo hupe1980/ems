@@ -1,9 +1,10 @@
 +++
 title = "Testing with emstest"
-description = "emstest tests any home energy manager from pytest: a simulated SunSpec household and an EEBUS § 14a Steuerbox, failing a test on a feed-in cap breach or a limit no device took."
+description = "Test any home energy manager from pytest with emstest: a simulated SunSpec household and an EEBUS § 14a Steuerbox that catch missed limits and caps."
 weight = 13
 
 [extra]
+meta_title = "Test a HEMS with pytest and a virtual Steuerbox"
 group = "Integration and operations"
 +++
 
@@ -131,6 +132,11 @@ a fixture's household at teardown, and `house.assert_feed_in_cap_held()` at
 once. `house.breaches` lists each run of steps past the cap with its worst
 export. Pass `feed_in_cap_kw=` to `House` to judge from the first step.
 
+`house.silence("meter")` cuts the line to the grid meter, `"inverter"` or
+`"battery"`: its reads and writes fail while the rest of the household runs on,
+so a test can require that a limit is kept without it. `house.answer("meter")`
+restores it.
+
 ```text
 HemsError: grid export went past the 4.00 kW feed-in cap in 23 step(s), 1 run(s); worst 6.50 kW
 
@@ -165,6 +171,7 @@ LostLimit: the § 14a limit of 4.2 kW (import) set at 10:00:05 was not taken wit
 
 ```python
 box = et.Steuerbox(trust="<HEMS SKI>")
+# feed_in=True: the box speaks LPP (§ 9 EEG) as well as LPC
 box.connect("192.0.2.10:4712")       # or box.listen(port=4712); box.wait_ready()
 box.limit(4.2, duration=7200)        # Acknowledgement(active=True, kw=4.2, …)
 box.clear()                          # deactivates the limit

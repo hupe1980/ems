@@ -4,8 +4,7 @@
 # Seconds between upstream price requests.
 poll_interval_s = 900
 request_timeout_s = 60
-# A fleet retrying a failed public API every fifteen seconds is a denial of
-# service against somebody who is giving the data away.
+# Longest pause between retries after failures.
 max_backoff_s = 3600
 # How many slots the cache must cover before this daemon calls itself ready.
 # Ninety-six is one day: a box asking for a 24-hour horizon can then be answered
@@ -53,15 +52,8 @@ shutdown_grace_s = 20
 
 # ── The curated Modul 3 calendars ────────────────────────────────────────────
 #
-# There is no machine-readable national format for a Zählzeitdefinition — a PDF
-# or an Excel sheet per network operator — so somebody transcribes each one,
-# once per Netzgebiet rather than once per household, and this is where the
-# fleet keeps them.
-#
-# Every entry is checked against the BDEW Anwendungshilfe at start-up and a
-# violation **refuses to start** the daemon: a fleet serving windows nobody may
-# sell is a whole Netzgebiet of households priced against a tariff nobody may be
-# billed on, which is worse than one box getting it wrong.
+# Transcribed Modul 3 calendars, one per network operator. An invalid entry
+# stops the daemon.
 #
 # [[modul3]]
 # netzbetreiber = "NB-14A-3"

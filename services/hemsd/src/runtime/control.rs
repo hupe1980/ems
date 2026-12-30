@@ -27,10 +27,11 @@
 //! scheduled on an interval that **skips** rather than bursts, and the overruns
 //! are counted — [`Status::overruns`] is the number, and it belongs on a screen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
-use ems_core::prelude::{AssetId, Energy, Power, Site, Slot, UserOverride};
+use ems_core::prelude::{AssetId, Energy, Power, Site, Slot, ThermalMode, UserOverride};
 use ems_realtime::guard::GuardConfig;
 use ems_realtime::{Arbiter, ArbiterConfig, PhaseState, Tick};
 use ems_service::{Health, Shutdown};
@@ -350,7 +351,13 @@ pub async fn run(
     let started = OffsetDateTime::now_utc();
 
     let mut carried = carried_from(started);
+    let mut last_tick: Option<std::time::Instant> = None;
     if let Some(store) = &store {
+        catch_up(
+            &mut *store.lock().await,
+            &managed.site.id.to_string(),
+            started,
+        );
         match store.lock().await.closed_days() {
             Ok(mut days) => carried.last_day = days.pop(),
             Err(error) => tracing::warn!(%error, "the latest closed receipt could not be read"),
@@ -368,6 +375,8 @@ pub async fn run(
         }
         let now = OffsetDateTime::now_utc();
         let began = std::time::Instant::now();
+        let dt = last_tick.map_or(period, |last| held_for(began - last, period));
+        last_tick = Some(began);
 
         // The same rule, one voice down: an instruction a manager has stopped
         // renewing drops out here rather than being cancelled, and the asset
@@ -392,7 +401,7 @@ pub async fn run(
             store.as_ref(),
             series.as_deref(),
             &mut carried,
-            period,
+            dt,
             now,
         )
         .await;
@@ -413,6 +422,19 @@ pub async fn run(
     }
 }
 
+/// How long the last tick's readings stand for.
+///
+/// The time that really passed, so a tick that ran late loses no energy, and
+/// one period where it was longer than a reading can speak for: a box that was
+/// suspended for an hour did not measure that hour.
+fn held_for(elapsed: Duration, period: Duration) -> Duration {
+    if elapsed <= (period * 3).max(Duration::from_secs(10)) {
+        elapsed
+    } else {
+        period
+    }
+}
+
 /// What the loop carries between ticks, on the tick it starts.
 ///
 /// A constructor rather than an initialiser in the middle of `run`: it is
@@ -427,6 +449,7 @@ fn carried_from(started: OffsetDateTime) -> Carried {
         exposure_at: None,
         previous: BTreeMap::new(),
         phases: BTreeMap::new(),
+        thermal: BTreeMap::new(),
         delivered: BTreeMap::new(),
         delivered_slot: Slot::containing(started),
         slot_price: None,
@@ -442,22 +465,22 @@ fn carried_from(started: OffsetDateTime) -> Carried {
         scored: crate::runtime::day::Scored::default(),
         overruns: 0,
         pv_wh: 0.0,
-        pv_samples: 0,
+        pv_seen: Duration::ZERO,
         load_wh: 0.0,
         indoor_c_sum: 0.0,
-        indoor_samples: 0,
+        indoor_seen: Duration::ZERO,
         outdoor_c_sum: 0.0,
-        outdoor_samples: 0,
+        outdoor_seen: Duration::ZERO,
         heat_pump_wh: 0.0,
-        samples: 0,
-        grid_measured_samples: 0,
+        seen: Duration::ZERO,
+        grid_measured_seen: Duration::ZERO,
         grid_draw_wh: 0.0,
         grid_feed_wh: 0.0,
         device_draw_wh: 0.0,
         device_feed_wh: 0.0,
         storage_draw_wh: 0.0,
         storage_feed_wh: 0.0,
-        storage_samples: 0,
+        storage_seen: Duration::ZERO,
         failsafe: None,
         evidence: ems_grid::evidence::EvidenceRecorder::new(),
     }
@@ -475,26 +498,25 @@ async fn close_the_quarter_hour(
     learned: &Arc<Mutex<crate::runtime::planner::Learned>>,
     store: Option<&Arc<Mutex<crate::store::Store>>>,
     carried: &mut Carried,
-    period: std::time::Duration,
     slot: Slot,
     now: OffsetDateTime,
 ) {
-    teach(managed, learned, carried, period).await;
+    teach(managed, learned, carried).await;
     let replay = carried.replay.close();
-    register(managed.shadow, carried, store, period, replay).await;
+    register(managed.shadow, carried, store, replay).await;
     // After the register, because the day being closed is built from the rows
     // this loop has written — including the one that was just written.
     close_the_day(managed, learned, carried, store, now).await;
     carried.delivered.clear();
-    carried.samples = 0;
-    carried.grid_measured_samples = 0;
+    carried.seen = Duration::ZERO;
+    carried.grid_measured_seen = Duration::ZERO;
     carried.pv_wh = 0.0;
-    carried.pv_samples = 0;
+    carried.pv_seen = Duration::ZERO;
     carried.load_wh = 0.0;
     carried.indoor_c_sum = 0.0;
-    carried.indoor_samples = 0;
+    carried.indoor_seen = Duration::ZERO;
     carried.outdoor_c_sum = 0.0;
-    carried.outdoor_samples = 0;
+    carried.outdoor_seen = Duration::ZERO;
     carried.heat_pump_wh = 0.0;
     carried.grid_draw_wh = 0.0;
     carried.grid_feed_wh = 0.0;
@@ -502,7 +524,7 @@ async fn close_the_quarter_hour(
     carried.device_feed_wh = 0.0;
     carried.storage_draw_wh = 0.0;
     carried.storage_feed_wh = 0.0;
-    carried.storage_samples = 0;
+    carried.storage_seen = Duration::ZERO;
     carried.storage_trace = super::day::storage::Capture::default();
     if ems_core::calendar::local_day(carried.delivered_slot.start())
         != ems_core::calendar::local_day(slot.start())
@@ -674,15 +696,6 @@ async fn record(
             tracing::error!(%error, "the § 14a record could not be written");
         }
     }
-
-    // The statutory retention: `[A1 7.3]` documents an event for two years, and
-    // keeping it longer is holding a household's control history for no reason
-    // anybody asked for (G6). The column says when each row expires; something
-    // has to act on it, and the moment a record closes is the cheapest moment
-    // there is — a few times a day rather than on a timer of its own.
-    if let Err(error) = held.prune(now) {
-        tracing::warn!(%error, "the retention sweep did not run");
-    }
 }
 
 /// Add this tick's share of the quarter hour to what is being accumulated.
@@ -694,7 +707,9 @@ async fn record(
 /// A tick where the grid meter is silent contributes nothing rather than a zero.
 /// A house nobody is measuring did not use nothing, and a register that averaged
 /// the gaps in would understate a month.
-fn meter(managed: &Managed, carried: &mut Carried, observed: &Observed, seconds: f64) {
+fn meter(managed: &Managed, carried: &mut Carried, observed: &Observed, dt: Duration) {
+    let hours = dt.as_secs_f64() / 3600.0;
+    meter_the_house(managed, carried, observed, dt);
     let Some(load) = crate::drivers::household_load(observed) else {
         return;
     };
@@ -706,51 +721,29 @@ fn meter(managed: &Managed, carried: &mut Carried, observed: &Observed, seconds:
         .and_then(|m| m.power)
         .map(Power::outflow);
     let pv = measured_pv.unwrap_or(Power::ZERO);
-    let hours = seconds / 3600.0;
     carried.pv_wh += pv.get() * hours;
     // Whether anything was *read* — a roof nobody metered did not produce
     // nothing, and the quarter-hour record says `None` rather than nought.
-    // Kept apart from `samples`, which counts what the *load* teacher
+    // Kept apart from `seen`, which is what the *load* teacher
     // saw.
-    carried.pv_samples += u32::from(measured_pv.is_some());
-    carried.load_wh += load.get() * hours;
-    carried.samples += 1;
-
-    // The house itself, where something measures it. Its own reading rather than
-    // the household's: the identification needs the heat that went into *this*
-    // building, and the rest of the load is not it.
-    if let Some(measured) = managed
-        .heat_pump
-        .as_ref()
-        .and_then(|id| observed.state.asset(id))
-    {
-        if let Some(indoor_c) = measured.temperature_c {
-            carried.indoor_c_sum += indoor_c;
-            carried.indoor_samples += 1;
-        }
-        // The weather at *this* building, where the unit has its own sensor —
-        // which a heat pump nearly always does, because its defrost logic runs
-        // on nothing else.
-        if let Some(outdoor_c) = measured.outdoor_c {
-            carried.outdoor_c_sum += outdoor_c;
-            carried.outdoor_samples += 1;
-        }
-        if let Some(power) = measured.power {
-            carried.heat_pump_wh += power.inflow().get() * hours;
-        }
+    if measured_pv.is_some() {
+        carried.pv_seen += dt;
     }
+    carried.load_wh += load.get() * hours;
+    carried.seen += dt;
 
     // …and the registers a settlement is computed from. The connection point in
     // both directions, what the storage system and the charge point drew and
     // gave together — `Z1NB¼`, `Z1NE¼`, `Z2V¼`, `Z2E¼` — and the storage
     // system's own half of that pair, `Z3V¼` and `Z3E¼`.
     if let Some(grid) = observed.state.grid.and_then(|m| m.power) {
-        carried.grid_measured_samples += u32::from(
-            observed
-                .state
-                .grid
-                .is_some_and(|m| m.quality == metering::QualityFlag::Measured),
-        );
+        if observed
+            .state
+            .grid
+            .is_some_and(|m| m.quality == metering::QualityFlag::Measured)
+        {
+            carried.grid_measured_seen += dt;
+        }
         carried.grid_draw_wh += grid.inflow().get() * hours;
         carried.grid_feed_wh += grid.outflow().get() * hours;
     }
@@ -791,12 +784,38 @@ fn meter(managed: &Managed, carried: &mut Carried, observed: &Observed, seconds:
                         .and_then(|m| m.power),
                 };
                 if let Some(roof) = roof {
-                    carried.storage_trace.observe(grid, roof, p, soc);
+                    carried.storage_trace.observe(grid, roof, p, soc, dt);
                 }
             }
             carried.storage_draw_wh += p.inflow().get() * hours;
             carried.storage_feed_wh += p.outflow().get() * hours;
-            carried.storage_samples += 1;
+            carried.storage_seen += dt;
+        }
+    }
+}
+
+/// The room, the weather at the wall and the heat that went in: what the
+/// building is identified from. None of it comes from the grid meter, so a
+/// silent one does not stop it.
+fn meter_the_house(managed: &Managed, carried: &mut Carried, observed: &Observed, dt: Duration) {
+    if let Some(measured) = managed
+        .heat_pump
+        .as_ref()
+        .and_then(|id| observed.state.asset(id))
+    {
+        if let Some(indoor_c) = measured.temperature_c {
+            carried.indoor_c_sum += indoor_c * dt.as_secs_f64();
+            carried.indoor_seen += dt;
+        }
+        // The weather at *this* building, where the unit has its own sensor —
+        // which a heat pump nearly always does, because its defrost logic runs
+        // on nothing else.
+        if let Some(outdoor_c) = measured.outdoor_c {
+            carried.outdoor_c_sum += outdoor_c * dt.as_secs_f64();
+            carried.outdoor_seen += dt;
+        }
+        if let Some(power) = measured.power {
+            carried.heat_pump_wh += power.inflow().get() * dt.as_secs_f64() / 3600.0;
         }
     }
 }
@@ -863,10 +882,81 @@ async fn close_the_day(
         return;
     };
 
-    let site = managed.site.id.to_string();
-    let mut guard = store.lock().await;
+    let mut held = store.lock().await;
+    if let Some(closed) = report_the_day(
+        &mut held,
+        &managed.site.id.to_string(),
+        finished,
+        unplanned,
+        clipping,
+        feed_in,
+        &scored,
+        now,
+    ) {
+        carried.last_day = Some(closed);
+    }
+    sweep(&held, now);
+}
+
+/// Drop what is past its retention. `[A1 7.3]` keeps an event for two years, and
+/// keeping it longer is holding a household's control history for no reason.
+fn sweep(store: &crate::store::Store, now: OffsetDateTime) {
+    if let Err(error) = store.prune(now) {
+        tracing::warn!(%error, "the retention sweep did not run");
+    }
+}
+
+/// Close the days that ended while this box was off, as far back as a week.
+///
+/// A box switched off over midnight has recorded a day nobody closed: the
+/// household would miss its receipt and the fleet its report, though every
+/// register is there.
+fn catch_up(store: &mut crate::store::Store, site: &str, now: OffsetDateTime) {
+    let closed: std::collections::BTreeSet<time::Date> = match store.closed_days() {
+        Ok(days) => days
+            .iter()
+            .filter_map(crate::month::ClosedDay::date)
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "the closed days could not be read");
+            return;
+        }
+    };
+    let today = ems_core::calendar::local_day(now);
+    for back in (1..=7).rev() {
+        let day = today - time::Duration::days(back);
+        if !closed.contains(&day) {
+            report_the_day(
+                store,
+                site,
+                day,
+                super::day::Unplanned::resumed(),
+                super::day::Clipping::default(),
+                super::day::FeedIn::default(),
+                &super::day::Scored::default(),
+                now,
+            );
+        }
+    }
+    sweep(store, now);
+}
+
+/// Build one finished day from its registers, keep the receipt and queue the
+/// report. Returns the receipt, where there is one.
+#[allow(clippy::too_many_arguments)]
+fn report_the_day(
+    store: &mut crate::store::Store,
+    site: &str,
+    finished: time::Date,
+    unplanned: super::day::Unplanned,
+    clipping: super::day::Clipping,
+    feed_in: super::day::FeedIn,
+    scored: &super::day::Scored,
+    now: OffsetDateTime,
+) -> Option<crate::month::ClosedDay> {
+    let mut kept = None;
     let built = crate::runtime::day::report_and_bill(
-        &guard, &site, finished, unplanned, clipping, feed_in, &scored,
+        store, site, finished, unplanned, clipping, feed_in, scored,
     );
     match built {
         Ok(Some(super::day::ClosedReport {
@@ -881,8 +971,8 @@ async fn close_the_day(
             receipt.comparison = comparison;
             receipt.comparison_gap = comparison_gap;
             receipt.arbitrage = arbitrage;
-            match guard.put_closed_day(&receipt) {
-                Ok(closed) => carried.last_day = closed,
+            match store.put_closed_day(&receipt) {
+                Ok(closed) => kept = closed,
                 Err(error) => tracing::warn!(%error, %finished, "the closed day could not be kept"),
             }
             let event = ems_events::envelope::Event::new(
@@ -893,13 +983,13 @@ async fn close_the_day(
                 // sending a second.
                 format!("{site}:{finished}"),
                 now,
-                site.as_str(),
+                site,
                 &day,
             )
             .about(finished.to_string());
             match event.to_bytes() {
                 Ok(body) => {
-                    if let Err(error) = guard.queue_event(
+                    if let Err(error) = store.queue_event(
                         &event.id,
                         ems_events::SITE_DAY_REPORTED.as_str(),
                         &body,
@@ -925,6 +1015,7 @@ async fn close_the_day(
         ),
         Err(error) => tracing::error!(%error, %finished, "the day could not be built"),
     }
+    kept
 }
 
 /// Keep the measured interval even when its tariff or market evidence is missing.
@@ -932,10 +1023,9 @@ async fn register(
     shadow: bool,
     carried: &Carried,
     store: Option<&Arc<Mutex<crate::store::Store>>>,
-    period: std::time::Duration,
     replay: Option<super::day::replay::GridReplay>,
 ) {
-    let (Some(store), true) = (store, carried.grid_measured_samples > 0) else {
+    let (Some(store), true) = (store, !carried.grid_measured_seen.is_zero()) else {
         return;
     };
     let slot = carried.delivered_slot;
@@ -945,8 +1035,7 @@ async fn register(
             p.price_known
                 && (p.export_known || carried.grid_feed_wh == 0.0)
                 && p.shared_import_ct.is_none()
-                && period.checked_mul(carried.grid_measured_samples)
-                    == Some(std::time::Duration::from_mins(15))
+                && super::day::is_a_quarter(carried.grid_measured_seen)
         })
         .map(|p| crate::month::IntervalTerms {
             import_ct: p.import_ct,
@@ -979,8 +1068,9 @@ async fn register(
         // A site with no battery at all reports `None` for the same reason, and
         // that is the case where `ems_grid::mispel` refuses A4 — correctly, as
         // A4 is *defined* by a separately metered store.
-        storage_consumption: (carried.storage_samples > 0).then(|| kwh(carried.storage_draw_wh)),
-        storage_generation: (carried.storage_samples > 0).then(|| kwh(carried.storage_feed_wh)),
+        storage_consumption: (!carried.storage_seen.is_zero())
+            .then(|| kwh(carried.storage_draw_wh)),
+        storage_generation: (!carried.storage_seen.is_zero()).then(|| kwh(carried.storage_feed_wh)),
         anzulegender_wert: price.and_then(|p| p.support_ct),
         spot_price: price.and_then(|p| p.market_ct),
     };
@@ -993,9 +1083,9 @@ async fn register(
         registers: quarter,
         watched: shadow,
         replay,
-        storage: carried.storage_trace.complete(period),
+        storage: carried.storage_trace.complete(),
         terms,
-        production: (carried.pv_samples > 0).then(|| kwh(carried.pv_wh)),
+        production: (!carried.pv_seen.is_zero()).then(|| kwh(carried.pv_wh)),
     };
 
     if let Err(error) = store
@@ -1028,23 +1118,19 @@ async fn teach(
     managed: &Managed,
     learned: &Arc<Mutex<crate::runtime::planner::Learned>>,
     carried: &mut Carried,
-    period: std::time::Duration,
 ) {
     // The house first, because it is the one of the three that survives a
     // silent grid meter. A household whose meter dropped out for a quarter hour
     // still has a room that got warmer, and the building is identified from
     // that and not from the connection point.
-    teach_the_house(managed, learned, carried, period).await;
-    if carried.samples == 0 {
+    teach_the_house(managed, learned, carried).await;
+    if carried.seen.is_zero() {
         return;
     }
     // The mean over what was actually observed rather than over the whole slot.
     // A box restarted at 12:07 saw half a quarter hour, and dividing its half by
     // a whole would teach the household as half the size it is.
-    let covered_hours = f64::from(carried.samples) * period.as_secs_f64() / 3600.0;
-    if covered_hours <= 0.0 {
-        return;
-    }
+    let covered_hours = carried.seen.as_secs_f64() / 3600.0;
     let pv = carried.pv_wh / covered_hours;
     let load = Power::new(carried.load_wh / covered_hours);
 
@@ -1061,7 +1147,7 @@ async fn teach(
         .copied();
     learned.lock().await.observe(
         carried.delivered_slot,
-        modelled.filter(|_| carried.pv_samples == carried.samples),
+        modelled.filter(|_| carried.pv_seen == carried.seen),
         pv,
         load,
     );
@@ -1071,7 +1157,7 @@ async fn teach(
     // produce honestly, and without it twenty independent *real* days would
     // never reach `obsd` — so `forecast_is_calibrated` could only ever be true
     // of simulations.
-    if carried.has_forecast_actuals(period) {
+    if carried.has_forecast_actuals() {
         let published = managed.bands.read().await;
         carried
             .scored
@@ -1084,12 +1170,14 @@ pub(crate) fn decide(
     arbiter: &Arbiter,
     tick: Tick<'_>,
     managed_id: Option<&AssetId>,
+    mut refresh: BTreeSet<AssetId>,
 ) -> ems_realtime::Decision {
     use ems_core::prelude::{Command, FallbackCause, Reason, Setpoint};
     let state = tick.state;
     let now = tick.now;
     let age = arbiter.config().guard.max_measurement_age;
-    let mut decision = arbiter.tick_with_refresh(tick, managed_id);
+    refresh.extend(managed_id.cloned());
+    let mut decision = arbiter.tick_with_refresh(tick, &refresh);
     let Some(id) = managed_id else {
         return decision;
     };
@@ -1113,6 +1201,19 @@ pub(crate) fn decide(
         decision.setpoints.push(release);
     }
     decision
+}
+
+/// The devices whose link has just come up.
+///
+/// A command written while the link was down never arrived, and a device that
+/// lost power has forgotten the one before, so each is told again where it
+/// stands instead of at the next change worth a message.
+fn relinked(events: &[(AssetId, ems_drv::DriverEvent)]) -> BTreeSet<AssetId> {
+    events
+        .iter()
+        .filter(|(_, event)| matches!(event, ems_drv::DriverEvent::Link(ems_drv::LinkState::Up)))
+        .map(|(asset, _)| asset.clone())
+        .collect()
 }
 
 /// Send what the arbiter decided to the drivers that speak for each asset.
@@ -1205,8 +1306,8 @@ async fn keep_the_failsafe(
 /// `None` where neither exists, and the caller then teaches nothing: a sample
 /// with no outdoor temperature is one whose heat loss is unattributable.
 async fn outdoor_over(managed: &Managed, carried: &Carried) -> Option<f64> {
-    if carried.outdoor_samples > 0 {
-        return Some(carried.outdoor_c_sum / f64::from(carried.outdoor_samples));
+    if !carried.outdoor_seen.is_zero() {
+        return Some(carried.outdoor_c_sum / carried.outdoor_seen.as_secs_f64());
     }
     managed
         .outdoor
@@ -1232,9 +1333,8 @@ async fn teach_the_house(
     managed: &Managed,
     learned: &Arc<Mutex<crate::runtime::planner::Learned>>,
     carried: &Carried,
-    period: std::time::Duration,
 ) {
-    if carried.indoor_samples == 0 {
+    if carried.indoor_seen.is_zero() {
         return;
     }
     let Some(id) = managed.heat_pump.as_ref() else {
@@ -1251,13 +1351,10 @@ async fn teach_the_house(
     let Some(outdoor_c) = outdoor_over(managed, carried).await else {
         return;
     };
-    let indoor_c = carried.indoor_c_sum / f64::from(carried.indoor_samples);
+    let indoor_c = carried.indoor_c_sum / carried.indoor_seen.as_secs_f64();
     // The mean over what was actually observed, like the load teacher: a box
     // restarted mid-slot saw a fraction of it.
-    let covered_hours = f64::from(carried.indoor_samples) * period.as_secs_f64() / 3600.0;
-    if covered_hours <= 0.0 {
-        return;
-    }
+    let covered_hours = carried.indoor_seen.as_secs_f64() / 3600.0;
     let heat_kw = carried.heat_pump_wh / covered_hours / 1000.0 * hp.cop.at(outdoor_c);
     // The same series the plan was made against, for the same reason the outdoor
     // temperature is: an aperture fitted against one forecast and planned
@@ -1323,6 +1420,8 @@ struct Carried {
     previous: BTreeMap<AssetId, Power>,
     /// The conductor policy for each switchable charge point.
     phases: BTreeMap<AssetId, PhaseState>,
+    /// Which way each reversible heat pump was told to run.
+    thermal: BTreeMap<AssetId, ThermalMode>,
     /// Energy each asset has moved since the quarter hour began.
     delivered: BTreeMap<AssetId, Energy>,
     /// Which quarter hour that is.
@@ -1345,20 +1444,19 @@ struct Carried {
     overruns: u64,
     /// Production accumulated over the quarter hour in progress, watt-hours.
     pv_wh: f64,
-    /// How many ticks of it were actually read off a meter. Zero is a roof
-    /// nobody measured, which is a different fact from a roof that produced
-    /// nothing.
-    pv_samples: u32,
+    /// How long it was actually read off a meter. Zero is a roof nobody
+    /// measured, which is a different fact from a roof that produced nothing.
+    pv_seen: Duration,
     /// The household's own load over the same, watt-hours.
     load_wh: f64,
-    /// Indoor temperature summed over the quarter hour, °C, and how many ticks
-    /// of it there were.
+    /// Indoor temperature times seconds over the quarter hour, and how long it
+    /// was read.
     ///
-    /// Kept apart from `samples` for the same reason `pv_samples` is: a house
+    /// Kept apart from `seen` for the same reason `pv_seen` is: a house
     /// with no room sensor is not a house at 0 °C, and the building learns
     /// nothing from a quarter hour rather than the wrong thing.
     indoor_c_sum: f64,
-    indoor_samples: u32,
+    indoor_seen: Duration,
     /// The same for the outdoor temperature, where the appliance measures one.
     ///
     /// Kept apart from the forecast the plan was made against, and preferred
@@ -1366,16 +1464,16 @@ struct Carried {
     /// this is the wall of one house. The **plan** still uses the forecast,
     /// because the future cannot be measured.
     outdoor_c_sum: f64,
-    outdoor_samples: u32,
+    outdoor_seen: Duration,
     /// What the heat pump drew over the same, watt-hours **electrical**.
     ///
     /// Electrical here and thermal at the slot boundary: the conversion needs
     /// the coefficient of performance at the slot's outdoor temperature, and
     /// that is not known until the planner has published the slot's weather.
     heat_pump_wh: f64,
-    /// How many ticks contributed to those two.
-    samples: u32,
-    grid_measured_samples: u32,
+    /// How long the household's load was measured.
+    seen: Duration,
+    grid_measured_seen: Duration,
     /// The quarter hour's metered flows, watt-hours, in the registers MiSpeL
     /// and § 42c settle from.
     ///
@@ -1395,14 +1493,14 @@ struct Carried {
     /// ticks, and a battery whose meter went quiet for a minute would otherwise
     /// hand the settlement a charge point that briefly ran backwards.
     ///
-    /// `storage_samples` is the denominator that decides whether they are
+    /// `storage_seen` is the denominator that decides whether they are
     /// reported at all. Zero is a box with no battery meter — which is a
     /// different fact from a battery that stood still, and the difference is
     /// exactly what A4 turns on (the roof's argument, applied to the register
     /// the Festlegung asks for).
     storage_draw_wh: f64,
     storage_feed_wh: f64,
-    storage_samples: usize,
+    storage_seen: Duration,
     /// The failsafe last written down, so an unchanged one is not rewritten.
     failsafe: Option<ems_drv::Failsafe>,
     /// The § 14a record, built as the loop runs.
@@ -1414,10 +1512,10 @@ struct Carried {
 }
 
 impl Carried {
-    fn has_forecast_actuals(&self, period: std::time::Duration) -> bool {
-        self.pv_samples == self.samples
-            && self.grid_measured_samples == self.samples
-            && period.checked_mul(self.samples) == Some(std::time::Duration::from_mins(15))
+    fn has_forecast_actuals(&self) -> bool {
+        self.pv_seen == self.seen
+            && self.grid_measured_seen == self.seen
+            && super::day::is_a_quarter(self.seen)
     }
 
     /// Account for the decision against the quarter's plan and matched replay.
@@ -1426,22 +1524,20 @@ impl Carried {
         managed: &Managed,
         observed: &Observed,
         decision: &ems_realtime::arbiter::Decision,
-        period: std::time::Duration,
+        dt: Duration,
         now: OffsetDateTime,
     ) {
         if managed.can_replay {
             let sample = super::day::replay::Sample::from_tick(observed, managed, now, decision);
-            self.replay.observe(sample, managed.shadow, period);
+            self.replay.observe(sample, managed.shadow, dt);
         }
 
         for (asset, watts) in &decision.commanded {
-            let moved = Energy::new(watts.get() * period.as_secs_f64() / 3600.);
+            let moved = Energy::new(watts.get() * dt.as_secs_f64() / 3600.);
             *self.delivered.entry(asset.clone()).or_insert(Energy::ZERO) += moved;
         }
-        self.clipping.tick(
-            decision.clipped.values().copied().sum(),
-            u32::try_from(period.as_secs()).unwrap_or(u32::MAX),
-        );
+        self.clipping
+            .tick(decision.clipped.values().copied().sum(), dt);
     }
 
     /// How far back the exposure figure looks.
@@ -1588,7 +1684,7 @@ async fn tick(
     store: Option<&Arc<Mutex<crate::store::Store>>>,
     series: Option<&crate::series::Series>,
     carried: &mut Carried,
-    period: std::time::Duration,
+    dt: Duration,
     now: OffsetDateTime,
 ) -> (Status, usize) {
     // A quarter hour is what a plan commits energy over, so the tally that
@@ -1597,16 +1693,17 @@ async fn tick(
     // which is what makes it the right place to teach the forecasts.
     let slot = Slot::containing(now);
     if slot != carried.delivered_slot {
-        close_the_quarter_hour(managed, learned, store, carried, period, slot, now).await;
+        close_the_quarter_hour(managed, learned, store, carried, slot, now).await;
     }
 
     // Counted here rather than derived from the plan's age on the screen: the
     // screen answers "how stale is the plan now", and the fleet asks "how much
     // of the day did this box spend without one" — which is a sum over ticks and
     // cannot be recovered from a single instant.
+    // A plan the arbiter no longer follows is a tick without one.
     carried.unplanned.tick(
-        plan.is_some(),
-        u32::try_from(period.as_secs()).unwrap_or(u32::MAX),
+        plan.is_some_and(|p| !p.is_stale(now, arbiter.config().max_plan_age)),
+        dt,
     );
 
     // ── 1. What the drivers said ────────────────────────────────────────────
@@ -1672,8 +1769,10 @@ async fn tick(
             previous: &carried.previous,
             delivered: &carried.delivered,
             phases: &carried.phases,
+            thermal: &carried.thermal,
         },
         managed.storage_control.as_ref(),
+        relinked(&events),
     );
 
     // ── 3. Back to the hardware ─────────────────────────────────────────────
@@ -1681,7 +1780,7 @@ async fn tick(
         deliver(registry, &decision.setpoints, now).await;
     }
 
-    carried.account_decision(managed, &observed, &decision, period, now);
+    carried.account_decision(managed, &observed, &decision, dt, now);
 
     // …and whether the § 9 EEG ceiling held.
     watch_feed_in(managed, carried, &observed);
@@ -1702,7 +1801,7 @@ async fn tick(
     // reports. Where the grid meter is silent there is nothing to learn from
     // this tick, and nothing is invented: a house nobody measured did not use
     // nothing.
-    meter(managed, carried, &observed, period.as_secs_f64());
+    meter(managed, carried, &observed, dt);
 
     // …and the tick itself, for the household's own history. Written **after**
     // the evidence record and the meters: a series is diagnostic, and a store
@@ -1722,6 +1821,7 @@ async fn tick(
 
     carried.previous.clone_from(&decision.commanded);
     carried.phases.clone_from(&decision.phases);
+    carried.thermal.clone_from(&decision.thermal);
 
     let (mut screen, silent) =
         tick_status(managed, carried, observed, decision, cem_status, plan, now);
@@ -1939,35 +2039,70 @@ mod tariff_register_tests {
     #[test]
     fn forecast_scoring_requires_a_full_quarter_of_measured_roof_and_connection_data() {
         let mut carried = carried_from(time::OffsetDateTime::UNIX_EPOCH);
-        let period = std::time::Duration::from_secs(5);
-        carried.samples = 1;
-        carried.pv_samples = 1;
-        carried.grid_measured_samples = 1;
-        assert!(!carried.has_forecast_actuals(period));
-        carried.samples = 180;
-        carried.pv_samples = 180;
-        assert!(!carried.has_forecast_actuals(period));
-        carried.grid_measured_samples = 180;
-        assert!(carried.has_forecast_actuals(period));
-        carried.pv_samples = 179;
-        assert!(!carried.has_forecast_actuals(period));
+        let quarter = Duration::from_mins(15);
+        carried.seen = quarter;
+        carried.pv_seen = quarter;
+        assert!(!carried.has_forecast_actuals());
+        carried.grid_measured_seen = quarter;
+        assert!(carried.has_forecast_actuals());
+        carried.pv_seen = Duration::from_secs(899);
+        assert!(!carried.has_forecast_actuals());
+    }
+
+    #[test]
+    fn a_late_tick_loses_no_energy_and_a_suspended_box_invents_none() {
+        let second = Duration::from_secs(1);
+        assert_eq!(
+            held_for(Duration::from_millis(2_300), second),
+            Duration::from_millis(2_300)
+        );
+        assert_eq!(held_for(Duration::from_secs(3_600), second), second);
+    }
+
+    #[test]
+    fn a_day_that_ended_while_the_box_was_off_is_closed_when_it_starts() {
+        let mut store = crate::store::Store::in_memory().unwrap();
+        let noon = time::macros::datetime!(2026-11-23 11:00 UTC);
+        let recorded = |at| crate::store::Recorded {
+            registers: ems_grid::mispel::QuarterHour {
+                grid_draw: rust_decimal::dec!(0.25),
+                ..ems_grid::mispel::QuarterHour::empty(Slot::containing(at))
+            },
+            watched: false,
+            replay: None,
+            storage: None,
+            terms: None,
+            production: None,
+        };
+        store.put_quarter_hour(&recorded(noon), noon).unwrap();
+        let morning = noon + time::Duration::hours(20);
+        store.put_quarter_hour(&recorded(morning), morning).unwrap();
+
+        catch_up(&mut store, "haus", morning);
+        catch_up(&mut store, "haus", morning);
+
+        let days: Vec<_> = store
+            .closed_days()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.day)
+            .collect();
+        assert_eq!(
+            days,
+            ["2026-11-23"],
+            "the day that is over, once, and not today"
+        );
+        assert_eq!(store.pending_outbound(9).unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn measured_energy_survives_without_price_or_forecast() {
         let now = time::macros::datetime!(2026-11-23 10:00 UTC);
         let mut carried = carried_from(now);
-        carried.grid_measured_samples = 900;
+        carried.grid_measured_seen = Duration::from_mins(15);
         carried.grid_draw_wh = 1_250.0;
         let store = Arc::new(Mutex::new(crate::store::Store::in_memory().unwrap()));
-        register(
-            false,
-            &carried,
-            Some(&store),
-            std::time::Duration::from_secs(1),
-            None,
-        )
-        .await;
+        register(false, &carried, Some(&store), None).await;
         let rows = store.lock().await.quarter_hours().unwrap();
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
@@ -1975,5 +2110,57 @@ mod tariff_register_tests {
         assert!(row.terms.is_none());
         assert!(row.registers.spot_price.is_none());
         assert!(row.registers.anzulegender_wert.is_none());
+    }
+
+    /// A device whose link comes back may have missed the last command, or lost
+    /// its power and forgotten it.
+    #[test]
+    fn a_device_is_told_again_when_its_link_comes_back_and_not_otherwise() {
+        use ems_drv::{DriverEvent, LinkState};
+        let home = crate::Household::build(&crate::HouseholdConfig::default()).unwrap();
+        let asset = home.evse.clone().unwrap();
+        let now = time::macros::datetime!(2026-11-23 10:00 UTC);
+        let idle = ems_core::prelude::Measurement::power(now, Power::ZERO);
+        let state = ems_realtime::guard::SiteState {
+            grid: Some(idle),
+            assets: home
+                .site
+                .assets
+                .iter()
+                .map(|a| (a.id().clone(), idle))
+                .collect(),
+            ..Default::default()
+        };
+        let (limits, wanted, cem) = Default::default();
+        let (delivered, phases) = Default::default();
+        let arbiter = Arbiter::new(ArbiterConfig::default());
+        let mut previous = BTreeMap::new();
+        let mut thermal = BTreeMap::new();
+        let mut told = |events: &[(AssetId, DriverEvent)]| {
+            let tick = Tick {
+                now,
+                site: &home.site,
+                state: &state,
+                limits: &limits,
+                plan: None,
+                overrides: &wanted,
+                cem: &cem,
+                previous: &previous,
+                delivered: &delivered,
+                phases: &phases,
+                thermal: &thermal,
+            };
+            let decision = decide(&arbiter, tick, None, relinked(events));
+            previous.clone_from(&decision.commanded);
+            thermal.clone_from(&decision.thermal);
+            decision.setpoints.iter().any(|s| s.asset == asset)
+        };
+        let link = |state| [(asset.clone(), DriverEvent::Link(state))];
+
+        assert!(told(&[]), "the first tick tells everybody");
+        assert!(!told(&[]), "and an unchanged target is not repeated");
+        assert!(!told(&link(LinkState::Down)));
+        assert!(told(&link(LinkState::Up)));
+        assert!(!told(&[]));
     }
 }

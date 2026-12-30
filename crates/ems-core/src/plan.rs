@@ -187,9 +187,8 @@ impl SlotPlan {
 /// credits the optimiser for a cycle it paid for in battery life.
 ///
 /// So the same terms are reported for the plan **and** for the baseline it is
-/// measured against. A baseline with no battery pays no wear, which is
-/// precisely the point — the comparison is only fair once both sides carry
-/// every cost they incur.
+/// measured against, which owns the same battery on plain self-consumption: the
+/// comparison is only fair once both sides carry every cost they incur.
 ///
 /// # Every term of the objective is a term of the report
 ///
@@ -209,23 +208,16 @@ pub struct CostBreakdown {
     pub curtailment_eur: f64,
     /// Kelvin-hours outside the comfort band, at the household's own price.
     pub discomfort_eur: f64,
-    /// Energy the period **borrowed** from the stores, valued at what it would
-    /// cost to put back.
+    /// What the period took out of the stores, or left in them as a credit
+    /// below zero: the battery, the tank and the walls ([`Inventory`]).
     ///
-    /// A plan that starts the day with a full battery and ends with an empty one
-    /// has not saved what the meter says it saved; it has spent something it
-    /// started with, and a comparison over one day would otherwise credit it for
-    /// exactly that. The objective already values what it leaves behind
-    /// (`terminal_value_factor`), so this is the same number on the other side
-    /// of the ledger and the plan and the period that judges it agree.
+    /// Without it a household that lets its house cool and its battery run empty
+    /// looks cheap on the day it does so, and one that ends the day warm and
+    /// charged looks expensive.
     ///
-    /// **Never negative, on purpose.** The mirror case — ending with *more* in
-    /// the stores than the period began with — is a real credit and it is
-    /// deliberately not taken, because the baseline the saving is measured
-    /// against has no battery to store anything in and so can never earn it. The
-    /// asymmetry runs the safe way: a saving figure may understate itself, and it
-    /// may not flatter itself. Over a period that starts and ends in the same
-    /// state, which is what a week or a month does, it is zero either way.
+    /// Priced at the **cheapest** import price of the period, for both
+    /// households. No kilowatt-hour from the grid was bought for less, so a
+    /// credit cannot be earned by filling a store and calling it a saving.
     #[cfg_attr(feature = "serde", serde(default))]
     pub stored_eur: f64,
     /// Charge put into the car **beyond what the household asked for**, valued
@@ -241,9 +233,7 @@ pub struct CostBreakdown {
     ///
     /// # Why it is not [`CostBreakdown::stored_eur`]
     ///
-    /// `stored_eur` is deliberately one-sided: the credit for ending fuller than
-    /// you started is refused on **both** sides, so neither household can earn
-    /// it and a saving cannot flatter itself with it. **Both households have the same car.** A
+    /// **Both households have the same car.** A
     /// kilowatt-hour a controller pushed into it past the target is a
     /// kilowatt-hour nobody buys later, and refusing to credit it measures a
     /// manager that absorbed a sunny afternoon into the car against one that
@@ -328,6 +318,28 @@ impl CostBreakdown {
     }
 }
 
+/// What a household's stores hold at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Inventory {
+    /// In the battery, kWh.
+    pub battery_kwh: f64,
+    /// The electricity the heat in the tank takes, kWh.
+    pub tank_kwh: f64,
+    /// The electricity the warmth in the walls and the air takes, kWh, against
+    /// any fixed reference. Zero while the house needs no heating.
+    pub building_kwh: f64,
+}
+
+impl Inventory {
+    /// What moving from here to `closing` cost, euros: positive where the period
+    /// lived off its stores, negative where it left more in them.
+    #[must_use]
+    pub fn drawn_down_eur(&self, closing: &Self, cheapest_import_eur_per_kwh: f64) -> f64 {
+        let total = |i: &Self| i.battery_kwh + i.tank_kwh + i.building_kwh;
+        (total(self) - total(closing)) * cheapest_import_eur_per_kwh.max(0.0)
+    }
+}
+
 /// A finished plan.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -395,15 +407,6 @@ impl Plan {
     #[must_use]
     pub fn expected_saving_eur(&self) -> Option<f64> {
         Some(self.baseline_cost?.total() - self.expected_cost?.total())
-    }
-
-    /// The saving on the electricity bill alone, ignoring wear and comfort.
-    ///
-    /// The number a household recognises from its invoice. It is deliberately
-    /// *not* the headline: it is always the flattering one.
-    #[must_use]
-    pub fn expected_bill_saving_eur(&self) -> Option<f64> {
-        Some(self.baseline_cost?.billed_eur() - self.expected_cost?.billed_eur())
     }
 }
 
@@ -478,8 +481,6 @@ mod tests {
         // The whole reason the breakdown exists: comparing bills alone hands the
         // optimiser 20 cents of battery life it actually spent.
         let p = plan();
-        assert!((p.expected_bill_saving_eur().unwrap() - 1.4).abs() < 1e-9);
         assert!((p.expected_saving_eur().unwrap() - 1.2).abs() < 1e-9);
-        assert!(p.expected_saving_eur() < p.expected_bill_saving_eur());
     }
 }

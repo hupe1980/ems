@@ -76,12 +76,7 @@ pub struct Reviewed {
     pub specialist: &'static str,
     /// The run in the journal that produced it, so a finding can be replayed.
     ///
-    /// A [`RunId`] rather than the string it used to be. Nothing changes on the
-    /// wire — `agentplane` 0.32 made `Serialize` write the same prefixed form
-    /// `Display` already wrote (`run_01J8Z…`) — and two things change here: a
-    /// replay parses nothing, and a run identifier that is not one cannot be
-    /// constructed. This type's own test used to build `run: "r".into()`, which
-    /// is not a run and which no reader would have caught.
+    /// A typed [`RunId`], so an invalid identifier cannot be constructed.
     pub run: RunId,
     /// When the review ran.
     #[serde(with = "time::serde::rfc3339")]

@@ -90,17 +90,6 @@ pub struct Sky {
     pub points: Vec<SkyPoint>,
 }
 
-impl Sky {
-    /// Irradiance and temperature indexed by slot, for the local roof model.
-    #[must_use]
-    pub fn by_slot(&self) -> BTreeMap<Slot, SkyPoint> {
-        self.points
-            .iter()
-            .map(|p| (Slot::containing(p.slot), *p))
-            .collect()
-    }
-}
-
 /// One priced quarter hour, as `tariffd` publishes it.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct PricePoint {
@@ -226,12 +215,6 @@ impl Fleet {
             forecastd: settings.forecastd_url.clone(),
             location: settings.location.clone(),
         })
-    }
-
-    /// Whether anything is configured at all.
-    #[must_use]
-    pub fn is_configured(&self) -> bool {
-        self.tariffd.is_some() || self.forecastd.is_some()
     }
 
     /// Whether prices are available to be asked for.
@@ -437,12 +420,8 @@ mod tests {
         // ICON-D2 publishes cloud cover and some models do not, so the field is
         // optional on the wire. A missing one must not read as a clear sky.
         let sky: Sky = serde_json::from_str(SKY).expect("a captured answer");
-        let by_slot = sky.by_slot();
-        assert_eq!(by_slot.len(), 2);
-        let first = by_slot.values().next().expect("a point");
-        assert_eq!(first.cloud_cover, Some(0.2));
-        let second = by_slot.values().nth(1).expect("a second point");
-        assert_eq!(second.cloud_cover, None);
+        let cover: Vec<_> = sky.points.iter().map(|p| p.cloud_cover).collect();
+        assert_eq!(cover, [Some(0.2), None]);
     }
 
     #[test]
@@ -455,7 +434,6 @@ mod tests {
             &ems_service::HttpSettings::default(),
         )
         .expect("a client");
-        assert!(!fleet.is_configured());
         assert!(!fleet.has_prices());
         assert!(!fleet.has_weather());
     }

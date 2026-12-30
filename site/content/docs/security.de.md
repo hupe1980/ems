@@ -13,7 +13,7 @@ Eine ems-Installation hat drei Identitäten zu prüfen: das Gateway, das den Bro
 
 Melde dich mit den Zugangsdaten des Haushalts bei **Setup** an. Bevor du dem HTTPS-Zertifikat des Gateways vertraust, vergleiche seinen Fingerabdruck mit dem Übergabeprotokoll des Installateurs.
 
-Die Steuerbox erreicht das Gateway über SHIP, den EEBUS-Transport, bei dem jede Seite über den Subject Key Identifier (SKI) ihres Zertifikats identifiziert wird. Bevor du eine wartende Steuerbox freigibst, vergleiche ihren SKI mit dem, den der Messstellenbetreiber angegeben hat. Eine unbekannte Gegenstelle wartet auf Freigabe und tauscht bis dahin keine Steuerdaten aus.
+Die Steuerbox erreicht das Gateway über SHIP, den EEBUS-Transport, bei dem jede Seite über den Subject Key Identifier (SKI) ihres Zertifikats identifiziert wird. Bevor du eine wartende Steuerbox freigibst, vergleiche ihren SKI mit dem, den der Messstellenbetreiber angegeben hat. Eine unbekannte Gegenstelle wartet auf Freigabe und tauscht bis dahin keine Steuerdaten aus. Eine wartende Gegenstelle hält eine freigegebene Steuerbox nie auf.
 
 Das Gateway behält seinen SHIP-Schlüssel und die vertrauten Gegenstellen über Neustarts hinweg. Unter Unix beschränkt es sein Ledger auf das Konto, unter dem es läuft; schütze Backups genauso, denn wer den privaten Schlüssel hat, kann sich als das Gateway ausgeben. Halte Modbus-Geräte in einem abgeschotteten Netz: Lese- und Schreibzugriffe über Modbus TCP tragen keine Identität des Aufrufers. [Geräteanleitung](@/docs/devices.de.md).
 

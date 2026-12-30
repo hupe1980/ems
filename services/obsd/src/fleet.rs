@@ -320,10 +320,9 @@ mod tests {
     /// finding of its own.
     ///
     /// § 14a arrives as an instruction and leaves a record, so a breach of it
-    /// has something to be read out of. § 9 Abs. 2 EEG applies by force of law,
-    /// leaves no record, and for a long time the fleet had no answer about it at
-    /// all — which is exactly backwards, because the limit nobody sends is the
-    /// one nobody notices.
+    /// has something to be read out of. § 9 Abs. 2 EEG applies by force of law
+    /// and leaves no record, and the limit nobody sends is the one nobody
+    /// notices.
     #[test]
     fn a_roof_over_its_paragraph_nine_ceiling_is_a_finding_of_its_own() {
         let mut fleet = Fleet::default();

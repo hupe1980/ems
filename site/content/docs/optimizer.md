@@ -1,6 +1,6 @@
 +++
 title = "Household energy planner"
-description = "How the ems planner schedules EV charging, home batteries, heat pumps and appliances over 48 hours of quarter-hour prices, within § 14a and household limits, and spreads neighbours on one tariff."
+description = "How the ems planner schedules EV charging, batteries, heat pumps and appliances over 48 hours of quarter-hour prices, within § 14a EnWG and household limits."
 weight = 8
 
 [extra]
@@ -29,15 +29,14 @@ When the network operator reduces the site under § 14a EnWG, the limit applies 
 
 ### Neighbours on one tariff do not start at once
 
-Households on the same dynamic tariff all see the same cheapest quarter hour, and starting together overloads the transformer ([arXiv:2610.05916](https://arxiv.org/abs/2610.05916)). Each box therefore adds a fixed rank to the import price: a number between 0 and 1 per quarter hour, derived from its SHIP identity, weighted by `stagger_eur_per_kwh` (default 1 ct/kWh, at most 10 ct). Near-equal prices are then ordered differently in every home, and the same home keeps the same order on every re-plan.
+Households on the same dynamic tariff all see the same cheapest quarter hour, and starting together overloads the transformer ([arXiv:2610.05916](https://arxiv.org/abs/2610.05916)). Each box therefore adds a fixed rank to the import price: a number between 0 and 1 per quarter hour, derived from its SHIP identity, weighted by `stagger_eur_per_kwh` in `[control.preferences]` (default 1 ct/kWh, at most 10 ct; `0` turns it off). Near-equal prices are then ordered differently in every home, and the same home keeps the same order on every re-plan.
 
 - A home pays at most the weight per imported kWh; the cost report leaves it out.
 - The § 14a ceiling stays a constraint, so no rank buys past it.
-- In the test suite, forty homes on one four-hour cheap window spread across all of it, and the street's peak falls below half of lockstep.
 
-### The building is discretised exactly, not by explicit Euler
+### The building is discretised exactly
 
-The thermal model advances room and building temperatures under constant inputs over each slot. The air in an ordinary house reacts with a time constant of about thirteen minutes, shorter than the 15-minute slot. An explicit Euler step at that size makes the planned air temperature oscillate after every change of heat input and overstates the effect of heating by about two thirds; exact discretisation keeps the continuous model's response. Heat remaining at the end of the horizon carries a terminal value, so the last slot is not rewarded for leaving the building cold. [Thermal storage model](@/docs/domain-model.md#the-heat-nobody-paid-for).
+The thermal model advances room and building temperatures under constant inputs over each slot. The air in an ordinary house reacts with a time constant of about thirteen minutes, shorter than the 15-minute slot. The planner therefore uses an exact discretisation, which stays accurate at that step. Heat remaining at the end of the horizon carries a terminal value, so the last slot is not rewarded for leaving the building cold. [Thermal storage model](@/docs/domain-model.md#the-heat-nobody-paid-for).
 
 ## § 42c: the neighbours' roof as a cheap block of import
 
@@ -52,8 +51,23 @@ In an energy-sharing community under § 42c EnWG, the planner treats community e
 | `horizon_slots` | `192` | Planning horizon in quarter hours; 192 covers two days |
 | `replan_every_s` | `300` | Seconds between planning runs |
 | `solve_budget_s` | `10.0` | Solver time limit in seconds; `0` disables it |
+| `risk` | `median` | How the plan treats an uncertain forecast, see below |
 
 A wall-clock budget can make the best result found depend on how busy the machine was. Set `solve_budget_s = 0` when the same inputs must always give the same plan.
+
+### One forecast or three
+
+By default the planner plans for the median forecast and corrects itself every few minutes. It can also weigh three weathers at once, a dull, a middling and a bright one:
+
+| `risk` | What it does |
+|---|---|
+| `median` | Plans for the middle forecast |
+| `expected` | Plans for the average of three weathers |
+| `hedged` | The same, with extra weight on the expensive one |
+| `adaptive` | Three weathers only while the car needs more than a third of the time it has left |
+| `pessimistic` | Plans for little sun and high demand |
+
+Keep `median` for the lowest cost on ordinary days. Choose `adaptive` if a full car in the morning matters more than a few cents a day. `hemsd risk` compares the settings over twenty simulated weathers.
 
 ## What the plan carries
 

@@ -1,13 +1,14 @@
 //! The heat pump, over EEBUS: the compressor it can run, and the room it heats.
 //!
-//! Two use cases on one session, because they are two halves of one decision and
-//! a household has one heat pump. **OHPCF** is the lever — the one use case in
-//! the whole set that can ask an appliance to consume *more*. **MRT** is the
-//! state that lever is aimed at: the air temperature of the space, which is what
-//! the planner's thermal model is integrated from and what identifies which
-//! house this is.
+//! Three use cases on one session, because a household has one heat pump.
+//! **OHPCF** is the lever — the one use case in the whole set that can ask an
+//! appliance to consume *more*. **MRT** is the state that lever is aimed at: the
+//! air temperature of the space, which is what the planner's thermal model is
+//! integrated from and what identifies which house this is. **LPC** is the
+//! limit: here the box is the Energy Guard and the unit answers, which is how a
+//! § 14a reduction reaches the heat pump and how its confirmation comes back.
 //!
-//! They are in one driver rather than two because SHIP has one session per peer
+//! They are in one driver because SHIP has one session per peer
 //! pair. Two drivers dialling the same unit would be two connections to a device
 //! that grants one, and the second would spend the day being refused.
 //!
@@ -56,6 +57,16 @@
 //! nothing on the wire carries a room's volume — an approximation, and the
 //! honest one available.
 //!
+//! # The limit
+//!
+//! A [`Command::ConsumptionCeiling`] becomes an LPC limit, and the unit's answer
+//! a [`DriverEvent::Command`]. A lower ceiling goes out at once; a higher one
+//! waits for the five minutes the implementation guide asks between writes
+//! (§2.10), so a plan that moves every quarter hour never floods the unit.
+//!
+//! LPC gives the unit a failsafe too: the power it holds itself to when this box
+//! goes silent. It is stated by the caller, who knows the device's § 14a minimum.
+//!
 //! What the driver does **not** report is power. What the unit draws is the site
 //! meter's business, and the registry allows one measuring driver per asset.
 //!
@@ -70,7 +81,10 @@ use eebus::model::PowerSequenceId;
 use eebus::model::{DeviceType, EntityType, Function};
 use eebus::spine::{Engine, LocalDevice, LocalEntity, SpineEvent};
 use eebus::usecases::hvac::{mot, mrt};
-use eebus::usecases::limitation;
+use eebus::usecases::limitation::{
+    self, Direction, EnergyGuardActor, FailsafeValues, GuardEvent, LimitWrite, Unanswered,
+};
+use eebus::usecases::lpc;
 use eebus::usecases::monitoring::{MonitoringApplianceActor, MonitoringEvent, UnitId};
 use eebus::usecases::ohpcf::{self, CompressorOffer};
 use ems_core::prelude::{AssetId, Measurement, Power};
@@ -78,7 +92,7 @@ use ems_core::setpoint::Command;
 use time::OffsetDateTime;
 
 use crate::{
-    Driver, DriverCapabilities, DriverError, DriverEvent, Flexibility, LinkState,
+    CommandOutcome, Driver, DriverCapabilities, DriverError, DriverEvent, Flexibility, LinkState,
     eebus::SpineIdentity,
 };
 
@@ -87,6 +101,13 @@ const ENTITY: [u32; 1] = [1];
 /// One `Generic` client feature for all client functionality, as the LPC
 /// implementation guide § 3.3 asks.
 const CLIENT_FEATURE: u32 = 1;
+/// Where this box's own heartbeat is served from, which LPC requires of the side
+/// that sets a limit.
+const DIAGNOSIS_FEATURE: u32 = 2;
+
+/// How long the unit holds its failsafe at least: the shortest LPC allows
+/// (`[LPC-922]`).
+const FAILSAFE_FOR: StdDuration = StdDuration::from_secs(2 * 3_600);
 
 /// "Now", as OHPCF spells it: no delay at all.
 ///
@@ -135,18 +156,27 @@ pub struct HeatPump {
     started_at: OffsetDateTime,
     link: LinkState,
     events: Vec<DriverEvent>,
+    /// The Energy Guard: what turns a ceiling into an LPC limit.
+    guard: EnergyGuardActor,
+    /// The unit that takes limits, once it has announced that it does.
+    limited: Option<eebus::model::AddressDevice>,
+    /// The ceiling last asked for, to tell a tightening from a release.
+    ceiling: Option<Power>,
 }
 
 impl HeatPump {
-    /// A CEM driving the compressor on `asset`.
+    /// A CEM driving the compressor on `asset`, and limiting the unit around it.
+    ///
+    /// `failsafe` is what the unit holds itself to when this box falls silent.
     ///
     /// # Errors
     /// [`DriverError::Unsupported`] where `identity` does not make a valid SPINE
-    /// device address.
+    /// device address, or `failsafe` is not a power of 0 W or more.
     pub fn new(
         asset: AssetId,
         started_at: OffsetDateTime,
         identity: &SpineIdentity,
+        failsafe: Power,
     ) -> Result<Self, DriverError> {
         let mut device = LocalDevice::new(
             &identity.vendor,
@@ -162,10 +192,19 @@ impl HeatPump {
         device
             .add_entity(
                 LocalEntity::new(ENTITY, EntityType::CEM)
-                    .with_feature(limitation::client_feature(CLIENT_FEATURE)),
+                    .with_feature(limitation::client_feature(CLIENT_FEATURE))
+                    .with_feature(limitation::device_diagnosis_feature(DIAGNOSIS_FEATURE)),
             )
             .expect("entity [1] is the first one added");
         let client = device.address_of(&ENTITY, CLIENT_FEATURE);
+        let diagnosis = device.address_of(&ENTITY, DIAGNOSIS_FEATURE);
+        let guard = EnergyGuardActor::new(
+            client.clone(),
+            diagnosis,
+            FailsafeValues::new(FAILSAFE_FOR).consumption(failsafe.get()),
+            StdDuration::ZERO,
+        )
+        .map_err(|e| DriverError::Unsupported(format!("not a failsafe for a heat pump: {e}")))?;
         let mut engine = Engine::new(device);
         engine.add_use_case(ENTITY, CLIENT_FEATURE, &ohpcf::CEM);
         // The same one `Generic` client feature carries both: the LPC
@@ -173,6 +212,7 @@ impl HeatPump {
         // functionality rather than mirroring each server feature it reads.
         engine.add_use_case(ENTITY, CLIENT_FEATURE, &mrt::MONITORING_APPLIANCE);
         engine.add_use_case(ENTITY, CLIENT_FEATURE, &mot::MONITORING_APPLIANCE);
+        engine.add_use_case(ENTITY, CLIENT_FEATURE, &lpc::ENERGY_GUARD);
         Ok(Self {
             asset,
             engine,
@@ -185,7 +225,79 @@ impl HeatPump {
             started_at,
             link: LinkState::Down,
             events: Vec::new(),
+            guard,
+            limited: None,
+            ceiling: None,
         })
+    }
+
+    /// Say what became of a limit.
+    fn answered(&mut self, reports: Vec<GuardEvent>, now: OffsetDateTime) {
+        for report in reports {
+            let outcome = match report {
+                GuardEvent::Ready { device, .. } => {
+                    self.limited = Some(device);
+                    continue;
+                }
+                // The opening write of a session with no ceiling is a release,
+                // and nobody asked for it.
+                GuardEvent::LimitAccepted { limit, .. } if limit.is_active => CommandOutcome {
+                    accepted: true,
+                    confirmed: Some(Power::new(limit.watts())),
+                    at: now,
+                    detail: None,
+                },
+                GuardEvent::LimitRefused { limit, error, .. } if limit.is_active => {
+                    CommandOutcome {
+                        accepted: false,
+                        confirmed: None,
+                        at: now,
+                        detail: Some(format!(
+                            "the heat pump refused {limit}, SPINE error {}",
+                            error.number()
+                        )),
+                    }
+                }
+                GuardEvent::PeerUnresponsive {
+                    outstanding: Unanswered::Limit,
+                    ..
+                } => CommandOutcome {
+                    accepted: false,
+                    confirmed: None,
+                    at: now,
+                    detail: Some("the heat pump did not answer the limit".into()),
+                },
+                GuardEvent::LimitUnavailable { .. } => CommandOutcome {
+                    accepted: false,
+                    confirmed: None,
+                    at: now,
+                    detail: Some("the heat pump lists no limit this box may write".into()),
+                },
+                _ => continue,
+            };
+            self.events.push(DriverEvent::Command(outcome));
+        }
+    }
+
+    /// Hold the unit to `ceiling`, over LPC.
+    fn limit(&mut self, ceiling: Power) -> Result<(), DriverError> {
+        let watts = ceiling.inflow().get().round();
+        // Stated for whoever attaches: a unit whose session is down gets it the
+        // moment it is back, instead of an opening release.
+        self.guard
+            .require_all(Direction::Consumption, Some(LimitWrite::active(watts)))
+            .map_err(|e| DriverError::Unsupported(e.to_string()))?;
+        let tighter = self.ceiling.is_none_or(|last| ceiling < last);
+        self.ceiling = Some(ceiling);
+        let Some(device) = &self.limited else {
+            return Err(DriverError::Unsupported(
+                "this heat pump takes no power limit over EEBUS".into(),
+            ));
+        };
+        if tighter {
+            self.guard.expedite(device, Direction::Consumption);
+        }
+        Ok(())
     }
 
     /// Whether the compressor is in the middle of a process, as far as the last
@@ -218,6 +330,8 @@ impl HeatPump {
 
     fn consume(&mut self, elapsed: StdDuration, now: OffsetDateTime) {
         while let Some(event) = self.engine.poll_event() {
+            let reports = self.guard.handle_event(&mut self.engine, &event, elapsed);
+            self.answered(reports, now);
             self.follow(&event, elapsed, now);
         }
     }
@@ -255,7 +369,7 @@ impl HeatPump {
             {
                 // Not the compressor's feature, so it is a room's — or nothing
                 // this driver asked for, which the actor ignores.
-                self.watch_rooms(event, now);
+                self.watch_rooms(event, elapsed, now);
             }
             // `resolved`, never `data`: a partial notification carrying only the
             // new state has no power value and no interrupt flags in it, and
@@ -313,14 +427,27 @@ impl HeatPump {
     }
 
     /// Fold a room's reading in and report the house's air temperature.
-    fn watch_rooms(&mut self, event: &SpineEvent, now: OffsetDateTime) {
-        let Some(MonitoringEvent::Measured { unit, .. }) = self.monitor.handle_event(event) else {
-            return;
-        };
-        if self.outdoors.as_ref() == Some(&unit) {
+    fn watch_rooms(&mut self, event: &SpineEvent, elapsed: StdDuration, now: OffsetDateTime) {
+        for event in self.monitor.handle_event(&mut self.engine, event, elapsed) {
+            match event {
+                MonitoringEvent::Measured { unit, .. } => self.measured(&unit, now),
+                // A sensor that left has no temperature, and the mean must not
+                // go on counting the last one it sent.
+                MonitoringEvent::UnitLost { unit } => {
+                    if let Some(room) = self.rooms.iter_mut().find(|(id, _)| *id == unit) {
+                        room.1 = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn measured(&mut self, unit: &UnitId, now: OffsetDateTime) {
+        if self.outdoors.as_ref() == Some(unit) {
             if let Some((degrees, stamp)) = self
                 .monitor
-                .readings(&unit)
+                .readings(unit)
                 .and_then(|readings| readings.read_at(&mot::MEASURAND))
             {
                 let mut measurement = Measurement::at(crate::eebus::taken_at(stamp, now));
@@ -334,13 +461,13 @@ impl HeatPump {
         // house, and a house is only as current as its freshest reading.
         let Some((degrees, stamp)) = self
             .monitor
-            .readings(&unit)
+            .readings(unit)
             .and_then(|readings| readings.read_at(&mrt::MEASURAND))
         else {
             return;
         };
         let at = crate::eebus::taken_at(stamp, now);
-        if let Some(room) = self.rooms.iter_mut().find(|(id, _)| *id == unit) {
+        if let Some(room) = self.rooms.iter_mut().find(|(id, _)| id == unit) {
             room.1 = Some(degrees);
         }
         // The mean over the rooms that have **spoken**, not over the ones that
@@ -477,11 +604,13 @@ impl Driver for HeatPump {
         // reading taken before a device was swapped.
         self.rooms.clear();
         self.outdoors = None;
+        self.monitor = MonitoringApplianceActor::new(self.client());
         let known: Vec<_> = self
             .engine
             .peers()
             .filter_map(|peer| peer.address.clone())
             .collect();
+        self.limited = None;
         for peer in &known {
             self.engine.remove_peer(peer);
         }
@@ -499,15 +628,16 @@ impl Driver for HeatPump {
     fn on_timeout(&mut self, now: OffsetDateTime) {
         let elapsed = self.since_start(now);
         self.engine.handle_timeout(elapsed);
+        let reports = self.guard.handle_timeout(&mut self.engine, elapsed);
+        self.answered(reports, now);
         self.consume(elapsed, now);
     }
 
     /// `on` starts the announced process; `off` aborts it.
     ///
-    /// A ceiling is deliberately **not** accepted. LPC is where a heat pump is
-    /// told to use less, and a driver that answered a `ConsumptionCeiling` by
-    /// aborting the compressor's process would turn a limit the unit could have
-    /// respected underneath into a stop it did not ask for.
+    /// A ceiling is a limit, never a stop: a unit that takes no LPC limit refuses
+    /// it, because aborting the compressor's process instead would turn a limit
+    /// it could have respected into a stop nobody asked for.
     fn command(&mut self, command: &Command, now: OffsetDateTime) -> Result<(), DriverError> {
         let sequence = self.sequence;
         match command {
@@ -552,6 +682,11 @@ impl Driver for HeatPump {
                 }
                 self.instruct(ohpcf::stop(sequence), now)
             }
+            Command::ConsumptionCeiling(ceiling) => {
+                self.limit(*ceiling)?;
+                self.on_timeout(now);
+                Ok(())
+            }
             other => Err(DriverError::Unsupported(format!("{other:?}"))),
         }
     }
@@ -570,7 +705,10 @@ impl Driver for HeatPump {
     }
 
     fn poll_deadline(&self) -> Option<OffsetDateTime> {
-        let soonest = self.engine.poll_timeout()?;
+        // With nobody to limit there is no heartbeat to keep.
+        let guard = (self.link == LinkState::Up && self.guard.peers().next().is_some())
+            .then(|| self.guard.poll_timeout());
+        let soonest = self.engine.poll_timeout().into_iter().chain(guard).min()?;
         time::Duration::try_from(soonest)
             .ok()
             .map(|d| self.started_at + d)

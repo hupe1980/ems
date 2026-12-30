@@ -23,29 +23,27 @@ async fn month_of_registers(store: &Store, site: &str, year: i32, month: u8, qua
     let first = time::Date::from_calendar_date(year, time::Month::try_from(month).unwrap(), 1)
         .expect("a real month");
     let start = ems_core::calendar::day_start_utc(first);
-    let now = start;
-    for i in 0..quarters {
-        let slot =
-            ems_core::prelude::Slot::containing(start + time::Duration::minutes(15 * i as i64));
-        store
-            .put_quarter_hour(
-                site,
-                &QuarterHour {
-                    // 0,580 kWh drawn, 0,003 fed back, and a store that took
-                    // 0,200 and gave 0,150 — a perfectly ordinary quarter hour.
-                    grid_draw: Decimal::new(580, 3),
-                    grid_feed_in: Decimal::new(3, 3),
-                    device_consumption: Decimal::new(200, 3),
-                    device_generation: Decimal::new(150, 3),
-                    anzulegender_wert: Some(Decimal::new(786, 2)),
-                    spot_price: Some(Decimal::new(1250, 2)),
-                    ..QuarterHour::empty(slot)
-                },
-                now,
-            )
-            .await
-            .expect("a register the box wrote");
-    }
+    let registers: Vec<_> = (0..quarters)
+        .map(|i| {
+            let slot =
+                ems_core::prelude::Slot::containing(start + time::Duration::minutes(15 * i as i64));
+            QuarterHour {
+                // 0,580 kWh drawn, 0,003 fed back, and a store that took
+                // 0,200 and gave 0,150 — a perfectly ordinary quarter hour.
+                grid_draw: Decimal::new(580, 3),
+                grid_feed_in: Decimal::new(3, 3),
+                device_consumption: Decimal::new(200, 3),
+                device_generation: Decimal::new(150, 3),
+                anzulegender_wert: Some(Decimal::new(786, 2)),
+                spot_price: Some(Decimal::new(1250, 2)),
+                ..QuarterHour::empty(slot)
+            }
+        })
+        .collect();
+    store
+        .put_quarter_hours(site, &registers, start)
+        .await
+        .expect("registers the box wrote");
 }
 
 /// The same month, with the storage system's **own** meter beside `Z2`.
@@ -63,30 +61,29 @@ async fn month_of_registers_with_a_metered_store(
     let first = time::Date::from_calendar_date(year, time::Month::try_from(month).unwrap(), 1)
         .expect("a real month");
     let start = ems_core::calendar::day_start_utc(first);
-    for i in 0..quarters {
-        let slot =
-            ems_core::prelude::Slot::containing(start + time::Duration::minutes(15 * i as i64));
-        store
-            .put_quarter_hour(
-                site,
-                &QuarterHour {
-                    grid_draw: Decimal::new(580, 3),
-                    grid_feed_in: Decimal::new(3, 3),
-                    device_consumption: Decimal::new(200, 3),
-                    device_generation: Decimal::new(150, 3),
-                    // Of that pair, the store's own half — the charge point took
-                    // the rest.
-                    storage_consumption: Some(Decimal::new(120, 3)),
-                    storage_generation: Some(Decimal::new(100, 3)),
-                    anzulegender_wert: Some(Decimal::new(786, 2)),
-                    spot_price: Some(Decimal::new(1250, 2)),
-                    ..QuarterHour::empty(slot)
-                },
-                start,
-            )
-            .await
-            .expect("a register the box wrote");
-    }
+    let registers: Vec<_> = (0..quarters)
+        .map(|i| {
+            let slot =
+                ems_core::prelude::Slot::containing(start + time::Duration::minutes(15 * i as i64));
+            QuarterHour {
+                grid_draw: Decimal::new(580, 3),
+                grid_feed_in: Decimal::new(3, 3),
+                device_consumption: Decimal::new(200, 3),
+                device_generation: Decimal::new(150, 3),
+                // Of that pair, the store's own half — the charge point took
+                // the rest.
+                storage_consumption: Some(Decimal::new(120, 3)),
+                storage_generation: Some(Decimal::new(100, 3)),
+                anzulegender_wert: Some(Decimal::new(786, 2)),
+                spot_price: Some(Decimal::new(1250, 2)),
+                ..QuarterHour::empty(slot)
+            }
+        })
+        .collect();
+    store
+        .put_quarter_hours(site, &registers, start)
+        .await
+        .expect("registers the box wrote");
 }
 
 /// An Abgrenzung site that switched an existing plant on 1 November 2026 —
@@ -138,10 +135,9 @@ async fn a_full_month_settles_and_says_what_it_rests_on() {
 
     assert_eq!(doc["settled"], true);
     assert_eq!(
-        doc["quarter_hours_expected"], OCTOBER_2027,
+        doc["quarter_hours"], OCTOBER_2027,
         "the long October day has a hundred quarter hours, not ninety-six"
     );
-    assert_eq!(doc["complete"], true);
     assert_eq!(doc["rule_set"], "BNetzA 618-25-02, Festlegung 01.10.2026");
     assert_eq!(doc["effective_from"], "2026-10-21");
     assert_eq!(doc["window"]["first"], "2027-10-01");
@@ -186,7 +182,6 @@ async fn basisfall_a4_settles_from_the_storage_system_s_own_meter() {
     )
     .await
     .expect("A4 settles once the store's own registers reach the fleet");
-    assert_eq!(doc["complete"], true);
     assert_eq!(
         doc["figures"]["abgrenzung"]["storage_losses"], "59.600",
         "2 980 quarter hours of 0,020 kWh — a null here would mean the separate \
@@ -240,7 +235,7 @@ async fn a_settlement_can_be_reproduced_from_the_registers_it_was_computed_from(
     let corrected = mispel(&store, "haus-1", Some(option), None, 2026, Some(11), None)
         .await
         .expect("the corrected month settles");
-    assert_eq!(corrected["quarter_hours_present"], NOVEMBER_2026);
+    assert_eq!(corrected["quarter_hours"], NOVEMBER_2026);
     assert_ne!(
         corrected["figures"]["abgrenzung"]["grid_draw"]
             .as_str()
@@ -296,12 +291,12 @@ async fn basisfall_a4_is_refused_where_the_store_is_not_separately_metered() {
 }
 
 #[tokio::test]
-async fn a_month_with_gaps_is_settled_and_is_not_called_complete() {
-    // Only part of the month has meter records. Coverage must expose the gap.
+async fn a_month_with_gaps_is_refused_and_says_how_much_is_missing() {
+    // A settlement over part of the registers would be a wrong amount of money.
     let fixture = ems_service::testdb::Postgres::start(histd::store::MIGRATIONS).await;
     let store = Store::new(fixture.db.clone());
     month_of_registers(&store, "haus-1", 2026, 11, 2_000).await;
-    let doc = mispel(
+    let error = mispel(
         &store,
         "haus-1",
         Some(abgrenzung(Basisfall::A1)),
@@ -311,17 +306,25 @@ async fn a_month_with_gaps_is_settled_and_is_not_called_complete() {
         None,
     )
     .await
-    .expect("a partial month still computes");
-    assert_eq!(doc["quarter_hours_present"], 2_000);
-    assert_eq!(doc["quarter_hours_expected"], NOVEMBER_2026);
-    assert_eq!(doc["complete"], false);
+    .expect_err("a partial month is not a settlement");
+    assert!(
+        matches!(
+            error,
+            histd::export::MispelExportError::Incomplete {
+                expected: NOVEMBER_2026,
+                present: 2_000,
+                ..
+            }
+        ),
+        "{error}"
+    );
 }
 
 #[tokio::test]
 async fn the_option_decides_which_period_may_be_asked_for() {
     let fixture = ems_service::testdb::Postgres::start(histd::store::MIGRATIONS).await;
     let store = Store::new(fixture.db.clone());
-    month_of_registers(&store, "haus-1", 2027, 1, 96).await;
+    month_of_registers(&store, "haus-1", 2027, 1, 365 * 96).await;
     let aid = Some(date!(2026 - 12 - 15));
 
     assert!(
@@ -354,7 +357,7 @@ async fn the_option_decides_which_period_may_be_asked_for() {
         serde_json::Value::Null,
         "approved in 2026: all of 2027"
     );
-    assert_eq!(year["quarter_hours_expected"], 365 * 96);
+    assert_eq!(year["quarter_hours"], 365 * 96);
 }
 
 #[tokio::test]
@@ -428,12 +431,7 @@ async fn a_first_assignment_mid_month_settles_a_rumpfmonat() {
     assert_eq!(doc["window"]["first"], "2026-11-12");
     assert_eq!(doc["window"]["rumpf"], "rumpfmonat");
     assert_eq!(doc["conditions"]["first_assignment"], true);
-    assert_eq!(doc["quarter_hours_expected"], 19 * 96, "12 to 30 November");
-    assert_eq!(
-        doc["quarter_hours_present"],
-        19 * 96,
-        "only the governed days are read"
-    );
+    assert_eq!(doc["quarter_hours"], 19 * 96, "12 to 30 November");
 }
 
 /// Evidence for SR-027.
@@ -480,7 +478,7 @@ async fn without_the_operators_consent_nothing_before_october_2027_settles() {
 async fn the_pauschaloption_waits_for_state_aid_and_then_settles_a_rumpfjahr() {
     let fixture = ems_service::testdb::Postgres::start(histd::store::MIGRATIONS).await;
     let store = Store::new(fixture.db.clone());
-    month_of_registers(&store, "haus-p", 2027, 3, 96).await;
+    month_of_registers(&store, "haus-p", 2027, 3, 306 * 96).await;
     let p = pauschal(date!(2026 - 11 - 01));
 
     let error = mispel(&store, "haus-p", Some(p), None, 2027, None, None)
@@ -630,7 +628,7 @@ async fn a_settlement_covers_only_the_month_it_names() {
     .await
     .unwrap();
     assert_eq!(
-        october["quarter_hours_present"], OCTOBER_2027,
+        october["quarter_hours"], OCTOBER_2027,
         "November's registers are November's"
     );
 }

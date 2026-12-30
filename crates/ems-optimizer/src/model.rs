@@ -65,6 +65,32 @@ impl BatteryModel {
             .max(self.reserve_soc.energy_in(self.capacity))
     }
 
+    /// The energies a plan may hold, W·h.
+    ///
+    /// A pack outside its band, below its reserve after a power cut or above a
+    /// ceiling the household has just lowered, starts where it is. Held to the
+    /// band from the first slot, a plan would have no solution wherever the
+    /// charger cannot get there in a quarter hour, and the car, the heat pump
+    /// and the tank would lose their plan with it. What is missing from the
+    /// reserve is priced instead ([`Self::missing_from_reserve`]), so the plan
+    /// goes back to it as fast as the charger allows.
+    #[must_use]
+    pub fn energy_band(&self) -> (f64, f64) {
+        let now = self.soc_now.energy_in(self.capacity).get();
+        (
+            self.floor_energy().get().min(now),
+            self.ceiling_energy().get().max(now),
+        )
+    }
+
+    /// How far the pack is below what the household holds back, W·h.
+    #[must_use]
+    pub fn missing_from_reserve(&self) -> f64 {
+        (self.floor_energy() - self.soc_now.energy_in(self.capacity))
+            .get()
+            .max(0.0)
+    }
+
     /// The highest energy the planner may store.
     #[must_use]
     pub fn ceiling_energy(&self) -> Energy {
@@ -158,9 +184,7 @@ impl EvSession {
     /// Something has to decide which day it is.
     ///
     /// Those figures are against a baseline that owns the same battery. Against
-    /// the batteryless one they read the other way round on the worst day, which
-    /// is how a handicapped counterfactual hid a controller's downside for five
-    /// versions.
+    /// a batteryless one they read the other way round on the worst day.
     ///
     /// The obvious candidate — ask the plan whether it expects a shortfall —
     /// **does not work**, and the way it fails is worth stating: a plan that has
@@ -386,7 +410,7 @@ impl HeatPumpModel {
             eer: CopCurve::air_source_cooling(),
             min_on_slots: 2,
             min_off_slots: 2,
-            compressor: CompressorState::default(),
+            compressor: CompressorState::settled(false),
         }
     }
 
@@ -493,12 +517,8 @@ impl HeatPumpModel {
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Commitment {
-    /// Whether the charge point was running, one entry per slot.
-    pub ev_on: Vec<f64>,
-    /// Whether an on/off heat pump was running.
+    /// Whether an on/off heat pump was running, one entry per slot.
     pub hp_on: Vec<f64>,
-    /// Where each appliance's programme was placed, indexed `[i][k]`.
-    pub shiftable: Vec<Vec<f64>>,
 }
 
 impl Commitment {
@@ -517,16 +537,14 @@ impl Commitment {
             out
         }
         Self {
-            ev_on: slide(&self.ev_on, by),
             hp_on: slide(&self.hp_on, by),
-            shiftable: self.shiftable.iter().map(|s| slide(s, by)).collect(),
         }
     }
 
     /// Whether there is anything here to start from.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.ev_on.is_empty() && self.hp_on.is_empty() && self.shiftable.is_empty()
+        self.hp_on.is_empty()
     }
 
     /// The hint for one slot of a vector, if this commitment reaches that far.
@@ -577,14 +595,6 @@ impl ThermalModel {
             heat_pump,
         }
     }
-
-    /// The thermal energy stored in the building relative to `reference_c`, kWh.
-    ///
-    /// What the planner is allowed to bank when electricity is cheap.
-    #[must_use]
-    pub fn stored_kwh(&self, state: ThermalState, reference_c: f64) -> f64 {
-        self.building.stored_kwh(state, reference_c)
-    }
 }
 
 /// A hot-water tank, as the planner sees it.
@@ -625,11 +635,8 @@ pub struct DhwModel {
     ///
     /// It is a field because it is a fact about the *installation* —
     /// `DhwTank::t_set_c`, which an installer sets and the household feels in
-    /// the shower. It was a constant of 0,85 of capacity for as long as it
-    /// existed, and the reference tank's own set point is two thirds: 45 °C
-    /// lowest acceptable, 55 °C set, 60 °C highest safe. So the household the
-    /// saving was measured against held its water hotter than the household
-    /// actually asks for, and the difference was credited to the manager.
+    /// the shower. A baseline that held its water hotter than the household
+    /// asks for would credit the difference to the manager.
     pub thermostat_set: Energy,
     /// What a kilowatt-hour of hot water the household asked for and did not get
     /// is worth avoiding, €/kWh.
@@ -892,8 +899,8 @@ pub struct PlanningLimits {
     pub direct_control_ceiling: Option<Power>,
     /// Which of the planner's own devices a § 14a ceiling actually binds.
     ///
-    /// See [`SteuVeDevices`]. Every one of them by default, which is what this
-    /// planner assumed before the field existed and is the conservative answer.
+    /// See [`SteuVeDevices`]. Every one of them by default, which is the
+    /// conservative answer.
     #[cfg_attr(feature = "serde", serde(default))]
     pub steuve_devices: SteuVeDevices,
 }
@@ -902,8 +909,8 @@ pub struct PlanningLimits {
 ///
 /// A § 14a ceiling binds the netzwirksamer Leistungsbezug *of the controllable
 /// devices*, and a device is one only if it passes the 4,2 kW of `[A1 2.4.1]` —
-/// individually for a charge point and a battery, summed per Fallgruppe for heat
-/// pumps. That is a fact about a site's nameplates and its commissioning dates,
+/// individually for a charge point and a battery, summed per Fallgruppe and
+/// operator for heat pumps. That is a fact about a site's nameplates and its commissioning dates,
 /// which `ems_grid::classify_at` answers and this crate cannot: it sees a
 /// `BatteryModel`, an `EvSession` and a `ThermalModel`, none of which carries a
 /// Fallgruppe.
@@ -1114,12 +1121,9 @@ pub struct Problem<'a> {
     /// How the plan is asked to treat the fact that the forecast is wrong.
     ///
     /// [`Risk::deterministic`] by default — one future, the median of both
-    /// forecasts. Not because it is the best plan: `hemsd risk` measures three
-    /// futures as worth about €0,13 a day where a service is at risk — and a
-    /// whole euro on that day's worst weather — and as costing about €0,92 a
-    /// day where none is, and five to nine times the
-    /// solve. That is a trade a household's box should make
-    /// deliberately rather than inherit. See [`Risk`].
+    /// forecasts. Three futures gain a few cents a day where a service is at risk
+    /// and lose more where none is (`hemsd risk`), for a multiple of the solve.
+    /// See [`Risk`].
     pub risk: Risk,
     /// What a kilowatt-hour still in the battery at the end of the horizon is
     /// worth, as a multiple of the mean import price over the horizon.
@@ -1175,9 +1179,7 @@ pub struct Problem<'a> {
     ///
     /// A **wall-clock** budget makes the answer depend on how busy the machine
     /// was. Two runs of the same day on the same inputs can then differ, which
-    /// is exactly what "replay the day and compare" needs not to happen — and
-    /// which is how this was found: the determinism test passed alone and failed
-    /// under a parallel test run.
+    /// is exactly what "replay the day and compare" needs not to happen.
     ///
     /// So a box in the field keeps the budget, because a plan that arrives late
     /// is worse than one that is half a per cent off; and anything that has to be
@@ -1272,8 +1274,8 @@ impl Default for CommitmentHorizon {
 }
 
 impl CommitmentHorizon {
-    /// Every slot decided on its own — the model as it was before blocking
-    /// existed, and what a reproducibility run or a benchmark asks for.
+    /// Every slot decided on its own: what a reproducibility run or a benchmark
+    /// asks for.
     #[must_use]
     pub const fn fine() -> Self {
         Self {
@@ -1674,7 +1676,7 @@ impl<'a> Problem<'a> {
     /// Add a building and its heat pump, with the weather it faces.
     ///
     /// `window_w_per_m2` is the irradiance on the building's glazing, slot by
-    /// slot — [`ems_forecast::solar::window_irradiance`] computes it, and it is
+    /// slot — [`ems_forecast::Sunlight::on_facade`] computes it, and it is
     /// what [`ems_core::thermal::Rc2::free_heat_kw`] turns into the heat the
     /// house gets for nothing. Pass an empty slice for a site with no irradiance
     /// forecast: the internal gains still apply and the solar term is zero,
@@ -1723,7 +1725,8 @@ impl<'a> Problem<'a> {
     #[must_use]
     pub fn dhw_target_at(&self) -> Option<(usize, f64)> {
         let (d, target) = self.dhw.zip(self.dhw_target)?;
-        let k = self.horizon.index_of(target.by)?.checked_sub(1)?;
+        let last = target.by.prev();
+        let k = self.horizon.index_of(last)?;
         Some((k, target.stored.get().clamp(0.0, d.capacity.get())))
     }
 
@@ -1752,8 +1755,7 @@ impl<'a> Problem<'a> {
     /// Whether any slot of this horizon has a community share worth modelling.
     ///
     /// A household that is not in a community, and one whose community has a
-    /// dark day, both get the model exactly as it was before § 42c existed —
-    /// no column, no row.
+    /// dark day, both get the model without these columns.
     #[must_use]
     pub fn has_community_share(&self) -> bool {
         (0..self.horizon.len).any(|k| {
@@ -1777,10 +1779,7 @@ impl<'a> Problem<'a> {
     /// than money.
     ///
     /// Without this every plan minimises the plain economic objective, which is
-    /// the right default and was for a long time the *only* reachable one: the
-    /// carbon price and the autarky premium were read by the solver and settable
-    /// by nothing a daemon configured, so a household that had bought a battery
-    /// for independence could not say so. See [`Objective`].
+    /// the right default. See [`Objective`].
     #[must_use]
     pub fn with_objective(mut self, objective: Objective) -> Self {
         self.objective = objective;
@@ -1840,6 +1839,27 @@ impl<'a> Problem<'a> {
             t.building
                 .free_heat_kw(self.window_w_per_m2.get(k).copied().unwrap_or(0.0))
         })
+    }
+
+    /// The electricity a kilowatt-hour of warmth kept in the walls saves later,
+    /// at the horizon's mean outdoor temperature. Zero in a season that needs no
+    /// heating.
+    #[must_use]
+    pub fn electricity_per_heat(&self) -> f64 {
+        let mean = |values: &[f64], otherwise: f64| {
+            if values.is_empty() {
+                otherwise
+            } else {
+                values.iter().sum::<f64>() / values.len() as f64
+            }
+        };
+        let outdoor = mean(self.outdoor_c, 10.0);
+        self.thermal
+            .filter(|t| {
+                t.building
+                    .needs_heating(outdoor, mean(self.window_w_per_m2, 0.0), t.comfort_min_c)
+            })
+            .map_or(0.0, |t| 1.0 / t.heat_pump.cop(outdoor).max(f64::EPSILON))
     }
 
     /// The futures this problem is priced against.

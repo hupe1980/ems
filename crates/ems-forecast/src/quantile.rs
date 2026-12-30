@@ -10,7 +10,7 @@
 
 use core::fmt;
 
-use ems_core::prelude::{Power, Slot};
+use ems_core::prelude::Slot;
 
 /// Three quantiles of one quantity in one slot.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -93,18 +93,6 @@ impl fmt::Display for Band {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:.0} [{:.0} … {:.0}]", self.p50, self.p10, self.p90)
     }
-}
-
-/// A [`Band`] in watts.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct PowerBand {
-    /// The 10th percentile.
-    pub p10: Power,
-    /// The median.
-    pub p50: Power,
-    /// The 90th percentile.
-    pub p90: Power,
 }
 
 /// A forecast over a horizon.

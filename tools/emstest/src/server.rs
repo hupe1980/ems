@@ -61,7 +61,7 @@ fn exception(outcome: Outcome) -> Exception {
         Outcome::Accepted => Exception::ServerDeviceFailure,
         Outcome::IllegalAddress => Exception::IllegalDataAddress,
         Outcome::IllegalValue => Exception::IllegalDataValue,
-        // What a gateway answers for a unit it does not front.
+        // What a gateway answers for a unit it does not front or cannot reach.
         Outcome::NoSuchUnit => Exception::GatewayTargetDeviceFailedToRespond,
     }
 }

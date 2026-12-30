@@ -1,9 +1,8 @@
 //! Which house this actually is.
 //!
 //! The planner solves a heating schedule against [`ems_core::thermal::Rc2`],
-//! and until now it solved it against `Rc2::house()` — a well-insulated 150 m²
-//! German single-family house, which is a reasonable *prior* and is wrong for
-//! every specific building. The error is not a rounding one: the fabric capacity
+//! and starts from `Rc2::house()` — a well-insulated 150 m² German single-family
+//! house, which is a reasonable *prior* and is wrong for every specific building. The error is not a rounding one: the fabric capacity
 //! is what decides whether pre-heating into a cheap hour pays at all, and it
 //! differs by a factor of three between a 1970s solid-wall house and a new
 //! timber frame. A plan that pre-heats a building with a third of the assumed
@@ -74,7 +73,7 @@ pub struct ThermalSample {
     pub outdoor_c: f64,
     /// Irradiance on the building's principal glazed plane over the step, W/m².
     ///
-    /// Vertical, at the façade's own azimuth — [`crate::solar::window_irradiance`]
+    /// Vertical, at the façade's own azimuth — [`crate::Sunlight::on_facade`]
     /// computes it from a global horizontal value. A record that has none may
     /// pass zero throughout, and [`identify`] then leaves the aperture at the
     /// prior instead of fitting a parameter nothing excites.
@@ -92,7 +91,7 @@ pub const MIN_SAMPLES: usize = 96;
 
 /// How much better than the prior a fit has to be before it is adopted.
 ///
-/// Five per cent of the mean squared one-step error. A fit that only ties with
+/// Five per cent of the root mean squared one-step error. A fit that only ties with
 /// the prior is a fit that learned nothing, and swapping a documented default
 /// for an undocumented coincidence is a bad trade.
 pub const MIN_IMPROVEMENT: f64 = 0.05;
@@ -133,7 +132,15 @@ fn one_step_mse(building: &Rc2, samples: &[ThermalSample], dt: Duration) -> f64 
     let d = building.discretise(dt);
     let mut mass = samples[0].mass_c;
     let mut total = 0.0;
+    let mut reading = samples[0].indoor_c;
     for s in samples {
+        // Consecutive samples share a reading: one ends where the next begins.
+        // Where they do not, time has passed that nobody recorded, and the
+        // fabric starts again from the air.
+        if (s.indoor_c - reading).abs() > f64::EPSILON {
+            mass = s.mass_c;
+        }
+        reading = s.next_indoor_c;
         let next = d.step(
             ThermalState {
                 indoor_c: s.indoor_c,

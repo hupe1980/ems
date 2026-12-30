@@ -62,7 +62,7 @@ impl Wallbox {
     /// A cable goes in. The `EV` entity appears under the `EVSE`, which is
     /// EVCC scenario 1 in its entirety — there is no message for it.
     fn car_arrives(&mut self, soc_percent: f64, capacity_wh: f64, seconds: i64) {
-        let unit = evsoc::monitored_unit(1).with(Measurand::unphased(Quantity::StateOfCharge));
+        let unit = evsoc::monitored_unit().with(Measurand::unphased(Quantity::StateOfCharge));
         let device = self.engine.device_mut();
         device
             .add_entity(
@@ -259,9 +259,7 @@ fn a_cable_going_in_is_the_message() {
 
 #[test]
 fn a_charge_point_that_deletes_the_entity_ends_the_session() {
-    // EVCC scenario 8, and the one message an arrival is not: a merged
-    // discovery document cannot shrink on its own, so a departure reaches a
-    // manager only from a device that sends `cmdClassifier: delete`.
+    // EVCC scenario 8, from a device that sends `cmdClassifier: delete`.
     let mut wire = Wire::new();
     wire.open(0);
     wire.settle(0);
@@ -282,14 +280,9 @@ fn a_charge_point_that_deletes_the_entity_ends_the_session() {
 }
 
 #[test]
-fn a_cable_coming_out_quietly_is_not_a_departure_anybody_may_act_on() {
-    // The commoner case, and the one a box must not read as a departure. A
-    // charge point that simply re-answers discovery without the `EV` has said
-    // nothing: §7.1.5 lets a re-send be partial, so a shorter reply cannot
-    // remove what an earlier one added and the entity is still in the tree.
-    //
-    // Inventing a departure here would end a charging session the household is
-    // in the middle of.
+fn a_full_answer_without_the_car_is_a_departure() {
+    // A charge point that never deletes, and only leaves the `EV` out of its
+    // next complete discovery answer.
     let mut wire = Wire::new();
     wire.open(0);
     wire.settle(0);
@@ -300,20 +293,8 @@ fn a_cable_coming_out_quietly_is_not_a_departure_anybody_may_act_on() {
     wire.wallbox.car_leaves_quietly(60);
     wire.tick(61);
 
-    assert!(
-        wire.sessions().last().expect("a session").connected,
-        "the merged tree still has the car in it, and nothing has said otherwise"
-    );
-
-    // What *is* reliable: the session restarting. A reconnect drops the peer, so
-    // the tree is built again from nothing — which is how a box that was away
-    // for an hour finds out the car left while it was.
-    wire.box_driver.on_link(LinkState::Down, at(70));
-    wire.open(71);
-    wire.settle(71);
-
     let last = wire.sessions().pop().expect("a session");
-    assert!(!last.connected, "and now the socket is empty");
+    assert!(!last.connected, "the socket is empty");
     assert_eq!(last.soc, None, "an absent car has no state of charge");
     assert_eq!(last.capacity_wh, None);
 }

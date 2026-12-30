@@ -15,6 +15,10 @@ use core::time::Duration as StdDuration;
 use eebus::model::{DeviceType, EntityType, PowerSequenceState};
 use eebus::spine::{Engine, LocalDevice, LocalEntity, SpineEvent};
 use eebus::usecases::hvac::{mot, mrt};
+use eebus::usecases::limitation::{
+    self, ControllableSystem, ControllableSystemActor, CsConfig, CsEvent, CsFeatures,
+};
+use eebus::usecases::lpc;
 use eebus::usecases::ohpcf::{self, Durations, Flexibility as Offer, Interrupt, Request};
 use ems_core::prelude::{AssetId, Power};
 use ems_core::setpoint::Command;
@@ -49,16 +53,30 @@ struct Unit {
     offer: Offer,
     /// What the CEM asked for, in the order it asked.
     asked: Vec<Request>,
+    /// The § 14a side of the unit, where it has one.
+    limit: Option<ControllableSystemActor>,
+    /// The limits it took, W.
+    limits: Vec<(bool, f64)>,
 }
 
 impl Unit {
     fn new() -> Self {
+        Self::built(false)
+    }
+
+    fn built(limitable: bool) -> Self {
         let mut device =
             LocalDevice::new("n:acme", "Waermepumpe-1", DeviceType::HeatGenerationSystem)
                 .expect("a valid device address");
-        device
-            .add_entity(LocalEntity::new([1], EntityType::HeatPumpAppliance))
-            .expect("a fresh entity");
+        let mut appliance = LocalEntity::new([1], EntityType::HeatPumpAppliance);
+        if limitable {
+            appliance = appliance
+                .with_feature(limitation::load_control_feature(1))
+                .with_feature(limitation::device_configuration_feature(2))
+                .with_feature(limitation::device_diagnosis_feature(3))
+                .with_feature(limitation::device_diagnosis_client_feature(4));
+        }
+        device.add_entity(appliance).expect("a fresh entity");
         device
             .add_entity(
                 LocalEntity::new([1, 1], EntityType::Compressor)
@@ -104,14 +122,35 @@ impl Unit {
         // 1,8 kW, half an hour minimum on, half an hour minimum off — the same
         // two numbers `CompressorState` carries, arriving from the machine
         // rather than from a configuration file.
-        let offer = Offer::offered(1_800.0)
+        let offer = Offer::offered(1_800.0, elapsed(0)..elapsed(86_400))
             .interruptible(Interrupt::Either)
             .lasting(
                 Durations::new()
                     .at_least(StdDuration::from_secs(1_800))
                     .resting(StdDuration::from_secs(1_800)),
             );
-        offer.publish(&mut engine, &feature);
+        offer.publish(&mut engine, &feature, elapsed(0));
+        let limit = limitable.then(|| {
+            engine.add_use_case([1], 1, &lpc::CONTROLLABLE_SYSTEM);
+            let at = |feature| engine.device().address_of(&[1], feature);
+            let features = CsFeatures {
+                load_control: at(1),
+                device_configuration: at(2),
+                device_diagnosis: at(3),
+                device_diagnosis_client: at(4),
+            };
+            // What the unit would hold itself to before anybody told it: not
+            // the value the box writes, so a test can tell the two apart.
+            let system = ControllableSystem::new(
+                CsConfig::new(3_000.0, StdDuration::from_secs(7_200)),
+                elapsed(0),
+            )
+            .expect("a valid failsafe");
+            ControllableSystemActor::builder(features)
+                .serving(lpc::DIRECTION, system)
+                .install(&mut engine, elapsed(0))
+                .expect("the features are the unit's own")
+        });
         Self {
             engine,
             feature,
@@ -119,6 +158,19 @@ impl Unit {
             outdoors,
             offer,
             asked: Vec::new(),
+            limit,
+            limits: Vec::new(),
+        }
+    }
+
+    /// Fold what the unit's § 14a side decided in.
+    fn decided(&mut self, events: Vec<CsEvent>) {
+        for event in events {
+            if let CsEvent::LimitDecided { write, outcome, .. } = event
+                && outcome.is_accepted()
+            {
+                self.limits.push((write.is_active, write.watts()));
+            }
         }
     }
 
@@ -161,16 +213,30 @@ impl Unit {
     fn answer_writes(&mut self, seconds: i64) {
         let now = elapsed(seconds);
         let mut pending = Vec::new();
+        if let Some(mut actor) = self.limit.take() {
+            let decided = actor.handle_timeout(&mut self.engine, now);
+            self.decided(decided);
+            self.limit = Some(actor);
+        }
         while let Some(event) = self.engine.poll_event() {
-            if let SpineEvent::WriteRequested(write) = event {
-                pending.push(write);
+            match event {
+                SpineEvent::WriteRequested(write) if write.feature == self.feature => {
+                    pending.push(write);
+                }
+                event => {
+                    if let Some(mut actor) = self.limit.take() {
+                        let decided = actor.handle_event(&mut self.engine, &event, now);
+                        self.decided(decided);
+                        self.limit = Some(actor);
+                    }
+                }
             }
         }
         for write in pending {
-            match self.offer.apply(&write.resolved) {
+            match self.offer.apply(&write.resolved, now) {
                 Ok(request) => {
                     self.asked.push(request);
-                    let data = self.offer.data();
+                    let data = self.offer.data(now);
                     let _ = self.engine.accept_write_with(write.token, data, now);
                 }
                 Err(refused) => {
@@ -192,12 +258,17 @@ struct Wire {
 
 impl Wire {
     fn new() -> Self {
+        Self::to(Unit::new())
+    }
+
+    fn to(pump: Unit) -> Self {
         Self {
-            pump: Unit::new(),
+            pump,
             box_driver: HeatPump::new(
                 AssetId::new("waermepumpe").expect("a valid identifier"),
                 START,
                 &SpineIdentity::default(),
+                Power::from_kw(4.2),
             )
             .expect("the default SPINE identity is a valid device address"),
             reported: Vec::new(),
@@ -237,6 +308,25 @@ impl Wire {
         }
     }
 
+    /// Run the clock to `seconds`, both ends keeping their own deadlines.
+    fn run(&mut self, from: i64, to: i64) {
+        for second in from..=to {
+            self.box_driver.on_timeout(at(second));
+            self.settle(second);
+        }
+    }
+
+    /// What the unit answered to the limits it was sent.
+    fn answers(&self) -> Vec<(bool, Option<f64>)> {
+        self.reported
+            .iter()
+            .filter_map(|e| match e {
+                DriverEvent::Command(o) => Some((o.accepted, o.confirmed.map(Power::get))),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The offers the driver reported to the rest of hems.
     fn offers(&self) -> Vec<Flexibility> {
         self.reported
@@ -251,9 +341,8 @@ impl Wire {
 
 #[test]
 fn a_compressor_that_could_run_says_so_and_the_terms_come_with_it() {
-    // The lever the planner has never had. A ceiling can only ask a heat pump to
-    // use less; this is an appliance announcing that it *could* use more, and on
-    // what terms.
+    // A ceiling can only ask a heat pump to use less; this is an appliance
+    // announcing that it *could* use more, and on what terms.
     let mut wire = Wire::new();
     wire.open(0);
     wire.settle(0);
@@ -284,13 +373,11 @@ fn the_box_starts_the_process_and_the_compressor_runs_it() {
     assert_eq!(
         wire.pump.asked,
         vec![Request::Schedule {
-            // A span, and not by preference: `SmartEnergyManagementPs` restricts
-            // `schedule.startTime` to `xs:duration`, so an instant is not
-            // expressible there at all — and a compressor with no clock of its
-            // own could not have acted on one.
-            start_time: StdDuration::ZERO
+            // On the wire a span, "now"; the compressor resolves it against its
+            // own clock.
+            start_time: elapsed(1)
         }],
-        "the compressor was asked to run, and asked in the form it can obey"
+        "the compressor was asked to run at once"
     );
 
     // …and the compressor starting is a state change the box hears about,
@@ -313,9 +400,10 @@ fn a_stop_is_only_sent_where_the_compressor_said_it_may_be() {
     // ignored, which reads to every layer above as a heat pump that was turned
     // off and did not stop. The driver refuses it instead.
     let mut wire = Wire::new();
-    wire.pump.offer = Offer::offered(1_800.0).interruptible(Interrupt::Pausable);
+    wire.pump.offer =
+        Offer::offered(1_800.0, elapsed(0)..elapsed(86_400)).interruptible(Interrupt::Pausable);
     let (offer, feature) = (wire.pump.offer.clone(), wire.pump.feature.clone());
-    offer.publish(&mut wire.pump.engine, &feature);
+    offer.publish(&mut wire.pump.engine, &feature, elapsed(0));
     wire.open(0);
     wire.settle(0);
 
@@ -351,10 +439,74 @@ fn a_compressor_with_nothing_to_offer_is_not_scheduled() {
     );
 }
 
+/// A § 14a limit reaches the heat pump over EEBUS and its confirmation comes
+/// back: what `ESanMV` Anlage 6 calls "Status- und Rückmeldeinformationen".
 #[test]
-fn a_ceiling_is_not_this_use_cases_business() {
-    // LPC is where a heat pump is told to use less. A driver that answered a
-    // ceiling by aborting the compressor's process would turn a limit the unit
+fn a_limit_reaches_the_heat_pump_and_its_confirmation_comes_back() {
+    let mut wire = Wire::to(Unit::built(true));
+    wire.open(0);
+    wire.settle(0);
+    wire.run(1, 15);
+    assert!(
+        wire.answers().is_empty(),
+        "nobody has asked for a limit yet"
+    );
+
+    let ceiling = |kw: f64| Command::ConsumptionCeiling(Power::from_kw(kw));
+    wire.box_driver
+        .command(&ceiling(4.2), at(16))
+        .expect("a unit with LPC takes a ceiling");
+    wire.run(16, 20);
+    assert_eq!(wire.pump.limits.last(), Some(&(true, 4_200.0)));
+    assert_eq!(wire.answers(), [(true, Some(4_200.0))]);
+
+    // Tighter goes out at once, the way a grid operator's reduction must.
+    wire.box_driver.command(&ceiling(1.5), at(21)).unwrap();
+    wire.run(21, 25);
+    assert_eq!(wire.pump.limits.last(), Some(&(true, 1_500.0)));
+    assert_eq!(wire.answers().last(), Some(&(true, Some(1_500.0))));
+
+    // Looser waits for the five minutes between writes, and then goes.
+    wire.box_driver.command(&ceiling(3.0), at(26)).unwrap();
+    wire.run(26, 60);
+    assert_eq!(wire.pump.limits.last(), Some(&(true, 1_500.0)));
+    wire.run(61, 340);
+    assert_eq!(wire.pump.limits.last(), Some(&(true, 3_000.0)));
+
+    // …and what the unit falls back to without this box is what the box wrote.
+    let system = wire.pump.limit.as_ref().unwrap();
+    let failsafe = system
+        .system(lpc::DIRECTION)
+        .unwrap()
+        .config()
+        .failsafe_watts();
+    assert!((failsafe - 4_200.0).abs() < 1e-9, "got {failsafe}");
+}
+
+/// The unit's session drops during a reduction: the limit is written again as
+/// soon as it is back, never a release first.
+#[test]
+fn a_heat_pump_that_comes_back_is_limited_again_before_anything_else() {
+    let mut wire = Wire::to(Unit::built(true));
+    wire.open(0);
+    wire.settle(0);
+    wire.run(1, 15);
+    wire.box_driver
+        .command(&Command::ConsumptionCeiling(Power::from_kw(1.5)), at(16))
+        .unwrap();
+    wire.run(16, 20);
+
+    wire.box_driver.on_link(LinkState::Down, at(21));
+    wire.pump = Unit::built(true);
+    wire.open(30);
+    wire.settle(30);
+    wire.run(31, 50);
+    assert_eq!(wire.pump.limits, [(true, 1_500.0)]);
+}
+
+#[test]
+fn a_unit_without_a_limit_refuses_a_ceiling() {
+    // Aborting the compressor's process instead would turn a limit the unit
     // could have respected underneath into a stop nobody asked for.
     let mut wire = Wire::new();
     wire.open(0);
@@ -375,8 +527,8 @@ fn a_sequence_the_compressor_will_not_take_instructions_on_is_not_flexibility() 
     // planner schedule a start that is refused every time, and blame the
     // household's heat pump for it.
     let mut wire = Wire::new();
-    wire.pump.offer = Offer::offered(1_800.0).as_maximum();
-    let mut data = wire.pump.offer.data();
+    wire.pump.offer = Offer::offered(1_800.0, elapsed(0)..elapsed(86_400)).as_maximum();
+    let mut data = wire.pump.offer.data(elapsed(0));
     strip_remote_control(&mut data);
     let feature = wire.pump.feature.clone();
     if let Some(f) = wire.pump.engine.device_mut().resolve_mut(&feature) {
@@ -424,7 +576,7 @@ fn a_paused_process_is_still_a_process() {
 
     wire.pump.offer = {
         let mut paused = wire.pump.offer.clone();
-        let _ = paused.apply(&ohpcf::pause(ohpcf::SEQUENCE_ID));
+        let _ = paused.apply(&ohpcf::pause(ohpcf::SEQUENCE_ID), elapsed(3));
         paused
     };
     assert_eq!(wire.pump.offer.state(), PowerSequenceState::Paused);

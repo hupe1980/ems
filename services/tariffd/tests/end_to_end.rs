@@ -213,16 +213,11 @@ fn energy_charts_body() -> String {
 
 #[tokio::test]
 async fn the_grids_carbon_intensity_survives_the_whole_chain() {
-    // The chain this closes was dead in **four** consecutive links: the
-    // Energy-Charts parser had no consumer, the fetch carried the series into a
-    // struct field this loop dropped, `SlotPrice::co2_g_per_kwh` was hard-coded
-    // `None`, and the objective's carbon term was settable from no
-    // configuration. Even switched on it could only ever have seen the flat
-    // annual fallback — which makes a carbon price algebraically identical to an
-    // autarky premium, because every hour is equally dirty.
-    //
-    // So this asserts the whole path: a captured body, the poller, the cache,
-    // and a tariff a planner would actually be given.
+    // The whole path: a captured body, the poller, the cache, and a tariff a
+    // planner would actually be given. If any link drops the series the
+    // objective sees only the flat annual fallback, which makes a carbon price
+    // algebraically identical to an autarky premium, because every hour is
+    // equally dirty — and nothing fails.
     let upstream = captured(vec![(Source::EnergyCharts, vec![Ok(energy_charts_body())])]);
     let mut poller = Poller::new(
         upstream,

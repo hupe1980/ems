@@ -114,12 +114,7 @@ impl Levies {
     /// own year's figures.
     #[must_use]
     pub fn published() -> BTreeMap<i32, Self> {
-        // abgaben names the years it holds when asked for one it does not.
-        let (first, last) = match abgaben::levies(i32::MIN, ConsumerGroup::A) {
-            Err(abgaben::Error::NoData { first, last, .. }) => (first, last),
-            _ => (i32::MIN, i32::MIN),
-        };
-        (first..=last)
+        abgaben::LEVY_YEARS
             .filter_map(|year| Some((year, Self::household(year)?)))
             .collect()
     }
@@ -135,7 +130,7 @@ mod tests {
         // Transcribed here from the publications, so a slip upstream has to
         // be made twice to go unnoticed.
         // The 2027 Stromsteuer is the EU minimum of § 16 Abs. 2 StromStG
-        // (Haushaltsbegleitgesetz 2027), passed and not yet promulgated.
+        // (Haushaltsbegleitgesetz 2027), BGBl. 2026 I Nr. 393.
         let published = [
             (2025, dec!(0.277), dec!(1.558), dec!(0.816), dec!(2.05)),
             (2026, dec!(0.446), dec!(1.559), dec!(0.941), dec!(2.05)),
@@ -150,7 +145,7 @@ mod tests {
             );
         }
         assert_eq!(Levies::reserved_stromsteuer(2026), None);
-        assert_eq!(Levies::reserved_stromsteuer(2027), Some(dec!(0.1)));
+        assert_eq!(Levies::reserved_stromsteuer(2027), None);
         let years: Vec<_> = Levies::published().into_keys().collect();
         assert!(years.windows(2).all(|w| w[1] == w[0] + 1), "{years:?}");
         assert!(years.contains(&2025) && years.contains(&2027));

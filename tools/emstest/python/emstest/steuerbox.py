@@ -79,6 +79,10 @@ class Steuerbox:
     completes TLS first on this machine. ``identity=`` keeps the box's
     certificate in a file (owner-only) so its SKI, which the HEMS has to trust,
     stays the same across runs; without it every box is new.
+
+    ``feed_in=True`` makes it the Energy Guard of LPP too, as a box that also
+    serves § 9 EEG is. It keeps the heartbeat for both and limits consumption
+    only; what the feed-in side answers is in :attr:`events`.
     """
 
     def __init__(
@@ -87,11 +91,13 @@ class Steuerbox:
         trust: str | None = None,
         accept_first: bool = False,
         identity: str | os.PathLike[str] | None = None,
+        feed_in: bool = False,
     ) -> None:
         self._native = _native.NativeSteuerbox(
             identity=None if identity is None else os.fspath(identity),
             trust=trust,
             accept_first=accept_first,
+            feed_in=feed_in,
         )
         self._open = True
         self._house: House | None = None

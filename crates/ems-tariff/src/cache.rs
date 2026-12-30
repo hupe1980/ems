@@ -438,15 +438,12 @@ mod tests {
 /// reconcile, and inventing a trust order for a set of one would be machinery
 /// that decides nothing.
 ///
-/// # What it closes
+/// # Why it is a series and not a number
 ///
-/// `ems-tariff::source::energy_charts_co2` has parsed this series for four
-/// versions and **nothing consumed it**: the fetch carried it into a struct
-/// field the poller dropped, [`crate::SlotPrice::co2_g_per_kwh`] was hard-coded
-/// `None`, and the objective term that reads it could therefore only ever see a
-/// flat annual constant — which makes a carbon price algebraically identical to
-/// an autarky premium, because every hour is equally dirty. This is the missing
-/// link, and [`crate::tariff::Tariff::carbon_g_per_kwh`] is the other end of it.
+/// With a flat annual intensity every hour is equally dirty, which makes a
+/// carbon price algebraically identical to an autarky premium. The points reach
+/// the objective through [`crate::SlotPrice::co2_g_per_kwh`] and
+/// [`crate::tariff::Tariff::carbon_g_per_kwh`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CarbonCache {
     points: BTreeMap<Slot, f64>,

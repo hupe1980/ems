@@ -182,6 +182,7 @@ fn limit(
         previous: &BTreeMap::new(),
         delivered: &BTreeMap::new(),
         phases: &BTreeMap::new(),
+        thermal: &BTreeMap::new(),
     })
 }
 
@@ -881,8 +882,10 @@ fn storage_decision(
             previous: &BTreeMap::new(),
             delivered: &BTreeMap::new(),
             phases: &BTreeMap::new(),
+            thermal: &BTreeMap::new(),
         },
         Some(battery),
+        std::collections::BTreeSet::new(),
     )
 }
 

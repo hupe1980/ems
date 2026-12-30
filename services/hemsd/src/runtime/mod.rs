@@ -12,6 +12,7 @@
 //! |---|---|---|
 //! | one [`transport`] task per driver | its own socket's | the socket, and nothing else |
 //! | the control loop ([`control`]) | `tick_period_s` | guard, arbiter, and the commands that come out |
+//! | the planner ([`planner`]) | `replan_every_s` | the plan the arbiter follows |
 //! | the HTTP surface (`ems-service`) | on request | health, readiness, and what the box is doing |
 //!
 //! The drivers are shared behind one lock rather than owned by the loop,
@@ -20,16 +21,15 @@
 //! house. Giving the loop the sockets would make a slow inverter's cadence the
 //! cadence of the guard.
 //!
-//! # There is deliberately no planner here yet, and the absence is reported
+//! # A box with no plan says so
 //!
 //! The guard and the arbiter need nothing but measurements, which is the whole
 //! of the offline-first promise (G3): with the WAN cut the house stays inside
-//! every limit and tracks its own surplus. The **planner** needs prices and a
-//! forecast, and on a real box those come from `tariffd` and `forecastd` over a
-//! network this daemon does not yet call. So the arbiter runs with no plan and
-//! says so — [`Status::minutes_without_a_plan`] is the number, and it is on the
-//! health surface rather than in a comment, because a box that quietly never
-//! plans looks exactly like one that plans badly.
+//! every limit and tracks its own surplus. The planner ([`planner`]) needs prices
+//! and a forecast from `tariffd` and `forecastd`; without them its last plan ages
+//! until the arbiter stops following it. [`Status::minutes_without_a_plan`] is on
+//! the health surface, because a box that quietly never plans looks exactly like
+//! one that plans badly.
 
 pub mod access;
 pub mod api;
@@ -59,7 +59,7 @@ pub mod transport;
 pub mod webhooks;
 pub mod webpush;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ems_core::prelude::{AssetId, Power, Site};
@@ -381,14 +381,39 @@ fn open_store(settings: &Settings) -> anyhow::Result<Option<Arc<Mutex<crate::sto
 /// Opened at start-up so a locked directory — which is what a second `hemsd` on
 /// the same box looks like — is a start-up failure rather than a warning on
 /// every tick for ever.
+///
+/// Any other failure is logged and the box runs without the series: a damaged
+/// diagnostic store is no reason to stop controlling a house.
 fn open_series(settings: &Settings) -> anyhow::Result<Option<Arc<crate::series::Series>>> {
+    use crate::series::{Series, SeriesError, import};
+
     let Some(configured) = &settings.series else {
         return Ok(None);
     };
-    Ok(Some(Arc::new(crate::series::Series::open(
-        &configured.path,
-        configured.keep_days,
-    )?)))
+    let series = match Series::open(&configured.path, configured.keep_days) {
+        Ok(series) => Arc::new(series),
+        Err(held @ SeriesError::InUse(_)) => return Err(held.into()),
+        Err(error) => {
+            tracing::error!(%error, path = %configured.path.display(),
+                "the measurement series cannot be opened; running without it");
+            return Ok(None);
+        }
+    };
+    let importing = Arc::downgrade(&series);
+    std::thread::Builder::new()
+        .name("series-import".into())
+        .spawn(move || match import::run(&importing) {
+            Ok(None) => {}
+            Ok(Some(imported)) => tracing::info!(
+                observations = imported.observations,
+                quarter_hours = imported.quarter_hours,
+                "the measurement series of the previous version is imported"
+            ),
+            Err(error) => tracing::error!(%error,
+                "the measurement series of the previous version is not imported yet; it is kept, \
+                 and the next start tries again"),
+        })?;
+    Ok(Some(series))
 }
 
 /// Check a Modul 3 household's calendar against the Anwendungshilfe
@@ -413,7 +438,7 @@ fn check_modul3(settings: &Settings, now: time::OffsetDateTime) -> Result<(), St
         // A calendar nothing reads is a calendar nobody notices is wrong.
         if settings.tariff.modul3.is_some() {
             return Err(StartError::Modul3(
-                "a `[tariff.modul3]` calendar is configured and `modul` is not `modul3`,                  so nothing would ever read it"
+                "a `[tariff.modul3]` calendar is configured and `modul` is not `modul3`, so nothing would ever read it"
                     .into(),
             ));
         }
@@ -422,7 +447,7 @@ fn check_modul3(settings: &Settings, now: time::OffsetDateTime) -> Result<(), St
 
     let Some(configured) = settings.tariff.modul3.as_ref() else {
         return Err(StartError::Modul3(
-            "`modul = \"modul3\"` needs a `[tariff.modul3]` calendar; without one the box              would price every hour the same and shift nothing"
+            "`modul = \"modul3\"` needs a `[tariff.modul3]` calendar; without one the box would price every hour the same and shift nothing"
                 .into(),
         ));
     };
@@ -442,17 +467,15 @@ fn check_modul3(settings: &Settings, now: time::OffsetDateTime) -> Result<(), St
     // an intelligent metering system, and only without registrierende
     // Leistungsmessung. The metering system is a fact about the site, so it is
     // read from the site rather than declared twice.
-    let household = settings.site.household()?;
+    // A household without a roof has one too, so it is not asked of the roof.
     let eligibility = Modul3Eligibility {
         has_modul_1: true,
-        has_imsys: household
-            .pv
-            .is_some_and(|pv| pv.para9.imsys_since.is_some()),
+        has_imsys: settings.site.para9.status()?.imsys_since.is_some(),
         has_rlm: false,
     };
     if !eligibility.is_eligible_on(ems_core::calendar::local_day(now)) {
         return Err(StartError::Modul3(
-            "this delivery point may not be billed on Modul 3: it needs Modul 1, an              intelligent metering system, and no registrierende Leistungsmessung — and the              module has only been orderable since 01.04.2025"
+            "this delivery point may not be billed on Modul 3: it needs Modul 1, an intelligent metering system, and no registrierende Leistungsmessung — and the module has only been orderable since 01.04.2025"
                 .into(),
         ));
     }
@@ -465,7 +488,7 @@ fn check_modul3(settings: &Settings, now: time::OffsetDateTime) -> Result<(), St
         Modul3Conformance::Unknown => {
             tracing::warn!(
                 ?findings,
-                "the Modul 3 calendar breaks no rule this build can check, and something                  could not be checked"
+                "the Modul 3 calendar breaks no rule this build can check, and something could not be checked"
             );
             Ok(())
         }
@@ -475,10 +498,9 @@ fn check_modul3(settings: &Settings, now: time::OffsetDateTime) -> Result<(), St
 
 /// Whether the house the planner is about to be given is a house it can plan.
 ///
-/// Two checks, both on mechanisms that existed and were exercised by nothing but
-/// their own unit tests, and both about the *building* rather than the wiring —
-/// which is why they belong here beside the driver mismatches rather than in the
-/// planner, where the answer would arrive once every five minutes for ever.
+/// Two checks, both about the *building* rather than the wiring — which is why
+/// they belong here beside the driver mismatches rather than in the planner,
+/// where the answer would arrive once every five minutes for ever.
 ///
 /// # The discretisation has to be a contraction
 ///
@@ -628,6 +650,12 @@ fn name_the_statutory_limits(household: &Household, today: time::Date) {
             "§ 9 EEG: no statutory feed-in cap applies to this roof"
         );
     }
+    if ems_grid::para9::rests_on_own_plants_alone(&household.site) {
+        tracing::warn!(
+            "§ 9 Abs. 3 EEG: the size band rests on this site's own plants alone; set \
+             site.para9.others_kwp to the power of the plants others run on the building, or to 0"
+        );
+    }
 }
 
 /// The design outdoor temperature the heating check is made at, °C.
@@ -711,6 +739,22 @@ fn configured_failsafe(
         },
         Power::from_kw,
     )
+}
+
+/// What one device holds itself to when this box goes silent: the minimum it
+/// alone is owed under direct control `[BK6-22-300 A1 4.5.1]`, which is what the
+/// network operator could reduce it to with no box in the house. A device § 14a
+/// does not reach keeps its own connection power.
+fn device_failsafe(site: &Site, id: &AssetId, now: time::OffsetDateTime) -> Power {
+    let Some(asset) = site.asset(id) else {
+        return ems_grid::para14a::MINDESTLEISTUNG;
+    };
+    ems_grid::classify_at(std::slice::from_ref(asset), now)
+        .first()
+        .map_or(
+            asset.meta().connection_power,
+            ems_grid::para14a::SteuVe::minimum_power_direct,
+        )
 }
 
 /// The failsafe a Controllable System comes up holding.
@@ -864,7 +908,9 @@ fn build_driver(
         DriverSettings::Registers(s) => register_map(s, asset(&s.asset)?),
         DriverSettings::EebusHeatPump(s) => {
             let identity = spine_identity(s.spine_vendor.as_deref(), s.spine_unique.as_deref());
-            let driver = ems_drv::eebus_heat_pump::HeatPump::new(asset(&s.asset)?, now, &identity)
+            let id = asset(&s.asset)?;
+            let failsafe = device_failsafe(site, &id, now);
+            let driver = ems_drv::eebus_heat_pump::HeatPump::new(id, now, &identity, failsafe)
                 .map_err(|e| StartError::Driver {
                     asset: s.asset.clone(),
                     detail: e.to_string(),
@@ -1018,8 +1064,9 @@ pub async fn run(
         let now = time::OffsetDateTime::now_utc();
         let (node, ski, key_pem) = ship::identity(&settings.ship, store.as_ref(), now).await?;
         let node = Arc::new(node);
+        let devices = dialled_skis(settings)?;
         if let Some(on) = sessions.listening.clone() {
-            start_ship(settings, &running, &node, ski, on, health, shutdown).await?;
+            start_ship(settings, &running, &node, &devices, on, health, shutdown).await?;
         }
         start_dialled(settings, &running, &node, &sessions.dialled, shutdown)?;
         running.ski = Some(ski.to_display_string());
@@ -1029,6 +1076,7 @@ pub async fn run(
             store.clone(),
             settings.ship.ship_id.clone(),
             key_pem,
+            devices,
         ));
     }
 
@@ -1417,7 +1465,7 @@ async fn start_ship(
     settings: &Settings,
     running: &Running,
     node: &Arc<eebus::runtime::Node>,
-    ski: eebus::ship::Ski,
+    devices: &BTreeSet<eebus::ship::Ski>,
     on: Attached,
     health: &Health,
     shutdown: &Shutdown,
@@ -1432,7 +1480,7 @@ async fn start_ship(
         })?;
     tracing::info!(
         %address,
-        ski = %ski.to_display_string(),
+        ski = %node.ski().to_display_string(),
         trusted = settings.ship.trust.len(),
         "listening for a Steuerbox — this SKI is what the metering point operator \
          has to be given"
@@ -1444,10 +1492,29 @@ async fn start_ship(
         Arc::clone(&running.registry),
         on,
         settings.ship.clone(),
+        devices.clone(),
         health.clone(),
         shutdown.clone(),
     ));
     Ok(())
+}
+
+/// The SKIs of the household's own EEBUS devices, as configured.
+fn dialled_skis(settings: &Settings) -> Result<BTreeSet<eebus::ship::Ski>, ship::ShipError> {
+    settings
+        .drivers
+        .iter()
+        .filter_map(|driver| match driver {
+            DriverSettings::EebusDhw(s) => Some(&s.ski),
+            DriverSettings::EebusEv(s) => Some(&s.ski),
+            DriverSettings::EebusHeatPump(s) => Some(&s.ski),
+            _ => None,
+        })
+        .map(|ski| {
+            ski.parse()
+                .map_err(|_| ship::ShipError::NotASki(ski.clone()))
+        })
+        .collect()
 }
 
 /// Start one dialling task per EEBUS device on the household's own network.
@@ -1654,9 +1721,6 @@ async fn start_planner(
     Ok((plan, prices, published, learned))
 }
 
-/// What every asset was last commanded, for the API.
-pub type Commanded = BTreeMap<AssetId, Power>;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1839,11 +1903,10 @@ mod physics_tests {
 
     #[test]
     fn a_building_that_is_not_physical_is_refused() {
-        // The half that could not previously happen: the check ran against
-        // `Rc2::house()`, a constant, so it was a gate in front of an open door.
-        // A `HouseholdConfig` assembled by hand — which is what the reference-day
-        // harness and any embedder do — can carry parameters `BuildingSettings`
-        // would have rejected, and this is where they are caught.
+        // A `HouseholdConfig` assembled by hand — which is what the
+        // reference-day harness and any embedder do — can carry parameters
+        // `BuildingSettings` would have rejected, and this is where they are
+        // caught.
         let settings = SiteSettings::default();
         let (mut config, household) = built(&settings);
         config.building = Rc2 {
@@ -1938,6 +2001,36 @@ mod physics_tests {
 mod failsafe_settings_tests {
     use super::*;
     use crate::config::EebusSettings;
+
+    /// `[BK6-22-300 A1 4.5.1]`: 4,2 kW, and 0,4 of the connection power for a
+    /// heat pump above 11 kW.
+    #[test]
+    fn a_heat_pump_falls_back_to_the_minimum_it_alone_is_owed() {
+        for (kw, falls_back_to) in [(3.0, 3.0), (8.0, 4.2), (15.0, 6.0)] {
+            let mut site = Household::build(&crate::site::HouseholdConfig::default())
+                .expect("the reference household")
+                .site;
+            let id = site
+                .assets
+                .iter_mut()
+                .find_map(|asset| match asset {
+                    ems_core::prelude::Asset::HeatPump(pump) => {
+                        pump.meta.connection_power = Power::from_kw(kw);
+                        pump.electrical_nominal = Power::from_kw(kw);
+                        pump.heating_rod = None;
+                        Some(pump.meta.id.clone())
+                    }
+                    _ => None,
+                })
+                .expect("a heat pump");
+            let now = time::macros::datetime!(2026-12-29 12:00 UTC);
+            let failsafe = device_failsafe(&site, &id, now);
+            assert!(
+                (failsafe.kw() - falls_back_to).abs() < 1e-9,
+                "{kw} kW: {failsafe}"
+            );
+        }
+    }
 
     fn lpc(failsafe_kw: Option<f64>, failsafe_hours: u64) -> Result<(), StartError> {
         let household = Household::build(&crate::site::HouseholdConfig::default())

@@ -808,10 +808,10 @@ fn a_heat_pump_no_operator_may_reduce_is_not_charged_against_the_ceiling() {
     // The other half of `[A1 2.4.1.b]`, and the one that costs a household
     // comfort: a heat pump group below 4,2 kW is **not** a steuerbare
     // Verbrauchseinrichtung, so a § 14a reduction does not reach it. The planner
-    // models device kinds and cannot see a Fallgruppe, so it used to charge
-    // every controllable device against the ceiling — which on a winter evening,
-    // where there is no surplus to hide the difference, left the house colder
-    // than the Festlegung asks for.
+    // models device kinds and cannot see a Fallgruppe. Charging every
+    // controllable device against the ceiling would, on a winter evening where
+    // there is no surplus to hide the difference, leave the house colder than
+    // the Festlegung asks for.
     let h = horizon(8);
     let p = prices(h, &[10]);
     let pv = flat(h, 0.0);
@@ -986,10 +986,10 @@ fn a_plan_commands_the_heat_pump_by_name() {
 
 #[test]
 fn a_charge_point_is_never_asked_for_a_current_it_cannot_deliver() {
-    // The gap this closes: without a semi-continuous bound the cheapest way to
-    // meet a modest target is to trickle a few hundred watts across many hours.
-    // A wallbox below 6 A is not charging slowly — it is idle — so that plan
-    // delivers nothing and nobody finds out until the morning.
+    // Without a semi-continuous bound the cheapest way to meet a modest target
+    // is to trickle a few hundred watts across many hours. A wallbox below 6 A
+    // is not charging slowly — it is idle — so that plan delivers nothing and
+    // nobody finds out until the morning.
     let h = horizon(24);
     let p = prices(h, &[20]);
     let pv = flat(h, 0.0);
@@ -2617,7 +2617,7 @@ fn a_feed_in_tariff_above_the_import_price_cannot_buy_a_round_trip() {
     // variables whose *difference* the balance fixes, so adding the same watt to
     // both is always feasible and the objective pays `import − export` for it.
     // On a legacy 39 ct/kWh roof that difference is negative in every hour, and
-    // the plan used to report a household importing its whole load *and*
+    // an unguarded plan would report a household importing its whole load *and*
     // exporting its whole roof in the same quarter hour — which one connection
     // point cannot do — and book the spread as revenue.
     let h = horizon(4);
@@ -3050,12 +3050,42 @@ fn both_costs_charge_what_the_horizon_borrowed_from_its_stores() {
     );
     let cost = solved.plan.expected_cost.unwrap();
     let last = solved.flows.last().unwrap();
-    let plan_borrowed = ((5.0 - last.dhw_stored.kwh()) / 3.0 * 0.30).max(0.0);
+    let plan_borrowed = (5.0 - last.dhw_stored.kwh()) / 3.0 * 0.30;
     assert!(
         (cost.stored_eur - plan_borrowed).abs() < 0.01,
         "and the plan by the same rule: {:.3} € against {plan_borrowed:.3} €",
         cost.stored_eur
     );
+}
+
+#[test]
+fn warmth_in_the_walls_is_settled_in_winter_and_worth_nothing_in_july() {
+    let h = horizon(96);
+    let p = prices(h, &[30]);
+    let pv = flat(h, 0.0);
+    let load = flat(h, 300.0);
+    let warm_house = ThermalModel::house(21.0, HeatPumpModel::modulating(Power::from_kw(5.0)));
+    let solve_at = |outdoor: f64| {
+        let outdoor = vec![outdoor; 96];
+        solve(
+            &Problem::new(h, &p, &pv, &load).with_thermal(warm_house, &outdoor, &[]),
+            &names(),
+            T0,
+        )
+        .unwrap()
+    };
+
+    // The thermostat lets the house fall from 21 °C to its set point, and the
+    // walls it cooled are on its account.
+    let winter = solve_at(0.0);
+    assert!(winter.plan.baseline_cost.unwrap().stored_eur > 0.3);
+
+    // Nobody needs the warmth in July, so nobody is paid for it: the unit stays
+    // off, and neither household owes anything for its walls.
+    let july = solve_at(19.0);
+    let heating: f64 = july.flows.iter().map(|f| f.heat_pump.get()).sum();
+    assert!(heating < 1.0, "heated a house in July: {heating} W");
+    assert!(july.plan.baseline_cost.unwrap().stored_eur.abs() < 1e-9);
 }
 
 // ── Hot water by a time ─────────────────────────────────────────────────────
@@ -3135,4 +3165,110 @@ fn a_tank_goal_out_of_reach_is_a_shortfall_on_both_sides_and_not_an_infeasible_p
         baseline.unserved_eur,
         cost.unserved_eur
     );
+}
+
+// ── Where a day really starts ────────────────────────────────────────────────
+
+#[test]
+fn an_idle_on_off_heat_pump_may_start_in_the_first_slot() {
+    // A box that re-plans every five minutes executes only this slot. Were an
+    // idle unit bound by a minimum rest nobody measured, every plan would start
+    // it half an hour from now and no plan ever would.
+    let h = horizon(16);
+    let p = prices(h, &[10]);
+    let (pv, load) = (flat(h, 0.0), flat(h, 300.0));
+    let outdoor = vec![-8.0; 16];
+    let solved = solve(
+        &Problem::new(h, &p, &pv, &load).with_thermal(thermal(18.0, false), &outdoor, NO_SUN),
+        &names(),
+        T0,
+    )
+    .unwrap();
+    assert!(solved.flows[0].heat_pump > Power::ZERO);
+}
+
+#[test]
+fn a_battery_below_its_reserve_still_gets_the_house_a_plan() {
+    // 10 kWh at 10 % with 30 % kept back: 2 kWh short, and a 5 kW charger moves
+    // a quarter of that in the first slot.
+    let h = horizon(8);
+    let p = prices(h, &[30]);
+    let (pv, load) = (flat(h, 0.0), flat(h, 500.0));
+    let mut b = battery(10.0, 0.1, 0.0);
+    b.reserve_soc = Soc::new(0.3).unwrap();
+    let solved = solve(
+        &Problem::new(h, &p, &pv, &load).with_battery(b),
+        &names(),
+        T0,
+    )
+    .expect("a plan for a pack below its reserve");
+    for f in &solved.flows {
+        assert!(f.battery_energy >= Energy::from_kwh(1.0) - Energy::new(1e-6));
+    }
+    // And it goes back up although nothing gets dearer: the reserve is for a
+    // power cut, and no price says when that is.
+    assert!(solved.flows[3].battery_energy >= Energy::from_kwh(3.0) - Energy::new(1e-3));
+}
+
+fn nearly_full(h: Horizon, missing_kwh: f64) -> EvSession {
+    EvSession {
+        arrival: None,
+        energy_now: Energy::from_kwh(20.0 - missing_kwh),
+        energy_target: Energy::from_kwh(20.0),
+        capacity: Energy::from_kwh(60.0),
+        max_charge: Power::from_kw(11.0),
+        min_charge: Power::from_kw(4.14),
+        efficiency: 1.0,
+        departure: h.get(h.len - 1).unwrap().next(),
+    }
+}
+
+#[test]
+fn the_baseline_buys_the_car_what_it_needs_and_no_more() {
+    let h = horizon(8);
+    let p = prices(h, &[40]);
+    let (pv, load) = (flat(h, 0.0), flat(h, 0.0));
+    let solved = solve(
+        &Problem::new(h, &p, &pv, &load).with_ev(nearly_full(h, 3.0)),
+        &names(),
+        T0,
+    )
+    .unwrap();
+    let expected = 3.0 * p.slots[0].import_f64();
+    let bill = solved.plan.baseline_cost.unwrap().energy_eur;
+    assert!(
+        (bill - expected).abs() < 1e-6,
+        "3 kWh cost {expected} €, the baseline pays {bill} €"
+    );
+}
+
+#[test]
+fn the_baseline_turns_down_only_what_an_operator_may() {
+    let h = horizon(8);
+    let p = prices(h, &[40, 40, 80, 80, 80, 80, 80, 80]);
+    let (pv, load) = (flat(h, 0.0), flat(h, 0.0));
+    let limits = PlanningLimits::default()
+        .with_steuve(TimedLimit::always(Power::from_kw(4.2)))
+        .with_direct_control_ceiling(Power::from_kw(4.2));
+    let bill = |limits| {
+        solve(
+            &Problem::new(h, &p, &pv, &load)
+                .with_ev(nearly_full(h, 5.0))
+                .with_limits(limits),
+            &names(),
+            T0,
+        )
+        .unwrap()
+        .plan
+        .baseline_cost
+        .unwrap()
+        .energy_eur
+    };
+    // Exempt, it is full before the dear quarters begin.
+    let exempt = bill(limits.clone().with_steuve_devices(SteuVeDevices {
+        ev: false,
+        ..SteuVeDevices::all()
+    }));
+    assert!((exempt - 5.0 * p.slots[0].import_f64()).abs() < 1e-6);
+    assert!(bill(limits) > exempt);
 }

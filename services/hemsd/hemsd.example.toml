@@ -37,8 +37,9 @@ horizon_slots = 192
 # Solver time limit in seconds. Zero disables the limit.
 solve_budget_s = 10.0
 
-# Forecast policy: median, expected, hedged or pessimistic. Expected and hedged
-# evaluate multiple scenarios and take longer to solve.
+# Forecast policy: median, expected, hedged, adaptive or pessimistic. Expected and
+# hedged weigh three scenarios and take longer to solve. Adaptive does so only while
+# the car needs more than a third of the time it has left.
 risk = "median"
 
 # Optional prices added to the cost objective. Zero disables each preference.
@@ -147,6 +148,10 @@ legacy_70_percent = false
 # § 9 Abs. 2c EEG 2027: set true only after declaring zero feed-in to the network
 # operator. The box then exports nothing, and the roof earns no feed-in tariff.
 zero_feed_in = false
+# § 9 Abs. 3 S. 1: kWp of the solar plants somebody else runs on the same plot or
+# building, commissioned within the same twelve calendar months. They count for
+# the 20 kW and 100 kW bands. 0 says there are none.
+# others_kwp = 0.0
 
 # Initial thermal model until measurements support a fitted one.
 # Classes: average, new-build, solid-wall and apartment.
@@ -186,6 +191,9 @@ legacy_status = "none"
 # [A1 10.4]: the operator moved this device into the netzorientierte Steuerung
 # voluntarily. Irreversible, and the operator may not refuse.
 switched_voluntarily = false
+# Who operates it, if not the household. Heat pumps (and cooling units) of one
+# operator are summed; a landlord's stands on its own [A1 2.4.2].
+# operated_by = "landlord"
 # Why it is not a steuerbare Verbrauchseinrichtung at all [A1 3.1.b]:
 # "public_charge_point", "emergency_services" or
 # "non_residential_heating_or_cooling". The list is closed; anything not on it
@@ -399,9 +407,10 @@ listens_only = true
 #   { command = "thermal_mode", register = 1501, heat = 1, cool = 2 },
 # ]
 
-# Optional EEBUS heat pump. OHPCF controls the compressor, MRT reports room
-# temperatures and MOT reports outdoor temperature. Set heat_pump_control =
-# "compressor" under [site] to enable compressor commands.
+# Optional EEBUS heat pump. MRT reports room temperatures and MOT the outdoor
+# temperature. With heat_pump_control = "power-ceiling" under [site] the box sends
+# the unit a power limit over LPC, and the unit confirms it. With "compressor" it
+# starts and stops the compressor over OHPCF instead, without a limit in watts.
 
 # [[drivers]]
 # kind = "eebus-heat-pump"

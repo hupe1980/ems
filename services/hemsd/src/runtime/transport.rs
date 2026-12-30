@@ -165,10 +165,9 @@ async fn reconnecting(
 
 /// Give a driver its clock, and nothing else.
 ///
-/// For a driver this build has no transport for — today that is the EEBUS
-/// Controllable System, whose SHIP session is blocked upstream. It would be
-/// tempting to leave such a driver alone until there is a socket for it, and
-/// that is exactly what makes its state a lie.
+/// For an EEBUS Controllable System with no session yet: nothing has been
+/// approved, or this build has no SHIP. Leaving such a driver alone until there
+/// is a socket for it is exactly what would make its state a lie.
 ///
 /// The LPC machine has five states and every transition out of the first one is
 /// a **timer**. A Controllable System nobody ticks stays in `Init` for ever —
@@ -314,7 +313,7 @@ fn earlier(
 /// than [`MAX_SLEEP`], whatever the deadline says, because it is wall-clock
 /// time: a clock corrected an hour back would otherwise turn the next wake into
 /// an hour's sleep. Woken, the driver sees the step and rebases its deadlines.
-fn wake_in(
+pub(super) fn wake_in(
     deadline: Option<time::OffsetDateTime>,
     now: time::OffsetDateTime,
 ) -> std::time::Duration {

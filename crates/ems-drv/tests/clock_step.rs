@@ -2,9 +2,9 @@
 //!
 //! A gateway that boots before it has network time has its clock corrected by
 //! a step, and NTP steps rather than slews an offset that large. Every instant
-//! a driver stored is then in the future. Before this was handled, `now >= due`
-//! stayed false and a request in flight never expired, so a silent device kept
-//! its link Up for as long as the step was long.
+//! a driver stored is then in the future. Unhandled, `now >= due` stays false
+//! and a request in flight never expires, so a silent device keeps its link Up
+//! for as long as the step is long.
 //!
 //! A step forward makes a request sent a moment ago look an hour overdue. The
 //! device gets one fresh deadline before it is called silent.

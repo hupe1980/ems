@@ -372,9 +372,6 @@ struct Cached {
     /// falls back to a flat annual figure, and a flat figure multiplied by a
     /// zero price is the same plan either way.
     carbon: std::collections::BTreeMap<Slot, f64>,
-    /// When each was last successfully fetched, for the health surface.
-    prices_at: Option<OffsetDateTime>,
-    sky_at: Option<OffsetDateTime>,
 }
 
 /// What the planner leaves for the control loop to read.
@@ -537,7 +534,6 @@ async fn refresh(fleet: &Fleet, cached: &mut Cached, carbon_matters: bool, now: 
         .await
     {
         Ok(Some(prices)) => {
-            cached.prices_at = Some(now);
             cached.prices = Some(prices);
         }
         Ok(None) => {}
@@ -545,7 +541,6 @@ async fn refresh(fleet: &Fleet, cached: &mut Cached, carbon_matters: bool, now: 
     }
     match fleet.sky().await {
         Ok(Some(sky)) => {
-            cached.sky_at = Some(now);
             cached.sky = Some(sky);
         }
         Ok(None) => {}
@@ -584,12 +579,8 @@ async fn attempt(
 
     let spot = cached.prices.as_ref().map(Prices::spot).unwrap_or_default();
     let mut tariff = planner.tariff.tariff(site, spot.clone());
-    // The last link of a chain that used to be dead end to end: the
-    // Energy-Charts parser had no consumer, the poller dropped what it
-    // fetched, `SlotPrice::co2_g_per_kwh` was hard-coded `None`, and the
-    // objective term that reads it could therefore only ever see a flat
-    // annual constant — which makes a carbon price algebraically the same
-    // thing as an autarky premium, because every hour is equally dirty.
+    // Per quarter hour: against a flat annual average a carbon price is an
+    // autarky premium under another name, because every hour is equally dirty.
     tariff.carbon_g_per_kwh = cached.carbon.clone();
     let fallback =
         rust_decimal::Decimal::try_from(planner.tariff.fallback_ct_per_kwh).unwrap_or_default();
@@ -640,13 +631,9 @@ async fn attempt(
     // history to fall back on, and inventing one would plan a house nobody is
     // measuring.
     //
-    // The gate is **has this profile learned anything**, not "does the horizon's
-    // first slot have a cell". Asking about the first slot let a Friday-evening
-    // re-plan through on a week of workdays and then forecast an empty house for
-    // the whole of Saturday and Sunday, because `band_at` answered an unbacked
-    // cell with a *certain zero*. It no longer does — an empty cell borrows the
-    // same quarter hour from the day types the household has been seen on — and
-    // the gate now asks the question the profile can actually answer.
+    // The gate is **has this profile learned anything**, not "does the
+    // horizon's first slot have a cell". An empty cell borrows the same quarter
+    // hour from day types the household has been seen on.
     let reading = crate::drivers::household_load(&observed);
     let prior = crate::forecasting::household_prior(
         &held.load,
@@ -679,7 +666,7 @@ async fn attempt(
         planner.wear_eur_per_kwh,
     );
 
-    let limits = crate::site::planning_limits(&observed.limits, None, site, now);
+    let limits = crate::site::planning_limits(&observed.limits, &observed.limit_ends, site, now);
     // The names are decided from the same three facts the problem is built from,
     // right here, so the two cannot disagree about whether there is a battery.
     // See the module note on why naming an asset the problem does not model is
@@ -700,7 +687,7 @@ async fn attempt(
     // The house itself. Built here rather than inside the blocking task because
     // it reads the learned building, and the lock is not something to carry
     // across a ten-second solve.
-    let thermal = heat_pump_model(site, &observed, &planner.household, building);
+    let thermal = heat_pump_model(site, &observed, &planner.household, building, now);
     let outdoor: Vec<f64> = series.outdoor_c_over(horizon);
     // The sun on the windows, which is heat the house gets whether or not the
     // compressor runs — on a clear shoulder-season noon it is the whole of the
@@ -749,7 +736,10 @@ async fn attempt(
     };
     let budget = planner.control.solve_budget_s;
     let objective = planner.control.preferences.objective(planner.stagger_seed);
-    let risk = planner.control.risk.model();
+    let risk = planner
+        .control
+        .risk
+        .model(ev.as_ref(), Slot::containing(now));
 
     // Off the runtime, with everything it needs **moved** in. HiGHS is a
     // synchronous C++ solver and a ten-second solve on a runtime thread is ten
@@ -833,11 +823,6 @@ impl Inputs {
         let mut problem = Problem::new(self.horizon, &self.prices, &self.pv, &self.load)
             .with_limits(self.limits.clone())
             .with_objective(self.objective)
-            // Until this was wired the box could only ever plan against one
-            // median: the whole scenario set, its CVaR tail and the quantile
-            // knob were reachable from `hemsd simulate` and from nothing on a
-            // wall, so a household could not act on the trade-off `hemsd risk`
-            // had measured for it.
             .with_risk(self.risk);
         if let Some(model) = self.battery {
             problem = problem.with_battery(model);
@@ -928,18 +913,9 @@ async fn publish(
         .map(|(slot, point)| (*slot, point.temperature_c))
         .collect();
     *published.window.write().await = series
-        .slots
-        .iter()
-        .map(|(slot, point)| {
-            (
-                *slot,
-                ems_forecast::solar::window_irradiance(
-                    ems_forecast::solar::sun_position(location, *slot),
-                    point.ghi_w_per_m2,
-                    facade_azimuth_deg,
-                ),
-            )
-        })
+        .light(location)
+        .into_iter()
+        .map(|(slot, light)| (slot, light.on_facade(facade_azimuth_deg)))
         .collect();
     *published.bands.write().await = pv
         .slots
@@ -1002,12 +978,6 @@ fn corrected(
     }
 }
 
-/// The battery as the planner may model it, or nothing.
-///
-/// `None` where the pack has no fresh state of charge, and that is a refusal
-/// rather than a default: a plan built on a guessed fill empties a store it
-/// thought was full, and the guard would then be the only thing between the
-/// household and a flat battery on the evening it wanted one.
 /// The hot-water tank the planner may move, where a driver has said how warm it
 /// is.
 ///
@@ -1074,12 +1044,14 @@ const DISCOMFORT_EUR_PER_KELVIN_HOUR: f64 = 1.5;
 ///   only place the two can be told apart;
 /// * the **compressor state** is what the appliance says it is doing, which is
 ///   the whole of what makes a minimum runtime mean anything on a receding
-///   horizon (see [`CompressorState`](ems_core::prelude::CompressorState)).
+///   horizon (see [`CompressorState`](ems_core::prelude::CompressorState)). A
+///   unit that says nothing is taken as free to start.
 fn heat_pump_model(
     site: &Site,
     observed: &crate::drivers::Observed,
     household: &Household,
     building: ems_core::prelude::Rc2,
+    now: OffsetDateTime,
 ) -> Option<ems_optimizer::model::ThermalModel> {
     use ems_core::prelude::{CompressorState, ThermalState};
     use ems_optimizer::model::{HeatPumpModel, ThermalModel};
@@ -1112,13 +1084,14 @@ fn heat_pump_model(
             unit.min_off_slots = slots_of(min_rest);
         }
         // How long it has been running is not on the wire — OHPCF publishes the
-        // elapsed slot time of the *process*, not of the compressor — so the
-        // conservative reading is taken: a unit whose state is fresh is one the
-        // minimum runtime still binds. `settled` would be the optimistic one,
-        // and optimism here is a plan that stops a compressor it may not stop.
+        // elapsed slot time of the *process*, not of the compressor — so the box
+        // counts from when it saw the state change. A box that has just started
+        // counts from its first reading, which binds the minimum for longer
+        // than it has to and never for less.
+        let since = observed.running_since.get(id).copied().unwrap_or(now);
         unit.compressor = CompressorState {
             running: offer.running,
-            slots_in_state: 0,
+            slots_in_state: usize::try_from((now - since).whole_minutes() / 15).unwrap_or(0),
         };
     }
     Some(ThermalModel {
@@ -1230,6 +1203,12 @@ fn drivable(observed: &crate::drivers::Observed, id: &ems_core::prelude::AssetId
     (!observed.uncommandable.contains(id)).then_some(())
 }
 
+/// The battery as the planner may model it, or nothing.
+///
+/// `None` where the pack has no fresh state of charge, and that is a refusal
+/// rather than a default: a plan built on a guessed fill empties a store it
+/// thought was full, and the guard would then be the only thing between the
+/// household and a flat battery on the evening it wanted one.
 fn battery_model(
     site: &Site,
     observed: &crate::drivers::Observed,

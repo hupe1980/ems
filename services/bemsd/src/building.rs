@@ -216,6 +216,7 @@ async fn simulate(
     let mut unconfirmed = std::collections::BTreeSet::new();
     let mut previous = BTreeMap::new();
     let mut phases = BTreeMap::new();
+    let mut thermal = BTreeMap::new();
     let mut last: BTreeMap<AssetId, (Power, String)> = BTreeMap::new();
     let mut draw: BTreeMap<AssetId, Power> = BTreeMap::new();
     let mut journal = Vec::new();
@@ -277,6 +278,7 @@ async fn simulate(
             previous: &previous,
             delivered: &BTreeMap::new(),
             phases: &phases,
+            thermal: &thermal,
         });
 
         for asset in std::iter::once(&heat_pump).chain(need.keys()) {
@@ -354,6 +356,7 @@ async fn simulate(
         }
         previous = decision.commanded;
         phases = decision.phases;
+        thermal = decision.thermal;
     }
     Ok((journal, peak))
 }

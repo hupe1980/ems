@@ -13,9 +13,9 @@
 //! household in the middle of a § 14a reduction that presses *boost* gets as
 //! much as the reduction allows and not a watt more.
 //!
-//! That is why this is the one write on the local API. An endpoint that set a
-//! value on a driver would have gone round the guard; one that sets an override
-//! cannot, because the only thing it changes is what the arbiter *wants*.
+//! An endpoint that set a value on a driver would go round the guard; one that
+//! sets an override cannot, because the only thing it changes is what the
+//! arbiter *wants*.
 //!
 //! # They expire
 //!

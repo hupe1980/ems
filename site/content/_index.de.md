@@ -146,8 +146,8 @@ q = "Wie teste ich einen Energiemanager mit ems?"
 a = "Installiere emstest mit pip install emstest. Es simuliert einen Haushalt (PV-Wechselrichter, Speicher und Netzzähler über SunSpec Modbus TCP) und eine § 14a-Steuerbox, die Grenzen über EEBUS LPC sendet. Mit pytest prüfst du dann, was ein HEMS damit macht, ob das Gateway von ems oder ein anderes."
 
 [[extra.faq]]
-q = "Funktioniert ems mit evcc?"
-a = "emstest startet evcc in einem Container vor seinem simulierten Haushalt und seiner Steuerbox. evcc 0.321.0 bestätigt eine § 14a-Grenze, bringt seinen Ladepunkt innerhalb eines Regelzyklus darunter, übernimmt die Failsafe-Werte und fällt auf sie zurück, wenn die Box verstummt. Die Seite zur Interoperabilität zeigt jeden Schritt."
+q = "Wie geht evcc mit einer § 14a-Grenze um?"
+a = "evcc 0.321.0 bestätigt eine § 14a-Grenze, bringt seinen Ladepunkt innerhalb eines Regelzyklus darunter, übernimmt die Failsafe-Werte und fällt auf sie zurück, wenn die Box verstummt. emstest startet es in einem Container vor einem simulierten Haushalt und einer Steuerbox; die Seite zur Interoperabilität zeigt jeden Schritt."
 
 [[extra.faq]]
 q = "Wie viel Solarstrom darf ein neues Dach ab 2027 einspeisen?"

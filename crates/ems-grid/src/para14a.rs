@@ -9,7 +9,8 @@
 //!
 //! 1. **Is this device a steuerbare Verbrauchseinrichtung?**
 //!    [`classify_on`] — the Fallgruppen of `[A1 2.4.1]`, the per-Fallgruppe
-//!    summation of `[A1 2.4.2]`, the 4,2 kW threshold, and — because the answer
+//!    and per-operator summation of `[A1 2.4.2]`, the 4,2 kW threshold, and —
+//!    because the answer
 //!    changes with the calendar — the transitional regimes of `[A1 10]`.
 //! 2. **Does it have to take part, and under which regime?**
 //!    [`participation`] — `[A1 3.1.b]` and the transitional rules of `[A1 10]`.
@@ -19,6 +20,7 @@
 
 use ems_core::prelude::*;
 use metering::grid::para14a as m14a;
+use std::collections::BTreeMap;
 use time::{Date, OffsetDateTime};
 
 pub use m14a::{Para14aConfig, Verursachungsregel};
@@ -107,8 +109,8 @@ pub enum ControlMode {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SteuVe {
-    /// The assets it is made of. More than one only for a summed Fallgruppe
-    /// under `[A1 2.4.2]`.
+    /// The assets it is made of. More than one only for one operator's summed
+    /// Fallgruppe under `[A1 2.4.2]`.
     pub assets: Vec<AssetId>,
     /// Which Fallgruppe of `[A1 2.4.1]`.
     pub fallgruppe: Fallgruppe,
@@ -135,9 +137,7 @@ impl SteuVe {
             .map_or(Power::ZERO, from_minimum)
     }
 
-    /// This device as `metering` counts it: one Anlage, which `metering`
-    /// groups per `[A1 2.4.2]` again — a no-op for a device [`classify_on`]
-    /// already grouped.
+    /// This device as `metering` counts it: one Anlage.
     fn as_metering(&self) -> m14a::Anlage {
         m14a::Anlage::new(self.fallgruppe, to_kw(self.power))
     }
@@ -173,7 +173,8 @@ pub fn gleichzeitigkeitsfaktor(n: usize) -> f64 {
 ///
 /// base = max(0,4 × ΣP_Wärmepumpe ; 0,4 × ΣP_Raumkühlung)   if any heat-pump or
 ///                                                            cooling group above
-///                                                            11 kW is included
+///                                                            11 kW is included,
+///                                                            each sum per operator
 ///      = 4,2 kW                                              otherwise
 /// ```
 ///
@@ -189,7 +190,11 @@ pub fn minimum_power(devices: &[SteuVe], mode: ControlMode) -> Power {
     match mode {
         ControlMode::Direct => devices.iter().map(SteuVe::minimum_power_direct).sum(),
         ControlMode::Ems => {
-            let anlagen: Vec<m14a::Anlage> = devices.iter().map(SteuVe::as_metering).collect();
+            // Each is one operator's whole group already, so each stands alone.
+            let anlagen: Vec<m14a::Anlage> = (0..)
+                .zip(devices)
+                .map(|(operator, device)| device.as_metering().with_betreiber(operator))
+                .collect();
             m14a::mindestleistung_ems(&anlagen, &Para14aConfig::bk6_22_300())
                 .map_or(Power::ZERO, from_minimum)
         }
@@ -216,10 +221,15 @@ pub fn is_controlled_on(asset: &Asset, date: Date) -> bool {
 /// Group the assets of a site into controllable devices, `[A1 2.4]`.
 ///
 /// Charge points and storage are counted one by one; heat pumps and cooling are
-/// **summed per Fallgruppe** behind the connection first, and if the sum passes
-/// 4,2 kW the whole group counts as a single controllable device
+/// **summed per Fallgruppe and operator** behind the connection first, and if
+/// the sum passes 4,2 kW the whole group counts as a single controllable device
 /// (`[A1 2.4.2]`). Two 3 kW heat pumps are therefore one 6 kW device, not two
 /// devices below the threshold — a distinction worth 4,2 kW of minimum power.
+///
+/// The operator is the Bundesnetzagentur's reading of `[A1 2.4.2]`: *"Bei der
+/// Zusammenlegung erfolgt eine betreiberspezifische Betrachtung"*, for the
+/// Mindestleistung too. A landlord's and a tenant's 8 kW heat pump are two
+/// devices, and the house keeps 7,56 kW instead of 6,4 kW.
 ///
 /// # Only devices that are actually under control
 ///
@@ -239,23 +249,35 @@ pub fn is_controlled_on(asset: &Asset, date: Date) -> bool {
 pub fn classify_on(assets: &[Asset], date: Date) -> Vec<SteuVe> {
     let mut out = Vec::new();
     let controlled = |a: &&Asset| is_controlled_on(a, date);
-    let group = |fallgruppe: Fallgruppe| -> Option<SteuVe> {
-        let members: Vec<&Asset> = assets
+    let groups = |fallgruppe: Fallgruppe| -> Vec<SteuVe> {
+        let mut by_operator: BTreeMap<Option<&str>, Vec<&Asset>> = BTreeMap::new();
+        for asset in assets
             .iter()
             .filter(|a| a.fallgruppe() == Some(fallgruppe))
             .filter(controlled)
-            .collect();
-        let power: Power = members.iter().map(|a| a.steuve_power()).sum();
-        (power > FALLGRUPPE_THRESHOLD && !members.is_empty()).then(|| SteuVe {
-            assets: members.iter().map(|a| a.id().clone()).collect(),
-            fallgruppe,
-            power,
-        })
+        {
+            let operator = asset.meta().operated_by.as_deref().map(str::trim);
+            by_operator
+                .entry(operator.filter(|o| !o.is_empty()))
+                .or_default()
+                .push(asset);
+        }
+        by_operator
+            .into_values()
+            .filter_map(|members| {
+                let power: Power = members.iter().map(|a| a.steuve_power()).sum();
+                (power > FALLGRUPPE_THRESHOLD).then(|| SteuVe {
+                    assets: members.iter().map(|a| a.id().clone()).collect(),
+                    fallgruppe,
+                    power,
+                })
+            })
+            .collect()
     };
 
-    // b. and c. are summed per Fallgruppe.
-    out.extend(group(Fallgruppe::Waermepumpe));
-    out.extend(group(Fallgruppe::Raumkuehlung));
+    // b. and c. are summed per Fallgruppe and operator.
+    out.extend(groups(Fallgruppe::Waermepumpe));
+    out.extend(groups(Fallgruppe::Raumkuehlung));
 
     // a. and d. are counted individually.
     for asset in assets {
@@ -677,6 +699,43 @@ mod tests {
         assert_eq!(devices[0].fallgruppe, Fallgruppe::Waermepumpe);
         assert_eq!(devices[0].power, Power::from_kw(6.0));
         assert_eq!(devices[0].assets.len(), 2);
+    }
+
+    /// The Bundesnetzagentur reads `[A1 2.4.2]` per operator; worked by hand
+    /// from `[A1 4.5]`, and the same table fms computes the grid side from.
+    #[test]
+    fn heat_pumps_of_different_operators_are_different_devices() {
+        let operated = |id: &str, kw: f64, by: Option<&str>| {
+            let mut hp = heat_pump(id, kw);
+            if let Asset::HeatPump(h) = &mut hp {
+                h.meta.operated_by = by.map(str::to_owned);
+            }
+            hp
+        };
+        for (a, b, devices, ems, direct) in [
+            ((8.0, None), (8.0, Some("landlord")), 2, 7.56, 8.4),
+            ((8.0, None), (8.0, None), 1, 6.4, 6.4),
+            (
+                (8.0, Some("landlord")),
+                (8.0, Some("landlord ")),
+                1,
+                6.4,
+                6.4,
+            ),
+            ((8.0, None), (8.0, Some(" ")), 1, 6.4, 6.4),
+            ((3.0, None), (3.0, Some("landlord")), 0, 0.0, 0.0),
+            ((15.0, None), (12.0, Some("landlord")), 2, 9.36, 10.8),
+        ] {
+            let steuve = classify_on(
+                &[operated("wp1", a.0, a.1), operated("wp2", b.0, b.1)],
+                TODAY,
+            );
+            assert_eq!(steuve.len(), devices, "{a:?} {b:?}");
+            let p = minimum_power(&steuve, ControlMode::Ems);
+            assert!((p.kw() - ems).abs() < 1e-9, "{a:?} {b:?}: EMS {p}");
+            let p = minimum_power(&steuve, ControlMode::Direct);
+            assert!((p.kw() - direct).abs() < 1e-9, "{a:?} {b:?}: direct {p}");
+        }
     }
 
     #[test]

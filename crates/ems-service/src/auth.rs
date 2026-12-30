@@ -10,16 +10,9 @@
 //!
 //! A credential answers **who** (cryptography), a set of [`Capabilities`]
 //! answers **what** they may do, and a [`SiteScope`] answers **which
-//! households**. Collapsing any two of them is how this workspace has produced
-//! the same bug twice:
-//!
-//! * `fleetd`'s roster was served to anybody who could reach the port, because
-//!   "read the fleet" had no credential of its own;
-//! * `obsd`'s fleet summary was served to **any** valid credential — including
-//!   one household's own box token — because "read the aggregate" had no *verb*
-//!   of its own, so four call sites each spelled it themselves and one spelled
-//!   it wrong. That summary names every household that failed to respect a
-//!   network operator's reduction.
+//! households**. Collapsing any two of them lets a household's own box token read
+//! a fleet summary, which names every household that failed to respect a network
+//! operator's reduction.
 //!
 //! So every question a route asks is a **named method** here — `may_read`,
 //! `may_write`, `may_read_everything`, `may_read_the_fleet` — and a route that

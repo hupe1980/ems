@@ -65,8 +65,7 @@
 //! `SlotPlan::flexibility_eur_per_kwh`.
 //!
 //! The other inequalities — the fuse, the feed-in cap, the device ratings — have
-//! duals too and are not collected: nothing consumes them yet, and a number
-//! nobody reads is the thing this workspace keeps finding in itself.
+//! duals too and are not collected, because nothing consumes them.
 
 use ems_core::prelude::AssetId;
 

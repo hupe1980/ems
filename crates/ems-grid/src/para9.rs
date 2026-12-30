@@ -24,6 +24,12 @@
 //! | 25.02.2025 – 31.12.2026 | 60 % (§ 9 Abs. 2 EEG 2023) |
 //! | from 01.01.2027, below 20 kW | 50 % (§ 9 Abs. 2 S. 1 Nr. 3 lit. a EEG 2027) |
 //! | from 01.01.2027, 20 kW and more | 50 % **for good**: neither the test nor direct marketing lifts it (§ 9 Abs. 2b EEG 2027) |
+//! | from 01.01.2027, below 20 kW, on a building with 20 kW and more | 60 % (§ 9 Abs. 2 S. 1 Nr. 2 lit. b EEG 2027) |
+//!
+//! The last two rows differ in whose plants count. The bands of Abs. 2 take every
+//! plant on the building, whoever owns it (§ 9 Abs. 3 S. 1); the permanent share
+//! of Abs. 2b takes those of the same operator (S. 5). The plants of others are a
+//! declared fact, [`Para9Status::others_dc`].
 //!
 //! A Steckersolargerät within both of its size tests is outside every share, and
 //! a plant whose operator declared zero feed-in is held at zero (§ 9 Abs. 2c).
@@ -76,6 +82,9 @@ pub enum StatutoryLimit {
     /// 60 % until the control test, § 9 Abs. 2 S. 1 Nr. 2 lit. b and Nr. 3
     /// EEG 2023.
     Cap60,
+    /// 60 % until the control test, § 9 Abs. 2 S. 1 Nr. 2 lit. b EEG 2027: a roof
+    /// below 20 kW on a building where the plants of others make it 20 kW or more.
+    Cap60Shared,
     /// The 70 % a plant from before 2023 chose instead of equipment the network
     /// operator could reduce it with, § 100 Abs. 3 S. 2 Nr. 2 EEG 2023.
     Cap70Legacy,
@@ -88,7 +97,7 @@ impl StatutoryLimit {
         match self {
             Self::Zero => 0.0,
             Self::Cap50 | Self::Cap50Permanent => 0.5,
-            Self::Cap60 => 0.6,
+            Self::Cap60 | Self::Cap60Shared => 0.6,
             Self::Cap70Legacy => 0.7,
         }
     }
@@ -101,6 +110,7 @@ impl StatutoryLimit {
             Self::Cap50 => "§ 9 Abs. 2 S. 1 Nr. 3 EEG 2027",
             Self::Cap50Permanent => "§ 9 Abs. 2b EEG 2027",
             Self::Cap60 => "§ 9 Abs. 2 EEG 2023",
+            Self::Cap60Shared => "§ 9 Abs. 2 S. 1 Nr. 2 lit. b EEG 2027",
             Self::Cap70Legacy => "§ 100 Abs. 3 EEG 2023",
         }
     }
@@ -156,8 +166,9 @@ impl GenerationProfile {
         self.limit_within(self.installed_dc)
     }
 
-    /// [`Self::statutory_limit`], with the size class taken from `group`: the
-    /// plants § 9 Abs. 3 EEG adds up, this one included.
+    /// [`Self::statutory_limit`], with `group` the operator's plants § 9 Abs. 3
+    /// S. 5 EEG adds up, this one included. Those of others come on top of it for
+    /// the bands of Abs. 2 (S. 1).
     fn limit_within(&self, group: Power) -> Option<StatutoryLimit> {
         if self.para9.zero_feed_in {
             return Some(StatutoryLimit::Zero);
@@ -170,39 +181,48 @@ impl GenerationProfile {
         }
         // Every fact `eeg` asks for is stated, so an error is a defect. A cap
         // staying on costs feed-in; lifting it wrongly feeds in above the law.
-        let (temporary, strictest) = if commissioned >= EEG_2027_START {
+        let (small, strictest) = if commissioned >= EEG_2027_START {
             (StatutoryLimit::Cap50, StatutoryLimit::Cap50Permanent)
         } else {
             (StatutoryLimit::Cap60, StatutoryLimit::Cap60)
         };
-        let capped = |tested| self.share_of_eeg(commissioned, group, tested);
-        let now = capped(self.para9.relief == CapRelief::ImsysWithControl);
-        match (now, capped(true)) {
-            (Some(false), _) => None,
-            (Some(true), Some(false)) => Some(temporary),
+        let share = |tested| self.share_of_eeg(commissioned, group, tested);
+        match (
+            share(self.para9.relief == CapRelief::ImsysWithControl),
+            share(true),
+        ) {
+            (Some(now), _) if now == Decimal::ONE_HUNDRED => None,
+            (Some(now), Some(after)) if after == Decimal::ONE_HUNDRED => Some(
+                if commissioned >= EEG_2027_START && now == Decimal::from(60) {
+                    StatutoryLimit::Cap60Shared
+                } else {
+                    small
+                },
+            ),
             _ => Some(strictest),
         }
     }
 
-    /// Whether `eeg` puts a fixed share on this plant before or after its
-    /// control test. `None` when it cannot answer.
-    fn share_of_eeg(&self, commissioned: Date, group: Power, tested: bool) -> Option<bool> {
+    /// The percentage of its power `eeg` lets this plant feed in before or after
+    /// its control test, 100 where no fixed share applies. `None` when it cannot
+    /// answer.
+    fn share_of_eeg(&self, commissioned: Date, group: Power, tested: bool) -> Option<Decimal> {
         use eeg::{CapGroup, ControlTest, Plant, Solar};
 
         let since = eeg::Date::try_from(commissioned).ok()?;
         // The answer is the same on every day until the test; the first day
         // `eeg` answers for is the Solarspitzengesetz's.
         let on = eeg::Date::try_from(commissioned.max(SOLARSPITZEN_START)).ok()?;
-        let (power, group) = (group, kilowatt(group)?);
+        let building = group + self.para9.others_dc.unwrap_or(Power::ZERO);
         let mut plant = Plant::solar(
             Solar::Building {
                 full_feed_in: false,
             },
             // Arrays years apart are merged into one profile, but not one plant.
-            kilowatt(self.installed_dc.min(power))?,
+            kilowatt(self.installed_dc.min(group))?,
             since,
         )
-        .with_cap_group(CapGroup::new(group, group).ok()?)
+        .with_cap_group(CapGroup::new(kilowatt(building)?, kilowatt(group)?).ok()?)
         .with_direct_marketing(self.para9.relief == CapRelief::DirektvermarktungFernsteuerbar)
         .with_control_test(if tested {
             ControlTest::Passed(on)
@@ -215,7 +235,7 @@ impl GenerationProfile {
         plant
             .feed_in_cap(on)
             .ok()
-            .map(|cap| cap.value().share.is_some())
+            .map(|cap| cap.value().share.unwrap_or(Decimal::ONE_HUNDRED))
     }
 
     /// The ceiling the statutory limitation puts on feed-in, if one applies.
@@ -387,6 +407,11 @@ impl GenerationProfile {
                             || next.para9.legacy_70_percent,
                         // Zero is measured at the connection point too.
                         zero_feed_in: acc.para9.zero_feed_in || next.para9.zero_feed_in,
+                        // Neighbours of one building, named once per array.
+                        others_dc: match (acc.para9.others_dc, next.para9.others_dc) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            (a, b) => a.or(b),
+                        },
                     },
                 },
             });
@@ -578,7 +603,28 @@ pub fn site_statutory_limit(site: &Site) -> Option<(Power, StatutoryLimit)> {
     }
 }
 
-/// The installed power § 9 Abs. 3 EEG adds up for this array's size class: every
+/// Whether the share this roof is under would change if others had plants on the
+/// building, and nobody has said whether they do.
+///
+/// § 9 Abs. 3 S. 1 EEG counts them for the size bands, and only the operator can
+/// know them. The answer given meanwhile rests on this site's plants alone.
+#[must_use]
+pub fn rests_on_own_plants_alone(site: &Site) -> bool {
+    let mut asked = false;
+    let mut with_others = site.clone();
+    for asset in &mut with_others.assets {
+        if let Asset::Pv(pv) = asset
+            && pv.para9.others_dc.is_none()
+        {
+            asked = true;
+            // Enough for the band of 20 kW whatever the roof itself has.
+            pv.para9.others_dc = Some(Power::from_kw(20.0));
+        }
+    }
+    asked && site_statutory_limit(site) != site_statutory_limit(&with_others)
+}
+
+/// The installed power § 9 Abs. 3 EEG adds up for this array's operator: every
 /// array at the point commissioned within twelve months of it.
 fn added_up(array: &GenerationProfile, all: &[GenerationProfile]) -> Power {
     all.iter()
@@ -932,6 +978,59 @@ mod tests {
             arrays.collect(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_plants_of_others_on_the_building_decide_the_band_and_not_the_permanent_share() {
+        use time::macros::date;
+        let roof = |kwp, commissioned, others: Option<f64>, relief| {
+            let mut site = site_of(&[(kwp, commissioned)]);
+            for asset in &mut site.assets {
+                if let Asset::Pv(pv) = asset {
+                    pv.para9.others_dc = others.map(Power::from_kw);
+                    pv.para9.relief = relief;
+                }
+            }
+            site
+        };
+        let limit = |site: &Site| site_statutory_limit(site).map(|(cap, limit)| (cap.kw(), limit));
+        let (untested, tested) = (CapRelief::None, CapRelief::ImsysWithControl);
+        let marketed = CapRelief::DirektvermarktungFernsteuerbar;
+        let new = date!(2027 - 06 - 01);
+
+        // 15 kW beside the 10 kW of somebody else: 25 kW on the building, so
+        // Nr. 2 lit. b until the test, and never Abs. 2b, which counts 15 kW.
+        assert_eq!(
+            limit(&roof(15.0, new, Some(10.0), untested)),
+            Some((9.0, StatutoryLimit::Cap60Shared))
+        );
+        assert_eq!(limit(&roof(15.0, new, Some(10.0), tested)), None);
+        assert_eq!(limit(&roof(15.0, new, Some(10.0), marketed)), None);
+        // One operator's 25 kW are held at half for good.
+        assert_eq!(
+            limit(&roof(25.0, new, Some(10.0), tested)),
+            Some((12.5, StatutoryLimit::Cap50Permanent))
+        );
+        // Below 20 kW together, nothing changes.
+        assert_eq!(
+            limit(&roof(9.8, new, Some(10.0), untested)),
+            Some((4.9, StatutoryLimit::Cap50))
+        );
+        // From 100 kW on the building, Nr. 1 asks for remote control and no share.
+        assert_eq!(limit(&roof(15.0, new, Some(85.0), untested)), None);
+
+        // The gap is named only where the answer could change it.
+        let old = date!(2025 - 06 - 01);
+        assert!(rests_on_own_plants_alone(&roof(15.0, new, None, untested)));
+        assert!(!rests_on_own_plants_alone(&roof(
+            15.0,
+            new,
+            Some(0.0),
+            untested
+        )));
+        assert!(!rests_on_own_plants_alone(&roof(15.0, new, None, tested)));
+        assert!(!rests_on_own_plants_alone(&roof(25.0, new, None, untested)));
+        assert!(!rests_on_own_plants_alone(&roof(15.0, old, None, untested)));
     }
 
     #[test]

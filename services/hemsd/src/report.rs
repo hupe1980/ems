@@ -101,10 +101,8 @@ pub async fn post_event(
 /// Whether an endpoint keeps a household's day confidential in transit.
 ///
 /// [`ems_service::http::confidential`], re-exported so the box's own call sites
-/// read the same as everybody else's. The rule — `https` anywhere, plain `http`
-/// only to a loopback address, refused rather than warned about — moved to
-/// the shared shell when it turned out that of the seven places this workspace
-/// builds an outbound client, exactly **one** was checking it.
+/// read the same as everybody else's: `https` anywhere, plain `http` only to a
+/// loopback address, refused rather than warned about.
 pub use ems_service::http::confidential as is_confidential;
 
 /// Sign `body` and `POST` it, once, classifying whatever comes back.

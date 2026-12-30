@@ -1,126 +1,135 @@
 //! Household load: what the house does that nobody controls.
 //!
-//! The base load of a household is strongly periodic — a weekday looks like
-//! other weekdays at the same time of day — and the residual around that
-//! periodicity is what a forecast has to quantify. Recent work on single-household
-//! series finds that simple seasonal models with empirical residual quantiles
-//! stay competitive with much larger ones (arXiv:2512.00856),
-//! which is fortunate: this has to run on a gateway box with no GPU and no
-//! internet connection.
+//! The base load of a household is strongly periodic, and the residual around
+//! that periodicity is what a forecast has to quantify. On single households,
+//! simple seasonal models with empirical quantiles stay competitive with much
+//! larger ones (arXiv:2512.00856), and they run on a gateway box in
+//! milliseconds.
 //!
-//! So: a profile indexed by day type and quarter hour, and quantiles taken from
-//! the observed spread in each cell. Nothing is fitted that cannot be recomputed
-//! on the box in milliseconds, and a cell with too little history says so rather
-//! than inventing confidence.
+//! The forecast averages two views of the last weeks. One takes every day of
+//! the last four weeks, which has many samples and follows the season. The other
+//! takes only days of the same type, workday, Saturday or Sunday, from eight
+//! weeks, which knows that a Sunday lunch is not a Tuesday's. Each pools the
+//! neighbouring quarter hours, because a kettle at 07:15 one day is a kettle at
+//! 07:30 the next. Averaging quantiles of two such views beat both of them, and
+//! the four-week view alone, on 30 of 32 measured homes in 2019 and 30 of 31 in
+//! 2020 (WPuQ, doi:10.5281/zenodo.5642902).
+//!
+//! Neither view follows a household whose level jumps: the family is back from
+//! a holiday, or a dryer runs for weeks in a new cellar. So the profile keeps
+//! score. Each finished day is forecast from the days before it, by the profile
+//! and by the last four days alone, and the plan gets the one that was better
+//! over the last two weeks ([`LoadProfile::basis`]).
 
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 
 use ems_core::calendar::Bundesland;
 use ems_core::prelude::{DayType, Horizon, Power, Slot};
+use time::Date;
 
+use crate::metrics::weighted_interval;
 use crate::prior::Prior;
 use crate::quantile::{Band, Forecast};
 
-/// One cell of the profile: everything observed at this day type and time.
-#[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-struct Cell {
-    samples: Vec<f64>,
-}
+/// Quarter hours in a local day's index.
+const QUARTERS: usize = ems_core::prelude::SLOTS_PER_DAY;
 
-impl Cell {
-    fn quantile(&self, q: f64) -> f64 {
-        if self.samples.is_empty() {
-            return 0.0;
-        }
-        let mut sorted = self.samples.clone();
-        sorted.sort_by(f64::total_cmp);
-        // Nearest-rank: no interpolation between samples, so a cell with three
-        // observations reports one of those three rather than a number nobody
-        // ever measured.
-        let rank = ((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
-        sorted[rank - 1]
-    }
-}
+/// How many metered days the profile keeps. Eight weeks: eight Saturdays, and a
+/// season that has not turned.
+pub const WINDOW_DAYS: usize = 56;
+
+/// The days of the view that takes every day type.
+const RECENT_DAYS: i64 = 28;
+
+/// Neighbouring quarter hours pooled on each side.
+const NEIGHBOURS: usize = 2;
+
+/// The days of the view that follows a jump in level.
+const LATEST_DAYS: i64 = 4;
+
+/// Quarter hours it pools on each side: four days are few samples.
+const LATEST_NEIGHBOURS: usize = 4;
+
+/// The scored days the choice between the profile and the last days rests on.
+pub const JUDGED_DAYS: usize = 14;
 
 /// The smallest number of observations a cell needs before its spread is
 /// treated as informative.
 pub const MIN_SAMPLES: usize = 3;
 
 /// How many observations a cell needs before the synthetic prior has no say
-/// in it.
-///
-/// Four: one more than [`MIN_SAMPLES`], so a cell's own spread is already
-/// informative when the prior leaves it. A box warmed for six weeks has at
-/// least six of every day type it has seen, so a learned household plans
-/// exactly as it would with no prior at all.
+/// in it: one more than [`MIN_SAMPLES`], so a cell's own spread is already
+/// informative when the prior leaves it.
 pub const PRIOR_FADE_SAMPLES: usize = 4;
 
-/// How much wider a band gets when it is answered from a **different day type**.
-///
-/// A household's Saturday is like its Monday in shape and not in level — later
-/// mornings, more cooking, somebody at home — so borrowing the quarter hour
-/// across day types is a good guess and a worse one than the cell it replaces.
-/// Half again, which takes the 40 % default to 60 %.
+/// How much wider a band gets when it is answered from a **different day type**:
+/// a household's Saturday is like its Monday in shape and not in level.
 const CROSS_DAY_WIDENING: f64 = 1.5;
 
 /// And when it is answered from a quarter hour the household has never been
-/// metered through at all.
-///
-/// Twice, which takes the default to 80 % — wide enough that a planner handed
-/// one does not bet a battery on it, which is the whole job of a band nobody has
-/// evidence for.
+/// metered through at all: wide enough that a planner does not bet a battery
+/// on it.
 const UNSEEN_WIDENING: f64 = 2.0;
 
-/// The cells, as a **sequence** rather than a map.
-///
-/// The key is a `(DayType, u32)` pair, and a map with a non-string key is
-/// something JSON cannot express at all: `serde_json` refuses it at
-/// serialisation time with "key must be a string". The derive is therefore not
-/// enough on its own, and the failure is the worst shape a failure can have —
-/// the type compiles, every other format accepts it, and the one a box actually
-/// stores its learning in returns an error at run time, once, in a code path
-/// that was warning rather than failing. A whole household's fortnight of
-/// history went missing and the only symptom was a forecast that never got
-/// better.
-///
-/// A sequence of triples has none of that: every format can carry it, the
-/// ordering is the `BTreeMap`'s own so the bytes are stable, and a round trip is
-/// a test rather than a hope (P3 — a serialisable type states how it travels).
-#[cfg(feature = "serde")]
-mod cells_as_a_sequence {
-    use super::{Cell, DayType};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use std::collections::BTreeMap;
+/// One metered local day.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct Day {
+    #[cfg_attr(feature = "serde", serde(with = "ems_core::wire::iso_date"))]
+    date: Date,
+    kind: DayType,
+    /// Mean power of each quarter hour, W; `None` where nothing was metered.
+    /// `f32` keeps a whole watt exact far past any household's connection.
+    watts: Vec<Option<f32>>,
+    /// How the profile and the last days forecast this day from the days before
+    /// it: the weighted interval score of each, W.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    score: Option<Score>,
+}
 
-    pub fn serialize<S: Serializer>(
-        cells: &BTreeMap<(DayType, u32), Cell>,
-        s: S,
-    ) -> Result<S::Ok, S::Error> {
-        let flat: Vec<(DayType, u32, &Cell)> = cells
-            .iter()
-            .map(|((day, index), cell)| (*day, *index, cell))
-            .collect();
-        flat.serialize(s)
+impl Day {
+    fn new(date: Date, kind: DayType) -> Self {
+        Self {
+            date,
+            kind,
+            watts: vec![None; QUARTERS],
+            score: None,
+        }
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        d: D,
-    ) -> Result<BTreeMap<(DayType, u32), Cell>, D::Error> {
-        let flat: Vec<(DayType, u32, Cell)> = Vec::deserialize(d)?;
-        Ok(flat
-            .into_iter()
-            .map(|(day, index, cell)| ((day, index), cell))
-            .collect())
+    fn at(&self, quarter: usize) -> Option<f64> {
+        self.watts.get(quarter).copied().flatten().map(f64::from)
     }
 }
 
-/// A household's load profile, learned from its own history.
+/// One day's errors, W. Lower is better.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+struct Score {
+    profile: f32,
+    latest: f32,
+}
+
+/// What a household forecast rests on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Basis {
+    /// The profile: recent days and days of the same type, averaged.
+    #[default]
+    Profile,
+    /// The last four days alone, because they forecast this household better
+    /// over the last two weeks: its level has just moved.
+    Latest,
+}
+
+/// A household's load profile, learned from its own last weeks.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LoadProfile {
-    #[cfg_attr(feature = "serde", serde(with = "cells_as_a_sequence"))]
-    cells: BTreeMap<(DayType, u32), Cell>,
+    /// Oldest first, at most [`WINDOW_DAYS`].
+    days: VecDeque<Day>,
     /// The state whose holiday calendar applies.
     pub land: Bundesland,
     /// The fallback spread for a cell with too little history.
@@ -133,21 +142,77 @@ impl Default for LoadProfile {
     }
 }
 
+/// The values of `sorted` at `q`, interpolated between neighbours. `sorted` is
+/// not empty.
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    let at = q * (sorted.len() - 1) as f64;
+    let low = at.floor() as usize;
+    let high = (low + 1).min(sorted.len() - 1);
+    sorted[low] + (sorted[high] - sorted[low]) * (at - low as f64)
+}
+
+fn band_of(mut samples: Vec<f64>) -> Option<Band> {
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_unstable_by(f64::total_cmp);
+    Some(Band {
+        p10: quantile(&samples, 0.1),
+        p50: quantile(&samples, 0.5),
+        p90: quantile(&samples, 0.9),
+    })
+}
+
+/// The quarter hour on the clock, which is what a household lives by.
+///
+/// Not the ordinal within the day: on the two days the clocks change, that would
+/// put every breakfast after three in the morning an hour off. An hour that does
+/// not happen stays empty, and in the hour that happens twice the later reading
+/// is kept.
+fn quarter_of(slot: Slot) -> usize {
+    usize::from(slot.local_minute_of_day() / 15)
+}
+
 impl LoadProfile {
     /// An empty profile for a state.
     #[must_use]
     pub fn new(land: Bundesland) -> Self {
         Self {
-            cells: BTreeMap::new(),
+            days: VecDeque::new(),
             land,
             default_spread: 0.4,
         }
     }
 
     /// Add one observation.
+    ///
+    /// The first one of a new day closes the day before: that day is scored
+    /// against what the days before it would have forecast. A slot older than the
+    /// window is ignored.
     pub fn observe(&mut self, slot: Slot, power: Power) {
-        let key = (DayType::of(slot, self.land), slot.index_in_local_day());
-        self.cells.entry(key).or_default().samples.push(power.get());
+        let date = slot.local_date();
+        let i = match self.days.binary_search_by_key(&date, |d| d.date) {
+            Ok(i) => i,
+            Err(i) => {
+                if i == 0 && self.days.len() == WINDOW_DAYS {
+                    return;
+                }
+                if i == self.days.len() {
+                    self.judge_last();
+                }
+                self.days
+                    .insert(i, Day::new(date, DayType::of(slot, self.land)));
+                if self.days.len() > WINDOW_DAYS {
+                    self.days.pop_front();
+                    i - 1
+                } else {
+                    i
+                }
+            }
+        };
+        if let Some(cell) = self.days[i].watts.get_mut(quarter_of(slot)) {
+            *cell = Some(power.get() as f32);
+        }
     }
 
     /// Add a whole series.
@@ -157,137 +222,198 @@ impl LoadProfile {
         }
     }
 
-    /// How many observations back this slot's cell.
+    /// Score the newest day against what the days before it would have said.
+    fn judge_last(&mut self) {
+        let Some(last) = self.days.pop_back() else {
+            return;
+        };
+        let (mut profile, mut latest, mut n) = (0.0, 0.0, 0_u32);
+        for quarter in 0..QUARTERS {
+            let (Some(actual), Some(own), Some(near)) = (
+                last.at(quarter),
+                self.blended(last.kind, quarter),
+                self.latest(quarter),
+            ) else {
+                continue;
+            };
+            profile += weighted_interval(own, actual);
+            latest += weighted_interval(near, actual);
+            n += 1;
+        }
+        let score = (n as usize == QUARTERS).then(|| Score {
+            profile: (profile / f64::from(n)) as f32,
+            latest: (latest / f64::from(n)) as f32,
+        });
+        self.days.push_back(Day { score, ..last });
+    }
+
+    /// Which forecast this household gets: the profile, unless the last four days
+    /// alone have been better over the last [`JUDGED_DAYS`] scored days.
+    #[must_use]
+    pub fn basis(&self) -> Basis {
+        let scores = self.days.iter().rev().filter_map(|d| d.score);
+        let (mut n, mut lead) = (0, 0.0);
+        for score in scores.take(JUDGED_DAYS) {
+            n += 1;
+            lead += f64::from(score.latest) - f64::from(score.profile);
+        }
+        if n == JUDGED_DAYS && lead < 0.0 {
+            Basis::Latest
+        } else {
+            Basis::Profile
+        }
+    }
+
+    /// How many observations back this slot's cell: days of its type metered at
+    /// its quarter hour.
     #[must_use]
     pub fn support(&self, slot: Slot) -> usize {
-        self.cells
-            .get(&(DayType::of(slot, self.land), slot.index_in_local_day()))
-            .map_or(0, |c| c.samples.len())
+        self.support_of(DayType::of(slot, self.land), quarter_of(slot))
+    }
+
+    fn support_of(&self, day_type: DayType, quarter: usize) -> usize {
+        self.days
+            .iter()
+            .filter(|d| d.kind == day_type && d.at(quarter).is_some())
+            .count()
+    }
+
+    /// The metered days of the `span` calendar days up to the newest one.
+    fn last_days(&self, span: i64) -> impl Iterator<Item = &Day> {
+        let newest = self.days.back().map(|d| d.date);
+        self.days
+            .iter()
+            .filter(move |d| newest.is_some_and(|n| (n - d.date).whole_days() < span))
+    }
+
+    /// What `days` metered at `quarter` and the `around` quarter hours on each
+    /// side of it.
+    fn pooled<'a>(
+        days: impl Iterator<Item = &'a Day>,
+        quarter: usize,
+        around: usize,
+    ) -> Option<Band> {
+        let span = quarter.saturating_sub(around)..=(quarter + around).min(QUARTERS - 1);
+        band_of(
+            days.flat_map(|d| span.clone().filter_map(|q| d.at(q)))
+                .collect(),
+        )
+    }
+
+    /// The quantiles of the last four days around this quarter hour.
+    fn latest(&self, quarter: usize) -> Option<Band> {
+        Self::pooled(self.last_days(LATEST_DAYS), quarter, LATEST_NEIGHBOURS)
+    }
+
+    /// The two views averaged, or `None` where a day type is too new here.
+    ///
+    /// Few days of one type give an empirical quantile that is too tight, and the
+    /// planner would be told the household is more predictable than it is. Their
+    /// half-width is inflated by `√((n+1)/(n−1))`, the small-sample correction
+    /// for a quantile's own sampling error, which vanishes as `n` grows.
+    fn blended(&self, day_type: DayType, quarter: usize) -> Option<Band> {
+        let n = self.support_of(day_type, quarter);
+        if n < MIN_SAMPLES {
+            return None;
+        }
+        let same = self.days.iter().filter(|d| d.kind == day_type);
+        let own = Self::pooled(same, quarter, NEIGHBOURS)?;
+        let all = Self::pooled(self.last_days(RECENT_DAYS), quarter, NEIGHBOURS)?;
+        let inflate = ((n + 1) as f64 / (n - 1) as f64).sqrt();
+        let own = Band {
+            p10: (own.p50 - (own.p50 - own.p10) * inflate).max(0.0),
+            p50: own.p50,
+            p90: own.p50 + (own.p90 - own.p50) * inflate,
+        };
+        Some(Band {
+            p10: f64::midpoint(own.p10, all.p10),
+            p50: f64::midpoint(own.p50, all.p50),
+            p90: f64::midpoint(own.p90, all.p90),
+        })
     }
 
     /// The band for one slot.
     ///
-    /// With enough history the quantiles are the observed ones. With too
-    /// little, the median is whatever was seen and the spread is the configured
-    /// default — a forecast that admits it is guessing, rather than a narrow
-    /// band the optimiser would trust.
-    ///
-    /// # Why a small cell is widened rather than trusted
-    ///
-    /// An empirical quantile from a handful of samples is **systematically too
-    /// tight**, and the direction is the dangerous one: the nearest-rank 10th
-    /// percentile of five observations is the smallest of the five, which is on
-    /// average well inside the true tenth percentile. A planner handed that band
-    /// is being told the household is more predictable than it is, and it spends
-    /// a battery on the difference.
-    ///
-    /// This showed up the first time the days were scored rather than asserted:
-    /// a Sunday backed by three observed Sundays produced a band the outcome fell
-    /// inside **41 %** of the time, against the 80 % a 10–90 band promises.
-    /// [`Calibration::is_well_calibrated`] says so, which is what the metric is
-    /// for.
-    ///
-    /// So the observed half-width is inflated by `√((n+1)/(n−1))` — the usual
-    /// small-sample correction for a quantile's own sampling error — which is
-    /// large where the history is thin and vanishes as it grows. It never
-    /// narrows a band.
-    ///
-    /// [`Calibration::is_well_calibrated`]: crate::metrics::Calibration::is_well_calibrated
+    /// With too little history the spread is the configured default: a forecast
+    /// that admits it is guessing, rather than a narrow band the optimiser would
+    /// trust.
     #[must_use]
     pub fn band_at(&self, slot: Slot) -> Band {
-        let key = (DayType::of(slot, self.land), slot.index_in_local_day());
-        let Some(cell) = self.cells.get(&key) else {
-            return self.seasonal_naive_at(slot);
+        self.band_on(self.basis(), slot)
+    }
+
+    fn band_on(&self, basis: Basis, slot: Slot) -> Band {
+        let (day_type, quarter) = (DayType::of(slot, self.land), quarter_of(slot));
+        if let Some(blended) = self.blended(day_type, quarter) {
+            return match basis {
+                Basis::Profile => blended,
+                Basis::Latest => self.latest(quarter).unwrap_or(blended),
+            };
+        }
+        let median = |days: &mut dyn Iterator<Item = &Day>| {
+            band_of(days.filter_map(|d| d.at(quarter)).collect()).map(|b| b.p50)
         };
-        let n = cell.samples.len();
-        if n < MIN_SAMPLES {
-            let median = cell.quantile(0.5);
-            return Band::relative(median, self.default_spread);
+        if let Some(own) = median(&mut self.days.iter().filter(|d| d.kind == day_type)) {
+            return Band::relative(own, self.default_spread);
         }
-        let median = cell.quantile(0.5);
-        let inflate = (((n + 1) as f64) / ((n - 1) as f64)).sqrt();
-        Band {
-            p10: (median - (median - cell.quantile(0.1)) * inflate).max(0.0),
-            p50: median,
-            p90: median + (cell.quantile(0.9) - median) * inflate,
+        // A day type not seen yet: the household's own Monday 07:15 is a far
+        // better guess at its Saturday 07:15 than an empty house, which would
+        // move every flexible kilowatt-hour into hours believed to be free.
+        if let Some(other) = median(&mut self.days.iter()) {
+            return Band::relative(other, self.default_spread * CROSS_DAY_WIDENING);
         }
-        .sorted()
+        let all = band_of(
+            self.days
+                .iter()
+                .flat_map(|d| d.watts.iter().flatten().map(|w| f64::from(*w)))
+                .collect(),
+        );
+        // Only a profile with no history at all answers zero; its caller asks
+        // `is_empty` first.
+        all.map_or(Band::certain(0.0), |b| {
+            Band::relative(b.p50, self.default_spread * UNSEEN_WIDENING)
+        })
     }
 
-    /// The same quarter hour of the day, under whatever day type this household
-    /// has been seen on — the seasonal-naive fallback, for a cell with nothing
-    /// in it.
-    ///
-    /// A cell is empty on the first Saturday of a box's life, on the first public
-    /// holiday, and on any quarter hour the household has not been metered
-    /// through — so this is the ordinary case rather than an edge. Answering
-    /// `p10 = p50 = p90 = 0` would say *the house will use nothing, and I am
-    /// sure*, which is the confident lie `ForecastTooShort` refuses one slot at a
-    /// time; a plan given it defers every flexible kilowatt-hour into hours it
-    /// believes are free and overstates the § 14a surplus by the load it did not
-    /// expect.
-    ///
-    /// The household's own Monday 07:15 is a far better guess at its Saturday
-    /// 07:15, and the profile already holds it. A quarter hour seen on no day at
-    /// all falls back to the household's overall median, widened further. Only a
-    /// profile with **no history whatsoever** returns zero, which its caller is
-    /// supposed to have excluded with [`LoadProfile::is_empty`].
-    #[must_use]
-    fn seasonal_naive_at(&self, slot: Slot) -> Band {
-        let quarter = slot.index_in_local_day();
-        let across: Vec<f64> = self
-            .cells
-            .iter()
-            .filter(|((_, q), _)| *q == quarter)
-            .map(|(_, cell)| cell.quantile(0.5))
-            .collect();
-        if !across.is_empty() {
-            let median = across.iter().sum::<f64>() / across.len() as f64;
-            return Band::relative(median, self.default_spread * CROSS_DAY_WIDENING);
-        }
-        // Not this quarter hour on any day. The household's own level is still
-        // a better answer than nothing, and the band says how much better.
-        let all: Vec<f64> = self.cells.values().map(|c| c.quantile(0.5)).collect();
-        if all.is_empty() {
-            return Band::certain(0.0);
-        }
-        let median = all.iter().sum::<f64>() / all.len() as f64;
-        Band::relative(median, self.default_spread * UNSEEN_WIDENING)
-    }
-
-    /// Whether this profile has learned anything at all.
-    ///
-    /// The gate a caller needs instead of [`LoadProfile::support`] on one slot:
-    /// with the seasonal-naive fallback above, a profile that has seen *any* of
-    /// this household can answer for every slot, and one that has seen none of
-    /// it can answer for none.
+    /// Whether this profile has learned anything at all: one that has seen *any*
+    /// of this household can answer for every slot.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.cells.values().all(|c| c.samples.is_empty())
+        self.days
+            .iter()
+            .all(|d| d.watts.iter().all(Option::is_none))
+    }
+
+    /// The band of each slot, on one [`Basis`] for all of them.
+    #[must_use]
+    pub fn forecast_slots(&self, slots: impl IntoIterator<Item = Slot>) -> Vec<Band> {
+        let basis = self.basis();
+        slots.into_iter().map(|s| self.band_on(basis, s)).collect()
     }
 
     /// A forecast over a horizon.
     #[must_use]
     pub fn forecast(&self, horizon: Horizon) -> Forecast {
+        let basis = self.basis();
         Forecast {
-            slots: horizon.slots().map(|s| (s, self.band_at(s))).collect(),
+            slots: horizon
+                .slots()
+                .map(|s| (s, self.band_on(basis, s)))
+                .collect(),
         }
     }
 
-    /// The household's learned energy for a whole day of `day_type`, kWh — the
-    /// sum of its cells' medians — or `None` until every quarter hour of that
-    /// day type has been seen at least once.
+    /// The household's learned energy for a whole day of `day_type`, kWh, the
+    /// sum of each quarter hour's median, or `None` until every quarter hour of
+    /// that day type has been seen at least once.
     #[must_use]
     pub fn day_kwh(&self, day_type: DayType) -> Option<f64> {
-        let mut kwh = 0.0;
-        for quarter in 0..96 {
-            let cell = self.cells.get(&(day_type, quarter))?;
-            if cell.samples.is_empty() {
-                return None;
-            }
-            kwh += cell.quantile(0.5) / 1_000.0 * 0.25;
-        }
-        Some(kwh)
+        (0..QUARTERS)
+            .map(|quarter| {
+                let same = self.days.iter().filter(|d| d.kind == day_type);
+                Self::pooled(same, quarter, 0).map(|b| b.p50 / 1_000.0 * 0.25)
+            })
+            .sum()
     }
 
     /// How much say the synthetic prior still has in `slot`: one where this
@@ -311,15 +437,20 @@ impl LoadProfile {
     /// public holiday at all.
     #[must_use]
     pub fn band_with_prior(&self, slot: Slot, prior: &Prior) -> Band {
+        self.leaning(self.basis(), slot, prior)
+    }
+
+    fn leaning(&self, basis: Basis, slot: Slot, prior: &Prior) -> Band {
         let w = self.prior_weight(slot);
+        let own = |slot| self.band_on(basis, slot);
         if w <= 0.0 {
-            return self.band_at(slot);
+            return own(slot);
         }
         let p = prior.band_at(slot);
         if w >= 1.0 {
             return p;
         }
-        let l = self.band_at(slot);
+        let l = own(slot);
         let mix = |own: f64, published: f64| (1.0 - w) * own + w * published;
         Band {
             p10: mix(l.p10, p.p10),
@@ -332,10 +463,11 @@ impl LoadProfile {
     /// A forecast over a horizon, leaning on `prior` where history is thin.
     #[must_use]
     pub fn forecast_with_prior(&self, horizon: Horizon, prior: &Prior) -> Forecast {
+        let basis = self.basis();
         Forecast {
             slots: horizon
                 .slots()
-                .map(|s| (s, self.band_with_prior(s, prior)))
+                .map(|s| (s, self.leaning(basis, s, prior)))
                 .collect(),
         }
     }
@@ -356,6 +488,8 @@ impl LoadProfile {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use time::macros::datetime;
 
     /// A quarter hour with no history is never forecast as an **empty house**.
     ///
@@ -442,16 +576,12 @@ mod tests {
     #[cfg(feature = "serde")]
     #[test]
     fn a_profile_survives_a_round_trip_through_json() {
-        // A `BTreeMap` with a `(DayType, u32)` key is something JSON cannot
-        // express: `serde_json` refuses a non-string map key at serialisation
-        // time. The derive compiles, every other format accepts it, and the one
-        // a box actually keeps its learning in fails at run time — which is how
-        // a household's fortnight of history went missing with no symptom but a
-        // forecast that never got better.
+        // The box keeps its learning as JSON, which refuses some types the
+        // derive accepts, and only at run time.
         let mut profile = LoadProfile::new(Bundesland::Be);
         let start = Slot::containing(time::macros::datetime!(2026-01-15 00:00:00 UTC));
-        for i in 0..96 {
-            profile.observe(start.offset(i), Power::from_kw(0.6));
+        for i in 0..192 {
+            profile.observe(start.offset(i), Power::from_kw(0.6123));
         }
 
         let json = serde_json::to_string(&profile).expect("a profile has to be storable as JSON");
@@ -459,9 +589,6 @@ mod tests {
         assert_eq!(back, profile);
         assert!(back.support(start) > 0, "with its history intact");
     }
-    use super::*;
-    use time::macros::datetime;
-
     fn slot_at(day: i32, hour: u8) -> Slot {
         // 2026-06-01 is a Monday.
         let base = datetime!(2026-06-01 00:00:00 UTC);
@@ -485,19 +612,83 @@ mod tests {
     #[test]
     fn the_spread_comes_from_what_was_actually_observed() {
         let mut p = LoadProfile::new(Bundesland::Be);
-        for (week, watts) in [
+        for (day, watts) in [
             (0, 200.0),
             (7, 400.0),
             (14, 600.0),
             (21, 800.0),
             (28, 1000.0),
         ] {
-            p.observe(slot_at(week, 18), Power::new(watts));
+            p.observe(slot_at(day, 18), Power::new(watts));
         }
         let band = p.band_at(slot_at(35, 18));
         assert!(band.is_ordered());
-        assert_eq!(band.p50, 600.0);
+        // All five Mondays have a median of 600 W, the last four weeks of 700.
+        assert_eq!(band.p50, 650.0);
         assert!(band.p10 <= 400.0 && band.p90 >= 800.0, "{band:?}");
+    }
+
+    /// Without a window a box plans its summer on last winter's evenings.
+    #[test]
+    fn a_household_that_changed_is_followed_within_the_window() {
+        let mut p = LoadProfile::new(Bundesland::Be);
+        for day in 0..200 {
+            let watts = if day < 100 { 900.0 } else { 300.0 };
+            p.observe(slot_at(day, 18), Power::new(watts));
+        }
+        assert_eq!(p.band_at(slot_at(201, 18)).p50, 300.0);
+        assert!(p.days.len() <= WINDOW_DAYS, "the record is bounded");
+    }
+
+    /// The kettle moves by a quarter hour from day to day.
+    #[test]
+    fn a_peak_that_moves_by_a_quarter_hour_widens_its_neighbours() {
+        let mut p = LoadProfile::new(Bundesland::Be);
+        for day in 0..28 {
+            for q in 0..96 {
+                let watts = if q == 28 + day % 3 { 2_000.0 } else { 200.0 };
+                p.observe(slot_at(day, 0).offset(i64::from(q)), Power::new(watts));
+            }
+        }
+        let beside = p.band_on(Basis::Profile, slot_at(28, 0).offset(31));
+        assert!(beside.p90 > 1_000.0, "{beside:?}");
+        assert_eq!(beside.p50, 200.0);
+    }
+
+    /// A device that runs for weeks lifts every quarter hour at once.
+    #[test]
+    fn a_household_whose_level_jumped_is_forecast_by_its_last_days() {
+        let mut p = LoadProfile::new(Bundesland::Be);
+        let feed = |p: &mut LoadProfile, days: std::ops::Range<i32>, level: f64| {
+            for day in days {
+                for q in 0..96 {
+                    let wobble = f64::from((day * 37 + q * 11) % 50);
+                    let weekend = if day % 7 >= 5 { 300.0 } else { 0.0 };
+                    let slot = slot_at(day, 0).offset(i64::from(q));
+                    p.observe(slot, Power::new(level + weekend + wobble));
+                }
+            }
+        };
+        feed(&mut p, 0..56, 200.0);
+        assert_eq!(p.basis(), Basis::Profile, "its weekends differ");
+        feed(&mut p, 56..70, 1_200.0);
+        assert_eq!(p.basis(), Basis::Latest);
+        // A Tuesday, from the four days before it.
+        assert!(p.band_at(slot_at(71, 12)).p50 >= 1_200.0);
+    }
+
+    #[test]
+    fn a_late_reading_joins_its_own_day_and_one_older_than_the_window_is_ignored() {
+        let mut p = LoadProfile::new(Bundesland::Be);
+        for day in 0..56 {
+            p.observe(slot_at(day, 12), Power::new(300.0));
+        }
+        let before = p.clone();
+        p.observe(slot_at(-3, 12), Power::new(9_000.0));
+        assert_eq!(p, before);
+        p.observe(slot_at(10, 13), Power::new(500.0));
+        assert_eq!(p.days.len(), WINDOW_DAYS);
+        assert_eq!(p.support(slot_at(10, 13)), 1);
     }
 
     #[test]
@@ -517,8 +708,9 @@ mod tests {
             p.observe(slot_at(week * 7, 12), Power::new(300.0)); // Mondays
             p.observe(slot_at(week * 7 + 6, 12), Power::new(900.0)); // Sundays
         }
-        assert_eq!(p.band_at(slot_at(28, 12)).p50, 300.0);
-        assert_eq!(p.band_at(slot_at(34, 12)).p50, 900.0);
+        let monday = p.band_at(slot_at(28, 12)).p50;
+        let sunday = p.band_at(slot_at(34, 12)).p50;
+        assert!(sunday >= monday + 300.0, "{monday} W, {sunday} W");
     }
 
     #[test]
@@ -538,5 +730,21 @@ mod tests {
         let f = p.forecast(Horizon::new(slot_at(28, 0).start(), 96));
         assert_eq!(f.slots.len(), 96);
         assert!(f.is_ordered());
+    }
+
+    #[test]
+    fn breakfast_stays_at_breakfast_when_the_clocks_change() {
+        use time::macros::datetime;
+        // 07:00 on the clock is quarter 28 on every day, also on the short one
+        // and the long one.
+        for at in [
+            datetime!(2026-03-28 06:00 UTC),
+            datetime!(2026-03-29 05:00 UTC),
+            datetime!(2026-10-25 06:00 UTC),
+        ] {
+            assert_eq!(quarter_of(Slot::containing(at)), 28, "{at}");
+        }
+        let last = Slot::containing(datetime!(2026-10-25 22:45 UTC));
+        assert_eq!(quarter_of(last), QUARTERS - 1);
     }
 }

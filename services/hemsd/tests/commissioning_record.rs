@@ -37,7 +37,13 @@ async fn a_box(with_identity: bool) -> (String, LocalAccess, String) {
         .await
         .expect("an identity");
     let fingerprint = node.fingerprint().to_hex();
-    let trust = Trust::new(Arc::new(node), None, settings.ship_id.clone(), kept);
+    let trust = Trust::new(
+        Arc::new(node),
+        None,
+        settings.ship_id.clone(),
+        kept,
+        std::collections::BTreeSet::new(),
+    );
     let local = Local::new(
         Arc::new(Mutex::new(hemsd::runtime::control::Status::default())),
         name,

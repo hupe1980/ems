@@ -6,13 +6,9 @@
 //! nothing else exercises — the store keeps the rows either way, and a backlog
 //! that never drains looks exactly like a box with nothing to say.
 //!
-//! It looked exactly like that for a while. The drain sent control events and
-//! never the quarter-hour **registers**, which are the other half of what
-//! `histd` holds and what MiSpeL's Abgrenzung and § 42c's allocation are
-//! computed from: `mark_forwarded(&accepted, &[], now)` passed an empty slot
-//! list on every round, `pending_quarter_hours` had no caller outside its own
-//! unit tests, and `Backlog::is_empty` could never become true on a running box.
-//! Nothing failed, and the fleet's register half was fed by nothing.
+//! The quarter-hour **registers** have to drain as well as the control events:
+//! they are the other half of what `histd` holds, and what MiSpeL's Abgrenzung
+//! and § 42c's allocation are computed from.
 //!
 //! The fleet here is two `axum` routes in the shape `histd` serves, for the same
 //! reason `planned_house.rs` fakes `tariffd`: what is under test is the box's
@@ -202,5 +198,65 @@ async fn a_fleet_that_refuses_the_registers_keeps_them_owed() {
             .quarter_hours,
         4,
         "still owed"
+    );
+}
+
+#[tokio::test]
+async fn one_quarter_hour_the_fleet_will_not_take_does_not_hold_back_the_others() {
+    let bad = Slot::containing(NOW + time::Duration::minutes(45));
+    let taken = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new().route(
+        "/v1/sites/{site}/quarter-hours",
+        post({
+            let (taken, asked) = (Arc::clone(&taken), Arc::clone(&asked));
+            move |body: axum::Json<Vec<RegisterAssertion>>| async move {
+                asked.fetch_add(1, Ordering::SeqCst);
+                if body.0.iter().any(|row| row.registers.slot == bad) {
+                    return axum::http::StatusCode::UNPROCESSABLE_ENTITY;
+                }
+                taken.fetch_add(body.0.len(), Ordering::SeqCst);
+                axum::http::StatusCode::NO_CONTENT
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let store = Store::in_memory().expect("a store");
+    let day: Vec<Recorded> = (0..8).map(register).collect();
+    store.put_quarter_hours(&day, NOW).expect("its registers");
+    let store = Arc::new(Mutex::new(store));
+    let outbox = Outbox::new(
+        &HistdSettings {
+            url: Some(url),
+            token: Some(Secret::literal("tok")),
+            every_s: 300,
+            // Smaller than the record, so the refused row could fill the queue.
+            batch: 4,
+        },
+        &"haus-1".parse().unwrap(),
+        &ems_service::HttpSettings::default(),
+    )
+    .expect("a client")
+    .expect("a configured fleet");
+
+    let mut landed = 0;
+    for _ in 0..3 {
+        landed += outbox.drain(&store, NOW).await.expect("a drain");
+    }
+
+    assert_eq!((landed, taken.load(Ordering::SeqCst)), (7, 7));
+    let owed = store.lock().await.backlog().expect("a backlog");
+    assert_eq!(
+        owed.quarter_hours, 1,
+        "the refused one stays the box's to show"
+    );
+    let so_far = asked.load(Ordering::SeqCst);
+    assert_eq!(outbox.drain(&store, NOW).await.expect("a drain"), 0);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        so_far,
+        "and is not asked again"
     );
 }

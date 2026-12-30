@@ -340,18 +340,17 @@ fn heat_pump_envelope(
         ))
         .valid_from(valid_from.into())
         .consequence_type(pebc::PowerEnvelopeConsequenceType::Defer)
-        .allowed_limit_ranges(vec![pebc::AllowedLimitRange {
-            commodity_quantity: quantity,
-            limit_type: pebc::PowerEnvelopeLimitType::UpperLimit,
-            range_boundary: s2_kit::types::common::NumberRange {
+        .allowed_limit_ranges(crate::describe::allowed_limits(
+            quantity,
+            pebc::PowerEnvelopeLimitType::UpperLimit,
+            s2_kit::types::common::NumberRange {
                 start_of_range: 0.0,
                 // The heating rod counts: it is the part of a heat pump a § 14a
                 // reduction actually reaches, and a manager told the compressor
                 // rating will plan a ceiling the unit can breach on its own.
                 end_of_range: hp.meta.connection_power.get(),
             },
-            abnormal_condition_only: false,
-        }])
+        ))
         .build()
 }
 
@@ -450,6 +449,51 @@ mod tests {
         .unwrap()
     }
 
+    /// Every offer a household makes is one a conforming manager accepts:
+    /// s2-kit validates what is sent and `Ready` follows only a description
+    /// that went out.
+    #[test]
+    fn every_offer_of_a_household_is_valid_s2() {
+        use s2_kit::types::common::{EnergyManagementRole, Handshake, SelectControlType};
+        let modes = BTreeMap::new();
+        let ctx = DescribeContext::new(T0, T0 + time::Duration::hours(12), &modes);
+        let sessions = sessions_for(&site(), &ctx);
+        assert_eq!(sessions.len(), 6, "one for each asset of the site");
+        for mut session in sessions {
+            session.open(T0);
+            let version = s2_kit::types::ProtocolVersion::V1_0_0;
+            session.on_message(
+                Handshake::builder()
+                    .role(EnergyManagementRole::Cem)
+                    .supported_protocol_versions(vec![version.clone()])
+                    .build()
+                    .into(),
+                T0,
+            );
+            session.on_message(
+                s2_kit::types::common::HandshakeResponse::builder()
+                    .selected_protocol_version(version)
+                    .build()
+                    .into(),
+                T0,
+            );
+            session.on_message(
+                SelectControlType {
+                    control_type: session.control_type(),
+                    message_id: s2_kit::types::Id::generate(),
+                }
+                .into(),
+                T0,
+            );
+            assert_eq!(
+                session.drain(),
+                [crate::SessionEvent::Ready(session.control_type())],
+                "{}",
+                session.asset()
+            );
+        }
+    }
+
     fn described() -> SiteDescription {
         let modes = BTreeMap::new();
         describe_site(
@@ -519,19 +563,10 @@ mod tests {
     /// back is the whole crate checked against the standard for the price of one
     /// assertion.
     ///
-    /// # It used to compare `message_type` and not the value
-    ///
-    /// Because it could not pass otherwise: a battery's S2 fill rate is
-    /// 1,319 4 × 10⁻³ kWh/s and came back differing in the last unit in the last
-    /// place, and the comment here blamed `serde_json`'s float *printer* and
-    /// weakened the assertion to the message type. The diagnosis was wrong and
-    /// the weakening was the real cost — a test that no longer checked the
-    /// numbers in a description was passing on a crate whose entire output is
-    /// numbers.
-    ///
-    /// It is the *parser*: `float_roundtrip` is not one of `serde_json`'s
-    /// default features, and without it reading a float back is a fast
-    /// approximation. The workspace turns it on, and this asserts the value.
+    /// The *value* is compared, not only the message type. That needs
+    /// `serde_json`'s `float_roundtrip`, which is not a default feature: without
+    /// it reading a float back is an approximation, and a battery's fill rate of
+    /// 1,319 4 × 10⁻³ kWh/s differs in the last place.
     #[test]
     fn every_description_survives_the_standards_own_wire_format() {
         let messages = described().messages();

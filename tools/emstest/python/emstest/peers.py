@@ -447,7 +447,7 @@ JEEBUS_SKI = "6aa14a9eb0053e431fad62f14489a486c06927de"
 _JEEBUS_SHIP = 4712
 _JEEBUS_EVENT = re.compile(
     r"Event (?P<event>\w+) was fired resulting in State: (?P<state>\w+); "
-    r"Active LPC limit: (?P<value>[-0-9.Ee+]+) (?P<unit>\w+), active (?P<span>.+)$"
+    r"Active LPC limit: (?:null|(?P<value>[-0-9.Ee+]+) (?P<unit>\w+), active .+)$"
 )
 # Words the suite uses for what a peer's log says, never the log itself.
 _TLS_CAUSES = {"no cipher suites in common": "no cipher suite in common"}
@@ -463,8 +463,7 @@ def jeebus_observation(log: str) -> Observation:
     for line in log.splitlines():
         if match := _JEEBUS_EVENT.search(line):
             limited = match["state"] in ("LIMITED", "FAILSAFE")
-            value = float(match["value"])
-            limit_kw = value / 1000 if match["unit"] == "W" else None
+            limit_kw = float(match["value"]) / 1000 if match["unit"] == "W" else None
     return Observation(
         at=datetime.now(UTC),
         grid_kw=None,
@@ -515,7 +514,10 @@ class Jeebus:
         self._container = _Container(JEEBUS_IMAGE)
         try:
             _build_jeebus()
-            self.box = Steuerbox(trust=JEEBUS_SKI)
+            # Its LPC and LPP share one LoadControl feature, and each checks
+            # every write against its own partner's heartbeat: a box that
+            # speaks LPC alone has every limit refused.
+            self.box = Steuerbox(trust=JEEBUS_SKI, feed_in=True)
             own = self.box.ski.replace(" ", "").replace(":", "").lower()
             self._container.start({}, [_JEEBUS_SHIP], ["0.0.0.0", str(_JEEBUS_SHIP), own])
             deadline = time.monotonic() + timeout

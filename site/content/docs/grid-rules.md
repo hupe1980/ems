@@ -12,7 +12,7 @@ ems enforces the German grid rules for a household in its guard, the part of the
 
 ## § 14a EnWG — which devices, and how far down
 
-§ 14a EnWG lets the network operator reduce controllable consumers when the local grid is congested; in return the household pays a lower network charge (Modul 1, 2 or 3). A private EV charger, a heat pump including its auxiliary heaters, space cooling, or a battery charging from the grid counts as a controllable consumer (*steuerbare Verbrauchseinrichtung*) when its connected power is more than 4.2 kW [BK6-22-300 A1 2.4.1]. Smaller heat pumps or cooling units of the same category behind one connection are summed: two 3 kW heat pumps count as one 6 kW device [BK6-22-300 A1 2.4.2]. Devices commissioned before 2024 may fall under transitional rules [BK6-22-300 A1 10]; declare them with `legacy_status` under `[site.declared.waermepumpe]`. [Bundesnetzagentur guidance and determination](https://www.bundesnetzagentur.de/DE/Vportal/Energie/SteuerbareVBE/start.html).
+§ 14a EnWG lets the network operator reduce controllable consumers when the local grid is congested; in return the household pays a lower network charge (Modul 1, 2 or 3). A private EV charger, a heat pump including its auxiliary heaters, space cooling, or a battery charging from the grid counts as a controllable consumer (*steuerbare Verbrauchseinrichtung*) when its connected power is more than 4.2 kW [BK6-22-300 A1 2.4.1]. Smaller heat pumps or cooling units of the same category behind one connection are summed: two 3 kW heat pumps count as one 6 kW device [BK6-22-300 A1 2.4.2]. The Bundesnetzagentur sums [per operator](https://www.bundesnetzagentur.de/DE/Vportal/Energie/SteuerbareVBE/artikel.html): name a landlord's or a contractor's unit with `operated_by`, and it stands on its own. Devices commissioned before 2024 may fall under transitional rules [BK6-22-300 A1 10]; declare them with `legacy_status` under `[site.declared.waermepumpe]`. [Bundesnetzagentur guidance and determination](https://www.bundesnetzagentur.de/DE/Vportal/Energie/SteuerbareVBE/start.html).
 
 Under control through an energy manager, the operator may reduce the whole site to one minimum power, which the household may share between its devices as it likes. The minimum depends on the number of controllable devices and the installed heat-pump and cooling capacity [BK6-22-300 A1 4.5]:
 
@@ -37,7 +37,7 @@ The reduction limits the grid draw attributable to controllable devices (*netzwi
 
 The guard counts a battery discharge only when it is measured, sustained and consistent with the command for this tick. An unavailable controllable device may still be drawing power, so the guard reserves its possible draw and marks the assumption. An unmeasured load never creates export headroom. Fuses, phase limits and feed-in caps apply throughout. [Guard and shared limits](@/docs/architecture.md#two-kinds-of-limit-and-the-difference-matters).
 
-The guard checks every limit against the meters, never against what the plan believes the house is doing. A planner working from a wrong observation can ask for anything; the commands still hold the § 14a ceiling and the feed-in cap at the measured connection point. A checker that reads the planner's own state approves the planner's mistakes ([Agreement Is Not Assurance, arXiv 2611.15363](https://arxiv.org/abs/2611.15363)), so `cargo xtask check-guard-inputs` fails the build when the guard names a plan, a forecast or advice.
+The guard checks every limit against the meters, never against what the plan believes the house is doing.
 
 ## The EEBUS limitation machine
 
@@ -76,9 +76,12 @@ The commissioning date picks the law, and the plant keeps it (§ 100 EEG). For a
 | 2023 to 24.02.2025 | None | – |
 | 25.02.2025 to 2026 | 60 % | Yes |
 | From 2027, below 20 kW | **50 %** | Yes |
+| From 2027, below 20 kW, with 20 kW or more on the building | **60 %** | Yes |
 | From 2027, 20 kW and above | **50 %** | **No**, and direct marketing does not lift it either |
 
 The control test is the network operator's first successful test that it can control the plant. Fitting the meter is not enough, so set `imsys_control_device = true` under `[site.para9]` only after the test. Arrays of different years are capped each by its own rule, and arrays commissioned within twelve months count as one plant for the 20 kW limit.
+
+Plants of other operators on the same plot or building count for the bands as well, if they went into operation within the same twelve calendar months (§ 9 Abs. 3 S. 1). They do not count for the permanent 50 %, which looks at one operator's plants (S. 5). The gateway cannot see them, so enter their total as `others_kwp` under `[site.para9]`, or `0` if there are none. Until then it counts this site's plants alone, and says so on the household page and at start-up. A roof in the 20 kW band also needs equipment with which the network operator can reduce it remotely (§ 9 Abs. 2 S. 1 Nr. 2 lit. a).
 
 Three declarations under `[site.para9]` change the answer: `legacy_70_percent` for a pre-2023 plant limited to 70 %, `steckersolargeraet` for a plug-in solar device within both size limits, and `zero_feed_in`.
 
@@ -123,7 +126,7 @@ A battery or bidirectional charger can hold energy from the roof and from the gr
 | Abgrenzungsoption (Anlage 1) | Any other store | Measured flows, quarter hour by quarter hour, summed per calendar month |
 | Pauschaloption (Anlage 2) | Solar up to 30 kWp behind one meter | A simplified calculation, summed per calendar year |
 
-The rules take effect on 21.10.2026 [MiSpeL Tenor 8]. Until 30.09.2027 they need the consent of the network and metering operators, and the Pauschaloption applies only from the month after the European Commission's state-aid approval [MiSpeL Tenor 9]. The site declares its option and the dates and consents that apply. [Bundesnetzagentur determination and annexes](https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/ErneuerbareEnergien/EEG_Aufsicht/MiSpeL/start.html).
+The rules apply from 21.10.2026 [MiSpeL Tenor 8]. Until 30.09.2027 they need the consent of the network and metering operators, and the Pauschaloption applies only from the month after the European Commission's state-aid approval [MiSpeL Tenor 9]. The site declares its option and the dates and consents that apply. [Bundesnetzagentur determination and annexes](https://www.bundesnetzagentur.de/DE/Fachthemen/ElektrizitaetundGas/ErneuerbareEnergien/EEG_Aufsicht/MiSpeL/start.html).
 
 Settlement uses calendar periods and exact decimal quantities. A missing market or support price leaves the measured energy available, and the settlement route names the affected slot; a price of zero is a valid input. Corrected registers keep their earlier versions, so an export can be reproduced as of any instant. [Site history and settlement](@/docs/services.md#site-history-and-settlement).
 

@@ -342,11 +342,9 @@ fn a_curtailment_needs_a_rating_because_the_model_is_a_percentage() {
 
 #[test]
 fn a_curtailment_reaches_the_device_as_a_percentage_of_its_rating() {
-    // The other half of the previous test, and the one that would have caught a
-    // driver whose curtailment could never fire: nothing populated the rating,
-    // so `with_rating` had no caller and every production ceiling was refused.
-    // A control path that always refuses is indistinguishable from one that
-    // works until the day a roof has to be turned down.
+    // The other half of the previous test. Without a rating every ceiling is
+    // refused, and a control path that always refuses is indistinguishable from
+    // one that works until the day a roof has to be turned down.
     let mut d = SunSpec::new(
         AssetId::new("wechselrichter").expect("a valid identifier"),
         1,
@@ -365,7 +363,7 @@ fn a_curtailment_reaches_the_device_as_a_percentage_of_its_rating() {
     assert_eq!(
         device.curtailed_to,
         Some(60),
-        "6 kW of a 10 kW inverter is sixty per cent, because model 123 curtails          in per cent of WMax and not in watts"
+        "6 kW of a 10 kW inverter is sixty per cent, because model 123 curtails in per cent of WMax and not in watts"
     );
     let outcome = command_outcome(&mut d).expect("the command is reported");
     assert!(outcome.accepted, "and the acknowledgement is reported");

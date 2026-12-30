@@ -29,6 +29,13 @@ def test_a_limit_is_acknowledged(hems):
         assert hems.seen()[1] == (True, 4200.0)
 
 
+def test_a_box_that_also_serves_feed_in_limits_a_hems_without_it(hems):
+    with et.Steuerbox(trust=hems.ski, feed_in=True) as box:
+        box.connect(hems.address)
+        assert box.limit(4.2, duration=3600).kw == 4.2
+        assert any("no Controllable System for LPP" in e.detail for e in box.events)
+
+
 def test_a_refusal_is_reported_with_its_error_number(hems):
     with et.Steuerbox(trust=hems.ski) as box:
         box.connect(hems.address)

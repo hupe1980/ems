@@ -744,10 +744,9 @@ async fn a_scoped_read_is_an_index_scan() {
 /// The retention sweep does not read the whole window to delete one day of it.
 ///
 /// The primary key leads with `site`, so it cannot answer `day < $1` across
-/// every household — and this test exists because the index that can was once
-/// deleted along with the comment above it, and every other test still passed.
-/// A missing index is not a failure, it is the same answer read a thousand times
-/// more expensively.
+/// every household; a second index does. No other test notices if it is
+/// missing: a missing index is not a failure, it is the same answer read a
+/// thousand times more expensively.
 #[tokio::test]
 async fn the_retention_sweep_is_an_index_scan() {
     let fixture = ems_service::testdb::Postgres::start(obsd::store::MIGRATIONS).await;

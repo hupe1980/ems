@@ -259,10 +259,7 @@ impl Pilot {
             ensure!(
                 stored.created_date_time == timestamp(close)?
                     && stored.content == expected
-                    && stored
-                        .client_id
-                        .as_ref()
-                        .is_some_and(|id| id.as_str() == SITE),
+                    && stored.client_id.as_str() == SITE,
                 "report readback differs from the VEN meter submission"
             );
             energy = stored.content.resources[0]

@@ -7,7 +7,7 @@
 //! with the proposed one — and subtracting. The price on the slider is then the
 //! plan's own difference, to the cent, not a second model of the house.
 //!
-//! The verdict is the page's own (`home::judge_goal`, `home::judge_tank`), so a
+//! The verdict is the page's own (`home::judge_car_price`, `home::judge_tank`), so a
 //! quote and the answer after *Set* can never disagree about whether a goal is
 //! reachable.
 

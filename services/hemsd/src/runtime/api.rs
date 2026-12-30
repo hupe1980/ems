@@ -15,9 +15,9 @@
 //! could write a value straight to a driver would be a second control plane
 //! nobody audited.
 //!
-//! `/v1/overrides` is therefore the only write, and it is safe for exactly that
-//! reason: what it changes is what the arbiter *wants*, which the guard then
-//! narrows like anything else. A household in the middle of a § 14a reduction
+//! The writes change what the arbiter and the planner *want* — an override, a
+//! goal — or who may talk to the box: a pairing, a manager, a subscription. The
+//! guard then narrows every wish like anything else. A household in the middle of a § 14a reduction
 //! that presses boost gets as much as the reduction allows and not a watt more.
 
 use std::sync::Arc;
@@ -582,21 +582,10 @@ async fn no_such_route() -> (axum::http::StatusCode, &'static str) {
     )
 }
 
-/// The energy managers this household has connected.
-///
-/// The § 14a side has had this from the start: a Steuerbox is trusted by SKI, shown
-/// on a screen and forgotten from one. A Customer Energy Manager drives the same
-/// house through `/s2/{asset}` and, until now, held the household's *own*
-/// credential — so a household could see that something was driving its battery
-/// and not what, and could withdraw one only by rotating the token every other
-/// surface uses.
-async fn list_managers(
-    State(local): State<Local>,
-) -> Result<Json<Vec<crate::runtime::access::Manager>>, StatusCode> {
-    local.access.managers().await.map(Json).map_err(|error| {
-        tracing::error!(%error, "the manager list could not be read");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })
+/// The energy managers this household has connected, each with a credential of
+/// its own that can be withdrawn without touching the household's.
+async fn list_managers(State(local): State<Local>) -> Json<Vec<crate::runtime::access::Manager>> {
+    Json(local.access.managers().await)
 }
 
 /// Connect one, and hand back the credential it presents.
@@ -801,14 +790,15 @@ async fn set_override(
     }
     let asset =
         ems_core::prelude::AssetId::new(&asset).map_err(|_| axum::http::StatusCode::BAD_REQUEST)?;
-    if body.what == ems_core::setpoint::UserOverride::Boost
-        && local
-            .home
-            .site
-            .as_ref()
-            .is_some_and(|s| matches!(s.asset(&asset), Some(ems_core::prelude::Asset::Evse(_))))
-    {
-        return Err(StatusCode::CONFLICT);
+    if let Some(site) = &local.home.site {
+        let Some(device) = site.asset(&asset) else {
+            return Err(StatusCode::NOT_FOUND);
+        };
+        if body.what == ems_core::setpoint::UserOverride::Boost
+            && matches!(device, ems_core::prelude::Asset::Evse(_))
+        {
+            return Err(StatusCode::CONFLICT);
+        }
     }
     let now = time::OffsetDateTime::now_utc();
     let held = local
@@ -816,7 +806,11 @@ async fn set_override(
         .set(
             asset.clone(),
             body.what,
-            body.minutes.map(time::Duration::minutes),
+            body.minutes.map(|m| {
+                time::Duration::minutes(
+                    m.clamp(0, crate::runtime::overrides::MAX_FOR.whole_minutes()),
+                )
+            }),
             now,
         )
         .await;
@@ -1619,12 +1613,11 @@ pub struct PairingBody {
     pub trusted: Vec<String>,
     /// The peers whose handshake is **waiting on a decision right now**.
     ///
-    /// The third side of the commissioning exchange and the one that used to be
-    /// missing. An unapproved peer completes TLS — so its SKI is *proved* rather
+    /// An unapproved peer completes TLS — so its SKI is *proved* rather
     /// than claimed — and SHIP holds it pending precisely so a person can compare
-    /// it with the label on the device in front of them. Without it the SKI had
-    /// to be read off the Steuerbox instead, which is the step field reports name
-    /// as the most common § 14a commissioning failure.
+    /// it with the label on the device in front of them. Reading the SKI off the
+    /// Steuerbox and typing it in is the step field reports name as the most
+    /// common § 14a commissioning failure.
     pub waiting: Vec<crate::runtime::ship::Waiting>,
 }
 
@@ -1912,6 +1905,8 @@ async fn record_jws(
         local.home.fingerprint.as_deref(),
         local.home.https_fingerprint.as_deref(),
         &local.commissioning,
+        // The record states the installation, not what a device last answered.
+        &std::collections::BTreeMap::new(),
     );
     let peers = trust.peers();
     let control_box = match peers.as_slice() {
@@ -1942,13 +1937,19 @@ async fn handover(
     State(local): State<Local>,
 ) -> Result<Json<crate::runtime::handover::Handover>, StatusCode> {
     let site = local.home.site.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    let now = OffsetDateTime::now_utc();
+    let confirmed = match &local.registry {
+        Some(registry) => registry.lock().await.observe(None, now).confirmed,
+        None => std::collections::BTreeMap::new(),
+    };
     Ok(Json(crate::runtime::handover::sheet(
         site,
-        OffsetDateTime::now_utc(),
+        now,
         local.ski.as_deref(),
         local.home.fingerprint.as_deref(),
         local.home.https_fingerprint.as_deref(),
         &local.commissioning,
+        &confirmed,
     )))
 }
 

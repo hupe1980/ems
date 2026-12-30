@@ -55,6 +55,9 @@ pub struct ObservedAsset {
     pub size: f64,
     /// Date on the installer's commissioning sheet.
     pub commissioned: String,
+    /// kWp of the solar plants others run on the building, commissioned within
+    /// the same twelve months (§ 9 Abs. 3 S. 1 EEG). A roof only; 0 is "none".
+    pub others_kwp: Option<f64>,
 }
 
 /// Installer-entered facts for the first three-phase meter.
@@ -292,6 +295,9 @@ impl FirstMeter {
                 .into_iter()
                 .all(|v| v > 0.0 && v <= 1000.0)
                 || asset.commissioned.len() != 10
+                || asset
+                    .others_kwp
+                    .is_some_and(|v| !(0.0..=10_000.0).contains(&v))
             {
                 return wrong("Check the commissioning dates and nameplate values.");
             }
@@ -411,6 +417,11 @@ impl FirstMeter {
                 )
             },
         );
+        let others = self
+            .roof
+            .as_ref()
+            .and_then(|r| r.others_kwp)
+            .map_or_else(String::new, |kwp| format!("others_kwp = {kwp:?}\n"));
         let (battery_kwh, battery_kw) = self
             .storage
             .as_ref()
@@ -433,7 +444,7 @@ heat_pump_kw = 0.0
 dhw_litres = 0.0
 dishwasher_kw_steps = []
 [site.para9]
-[site.declared]
+{others}[site.declared]
 
 [tariff]
 fixed_ct_per_kwh = {:?}
@@ -739,6 +750,7 @@ mod tests {
                 power_kw: 10.0,
                 size,
                 commissioned: "2025-03-01".into(),
+                others_kwp: Some(12.5),
             })
         };
         let ask = FirstMeter {
@@ -765,6 +777,7 @@ mod tests {
         let running = super::super::assemble(&config, None, time::OffsetDateTime::now_utc())
             .unwrap_or_else(|e| panic!("{e}\n{block}"));
         assert_eq!(block.matches("confirmed = true").count(), 1, "{block}");
+        assert_eq!(config.site.para9.others_kwp, Some(12.5), "{block}");
 
         let readings = live_readings(&config, &running, &devices).await;
         let power: Vec<_> = readings.iter().map(|r| (r.asset, r.power_w)).collect();

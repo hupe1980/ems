@@ -28,7 +28,7 @@
 //! The test `no_input_can_make_the_arbiter_exceed_a_grid_limit` is that
 //! argument as a property test.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ems_core::prelude::*;
 use time::{Duration, OffsetDateTime};
@@ -151,6 +151,11 @@ pub struct Tick<'a> {
     ///
     /// An absent entry starts the charge point in the mode its wiring implies.
     pub phases: &'a BTreeMap<AssetId, PhaseState>,
+    /// [`Decision::thermal`] of the tick before.
+    ///
+    /// An absent entry is a unit nobody has told its direction yet, so it is
+    /// told now.
+    pub thermal: &'a BTreeMap<AssetId, ThermalMode>,
 }
 
 /// `want`, narrowed so that the connection point stays on the plan's side of
@@ -297,7 +302,8 @@ pub struct Decision {
     /// What every asset was told, including the unchanged ones — the state the
     /// next tick compares against.
     pub commanded: BTreeMap<AssetId, Power>,
-    /// Which way each reversible thermal device was told to run.
+    /// Which way each reversible heat pump was told to run. Feed it back
+    /// through [`Tick::thermal`].
     ///
     /// Beside `commanded` rather than folded into it, and filled every tick
     /// rather than only when a [`Command::ThermalMode`] is emitted: a direction
@@ -306,7 +312,7 @@ pub struct Decision {
     /// has a second source of truth that disagrees with the box exactly when it
     /// matters, because the arbiter drops a plan older than
     /// [`ArbiterConfig::max_plan_age`] and the plan does not know that.
-    pub thermal: BTreeMap<AssetId, ems_core::prelude::ThermalMode>,
+    pub thermal: BTreeMap<AssetId, ThermalMode>,
     /// The guard's bounds and reasons for this tick.
     pub verdict: GuardVerdict,
     /// The phase policy for the next tick. Feed it back through
@@ -356,12 +362,13 @@ impl Arbiter {
     /// Decide what every asset should do now.
     #[must_use]
     pub fn tick(&self, tick: Tick<'_>) -> Decision {
-        self.tick_with_refresh(tick, None)
+        self.tick_with_refresh(tick, &BTreeSet::new())
     }
 
-    /// Also emit the current reason and target for a device with a bounded command lifetime.
+    /// Also emit the current target for the devices in `refresh`, changed or not:
+    /// one whose commands expire, or one that may have missed the last.
     #[must_use]
-    pub fn tick_with_refresh(&self, tick: Tick<'_>, refresh: Option<&AssetId>) -> Decision {
+    pub fn tick_with_refresh(&self, tick: Tick<'_>, refresh: &BTreeSet<AssetId>) -> Decision {
         let max_age = self.config.guard.max_measurement_age;
         let desires = self.desires(&tick, max_age);
 
@@ -433,9 +440,19 @@ impl Arbiter {
             // A change smaller than the deadband is not worth a message — unless
             // a guard rule is what is holding the value, in which case the
             // command is the evidence that the reduction was carried out.
+            //
+            // Nor is a new direction ever small: heating and cooling at the same
+            // power are opposite commands.
             let guard_rule = verdict.binding_at(id, smoothed);
-            let moved = previous.is_none_or(|p| (smoothed - p).abs() > self.config.deadband);
-            if !moved && guard_rule.is_none() && refresh != Some(id) {
+            let told = tick.thermal.get(id).copied();
+            let direction = Self::direction(&desires, id, smoothed, told);
+            let turned = matches!(asset, Asset::HeatPump(hp) if hp.is_reversible()) && {
+                thermal.insert(id.clone(), direction);
+                told != Some(direction)
+            };
+            let moved =
+                turned || previous.is_none_or(|p| (smoothed - p).abs() > self.config.deadband);
+            if !moved && guard_rule.is_none() && !refresh.contains(id) {
                 continue;
             }
             // The value was held short of what was wanted, and neither the plan
@@ -452,20 +469,6 @@ impl Arbiter {
             // almost no device speaks them. `ems-device` turns the decision
             // into amperes for a charge point, a contact state for an SG Ready
             // heat pump, a ceiling for an inverter.
-            // The plan's direction for this asset, or heating where there is no
-            // plan. A reversible unit with no plan is on its own thermostat and
-            // heating is what `ThermalMode` defaults to; the guard can still
-            // take the power away underneath either.
-            // The plan's direction for this asset, or heating where there is no
-            // plan — which is what `ThermalMode` defaults to and what a
-            // reversible unit falls back to on its own thermostat. Recorded for
-            // every asset the arbiter decided, so that nothing downstream has to
-            // go back to the plan to find out.
-            let direction = desires
-                .slot_plan
-                .and_then(|s| s.target(id))
-                .map_or(ems_core::prelude::ThermalMode::Heat, |t| t.mode);
-            thermal.insert(id.clone(), direction);
             // Reaching nameplate power is ordinary full-load operation. A lower
             // device ceiling or another binding rule still requires curtailment.
             let limited = guard_rule.is_some_and(|rule| {
@@ -490,6 +493,29 @@ impl Arbiter {
             verdict,
             phases,
             clipped,
+        }
+    }
+
+    /// Which way a heat pump is to run: the plan's direction, or heating where
+    /// there is no plan, which is what a reversible unit falls back to on its own
+    /// thermostat.
+    ///
+    /// A unit the plan has draw nothing keeps the direction it was `told`. The
+    /// plan names none for such a slot, and following its default would throw the
+    /// reversing valve in every pause of a cooling day.
+    fn direction(
+        desires: &Desires<'_>,
+        id: &AssetId,
+        power: Power,
+        told: Option<ThermalMode>,
+    ) -> ThermalMode {
+        let Some(target) = desires.slot_plan.and_then(|s| s.target(id)) else {
+            return ThermalMode::default();
+        };
+        if power > Power::ZERO {
+            target.mode
+        } else {
+            told.unwrap_or(target.mode)
         }
     }
 
@@ -1219,6 +1245,7 @@ mod tests {
         previous: BTreeMap<AssetId, Power>,
         delivered: BTreeMap<AssetId, Energy>,
         phases: BTreeMap<AssetId, PhaseState>,
+        thermal: BTreeMap<AssetId, ThermalMode>,
     }
 
     impl Fixture {
@@ -1232,6 +1259,7 @@ mod tests {
                 previous: BTreeMap::new(),
                 delivered: BTreeMap::new(),
                 phases: BTreeMap::new(),
+                thermal: BTreeMap::new(),
             }
         }
 
@@ -1267,7 +1295,11 @@ mod tests {
         }
 
         fn tick(&self, arbiter: &Arbiter, plan: Option<&Plan>) -> Decision {
-            arbiter.tick(Tick {
+            arbiter.tick(self.as_tick(plan))
+        }
+
+        fn as_tick<'a>(&'a self, plan: Option<&'a Plan>) -> Tick<'a> {
+            Tick {
                 now: NOW,
                 site: &self.site,
                 state: &self.state,
@@ -1278,12 +1310,127 @@ mod tests {
                 previous: &self.previous,
                 delivered: &self.delivered,
                 phases: &self.phases,
-            })
+                thermal: &self.thermal,
+            }
         }
     }
 
     fn commanded(d: &Decision, id: &str) -> Power {
         d.commanded[&AssetId::new(id).unwrap()]
+    }
+
+    /// A house with a reversible heat pump, and a plan that has it run at `kw`.
+    fn with_a_reversible_pump(kw: f64, mode: ThermalMode) -> (Fixture, Plan) {
+        let mut f = Fixture::new();
+        f.site
+            .assets
+            .push(Asset::HeatPump(ems_core::asset::HeatPump {
+                meta: meta("wp", 4.0),
+                electrical_nominal: Power::from_kw(4.0),
+                heating_rod: None,
+                cooling_electrical: Some(Power::from_kw(3.0)),
+                control: ems_core::asset::HeatPumpControl::PowerCeiling,
+                modulating: true,
+                comfort_min_c: 20.0,
+                comfort_max_c: 24.0,
+                cop: ems_core::thermal::CopCurve::air_source(),
+            }));
+        (f, pump_plan(kw, mode))
+    }
+
+    fn pump_plan(kw: f64, mode: ThermalMode) -> Plan {
+        let target = AssetTarget::fixed(AssetId::new("wp").unwrap(), Power::from_kw(kw));
+        Plan {
+            slots: vec![SlotPlan {
+                grid: None,
+                flexibility_eur_per_kwh: None,
+                slot: Slot::containing(NOW),
+                targets: vec![AssetTarget { mode, ..target }],
+                marginal_eur_per_kwh: None,
+            }],
+            ..Plan::empty(Horizon::new(NOW, 1), NOW)
+        }
+    }
+
+    fn told(d: &Decision) -> Vec<Command> {
+        d.setpoints
+            .iter()
+            .filter(|s| s.asset.as_str() == "wp")
+            .map(|s| s.command)
+            .collect()
+    }
+
+    /// What the next tick starts from.
+    fn carry(f: &mut Fixture, d: &Decision) {
+        f.previous.clone_from(&d.commanded);
+        f.thermal.clone_from(&d.thermal);
+    }
+
+    #[test]
+    fn a_heat_pump_that_turns_at_the_same_power_is_told_at_once() {
+        let arbiter = Arbiter::new(ArbiterConfig::default());
+        let (mut f, heating) = with_a_reversible_pump(2.0, ThermalMode::Heat);
+        for _ in 0..2_000 {
+            let d = f.tick(&arbiter, Some(&heating));
+            let settled = f.previous == d.commanded;
+            carry(&mut f, &d);
+            if settled {
+                break;
+            }
+        }
+        assert!(
+            told(&f.tick(&arbiter, Some(&heating))).is_empty(),
+            "settled"
+        );
+
+        let cooling = pump_plan(2.0, ThermalMode::Cool);
+        let d = f.tick(&arbiter, Some(&cooling));
+        assert_eq!(
+            told(&d).first(),
+            Some(&Command::ThermalMode(ThermalMode::Cool))
+        );
+        carry(&mut f, &d);
+        assert!(
+            told(&f.tick(&arbiter, Some(&cooling))).is_empty(),
+            "once, and not on every tick"
+        );
+    }
+
+    #[test]
+    fn a_heat_pump_pausing_between_two_cooling_slots_keeps_its_direction() {
+        let arbiter = Arbiter::new(ArbiterConfig::default());
+        let (mut f, cooling) = with_a_reversible_pump(2.0, ThermalMode::Cool);
+        let d = f.tick(&arbiter, Some(&cooling));
+        carry(&mut f, &d);
+
+        // The planner names no direction for a slot without power.
+        let pause = pump_plan(0.0, ThermalMode::Heat);
+        let wp = AssetId::new("wp").unwrap();
+        for _ in 0..2_000 {
+            let d = f.tick(&arbiter, Some(&pause));
+            assert_eq!(d.thermal[&wp], ThermalMode::Cool);
+            assert!(!told(&d).contains(&Command::ThermalMode(ThermalMode::Heat)));
+            carry(&mut f, &d);
+        }
+        assert_eq!(f.previous[&wp], Power::ZERO);
+        // Without a plan it is on its own thermostat, which heats.
+        assert_eq!(f.tick(&arbiter, None).thermal[&wp], ThermalMode::Heat);
+    }
+
+    #[test]
+    fn a_device_that_may_have_missed_its_command_is_told_again() {
+        let arbiter = Arbiter::new(ArbiterConfig::default());
+        let (mut f, cooling) = with_a_reversible_pump(0.0, ThermalMode::Cool);
+        let d = f.tick(&arbiter, Some(&cooling));
+        carry(&mut f, &d);
+        assert_eq!(told(&f.tick(&arbiter, Some(&cooling))), []);
+
+        let refresh = BTreeSet::from([AssetId::new("wp").unwrap()]);
+        let d = arbiter.tick_with_refresh(f.as_tick(Some(&cooling)), &refresh);
+        assert_eq!(
+            told(&d).first(),
+            Some(&Command::ThermalMode(ThermalMode::Cool))
+        );
     }
 
     #[test]
@@ -2215,6 +2362,7 @@ mod tests {
                 previous: &BTreeMap::new(),
                 delivered: &BTreeMap::new(),
                 phases: &BTreeMap::new(),
+                thermal: &BTreeMap::new(),
             });
 
             // 1. Every decided value is inside the interval the guard left

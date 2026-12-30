@@ -73,6 +73,7 @@ fn decide(
         previous: &BTreeMap::new(),
         delivered: &BTreeMap::new(),
         phases: &BTreeMap::new(),
+        thermal: &BTreeMap::new(),
     })
 }
 
@@ -144,4 +145,52 @@ fn a_plan_that_believes_the_devices_idle_cannot_widen_the_14a_limit() {
         controllable <= ceiling + Power::new(1e-6),
         "the controllable devices are told {controllable} under a {ceiling} § 14a limit"
     );
+}
+
+/// The connection meter's line is cut in the middle of a charge. A manager that
+/// waits for its next reading leaves the charge point at its last current, and
+/// the § 14a limit reaches nobody (evcc PR 37483).
+#[test]
+fn a_14a_limit_reaches_the_charge_point_while_the_connection_meter_is_silent() {
+    let home = household();
+    let evse = home.evse.as_ref().expect("a charge point");
+    let heat_pump = home.heat_pump.as_ref().expect("a heat pump");
+    let now = datetime!(2026-01-14 18:07 UTC);
+    let charging = Power::from_kw(11.0);
+    let ceiling = Power::from_kw(4.2);
+    let limits = GridLimits {
+        steuve_ceiling: Some(ceiling),
+        steuve_since: Some(now),
+        ..GridLimits::default()
+    };
+    let plan = plan_from(now, &[(evse, 11.0), (heat_pump, 0.0)]);
+    let last_read = now - time::Duration::minutes(10);
+    for grid in [
+        None,
+        // A last reading full of export must not count as room, either.
+        Some(Measurement::power(last_read, Power::from_kw(-8.0))),
+    ] {
+        let mut state = metered(now, 0.0, &[(evse, 11.0), (heat_pump, 0.0)]);
+        state.grid = grid;
+        let previous = BTreeMap::from([(evse.clone(), charging)]);
+        let decision = Arbiter::new(ArbiterConfig::default()).tick(Tick {
+            now,
+            site: &home.site,
+            state: &state,
+            limits: &limits,
+            plan: Some(&plan),
+            overrides: &BTreeMap::new(),
+            cem: &BTreeMap::new(),
+            previous: &previous,
+            delivered: &BTreeMap::new(),
+            phases: &BTreeMap::new(),
+            thermal: &BTreeMap::new(),
+        });
+        assert!(
+            decision.setpoints.iter().any(|s| s.asset == *evse),
+            "the charge point is told in the same tick"
+        );
+        let told = commanded(&decision, evse) + commanded(&decision, heat_pump);
+        assert!(told <= ceiling + Power::new(1e-6), "told {told}");
+    }
 }

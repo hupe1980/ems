@@ -61,7 +61,7 @@
 //! expiry the asset returns to the box's own plan with nothing to cancel, which
 //! is how a household override behaves and for the same reason.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -172,8 +172,12 @@ impl Outstanding {
 #[derive(Debug, Default)]
 struct Held {
     outstanding: BTreeMap<AssetId, Outstanding>,
-    /// Assets a manager is connected to and has selected a control type for.
-    active: BTreeSet<AssetId>,
+    /// Assets a manager has selected a control type for, and the session that
+    /// decides for each. A manager that reconnects before its old socket is
+    /// seen to be dead has two sessions on one asset, and the newer one counts.
+    active: BTreeMap<AssetId, u64>,
+    /// The last session number given out.
+    sessions: u64,
     /// Instructions this Resource Manager refused — an unknown actuator, a
     /// factor outside `[0, 1]`, a mode nobody described.
     ///
@@ -201,7 +205,7 @@ impl Cem {
         Self::default()
     }
 
-    /// What a manager is asking for now, as the arbiter wants it.
+    /// What each manager is asking for now, as the arbiter wants it.
     ///
     /// Expired entries are dropped on the way past rather than swept on a timer
     /// of their own — the same rule [`crate::runtime::overrides::Overrides`]
@@ -235,7 +239,7 @@ impl Cem {
         held.outstanding
             .retain(|_, entry| entry.current(now).is_some());
         CemStatus {
-            connected: held.active.iter().map(ToString::to_string).collect(),
+            connected: held.active.keys().map(ToString::to_string).collect(),
             instructing: held
                 .outstanding
                 .iter()
@@ -252,14 +256,25 @@ impl Cem {
         }
     }
 
+    /// A number for a session that is starting, higher than every earlier one.
+    async fn next_session(&self) -> u64 {
+        let mut held = self.held.write().await;
+        held.sessions += 1;
+        held.sessions
+    }
+
     async fn instruct(
         &self,
         asset: AssetId,
+        by: u64,
         request: CemRequest,
         steps: Vec<ems_flex::EnvelopeStep>,
         id: s2_kit::types::Id,
     ) {
         let mut held = self.held.write().await;
+        if held.active.get(&asset) != Some(&by) {
+            return;
+        }
         held.outstanding.insert(
             asset,
             Outstanding {
@@ -298,8 +313,20 @@ impl Cem {
         Some((outstanding.id, rule))
     }
 
-    async fn opened(&self, asset: &AssetId) {
-        self.held.write().await.active.insert(asset.clone());
+    /// This session decides for the asset from now on, unless a newer one does.
+    async fn opened(&self, asset: &AssetId, by: u64) {
+        let mut held = self.held.write().await;
+        let owner = held.active.entry(asset.clone()).or_insert(by);
+        if *owner < by {
+            *owner = by;
+            held.outstanding.remove(asset);
+        }
+    }
+
+    /// Whether a newer session has taken this asset over.
+    async fn superseded(&self, asset: &AssetId, by: u64) -> bool {
+        let held = self.held.read().await;
+        held.active.get(asset).is_some_and(|owner| *owner > by)
     }
 
     /// A session ended: the manager stops deciding for that asset **now**
@@ -309,10 +336,12 @@ impl Cem {
     /// said is that it is no longer managing. Letting the last instruction run
     /// out its quarter hour would keep a household at a setpoint chosen by a
     /// process that is gone.
-    async fn closed(&self, asset: &AssetId) {
+    async fn closed(&self, asset: &AssetId, by: u64) {
         let mut held = self.held.write().await;
-        held.active.remove(asset);
-        held.outstanding.remove(asset);
+        if held.active.get(asset) == Some(&by) {
+            held.active.remove(asset);
+            held.outstanding.remove(asset);
+        }
     }
 
     async fn refused(&self) {
@@ -383,6 +412,7 @@ async fn upgrade(
     State(surface): State<Surface>,
     Path(asset): Path<String>,
     caller: Option<axum::Extension<ems_service::auth::Authority>>,
+    lease: Option<axum::Extension<super::access::Lease>>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     let Ok(id) = AssetId::new(&asset) else {
@@ -404,8 +434,10 @@ async fn upgrade(
         |axum::Extension(authority)| authority.subject().to_owned(),
     );
     let span = tracing::info_span!("s2", asset = %id, %subject);
-    upgrade
-        .on_upgrade(move |socket| tracing::Instrument::instrument(serve(surface, id, socket), span))
+    let lease = lease.map(|axum::Extension(lease)| lease);
+    upgrade.on_upgrade(move |socket| {
+        tracing::Instrument::instrument(serve(surface, id, socket, lease), span)
+    })
 }
 
 /// One connection, for as long as it lasts.
@@ -416,7 +448,15 @@ async fn upgrade(
 /// Manager speaks first** — S2 makes its handshake the one that must carry a
 /// version list — so [`ems_flex::Session::open`] is called before anything is
 /// read.
-async fn serve(surface: Surface, asset: AssetId, mut socket: WebSocket) {
+///
+/// It ends with the credential that opened it, and when the manager opens a newer
+/// session on the same asset.
+async fn serve(
+    surface: Surface,
+    asset: AssetId,
+    mut socket: WebSocket,
+    lease: Option<super::access::Lease>,
+) {
     let now = OffsetDateTime::now_utc();
     let Some(mut session) = session_for(&surface.site, &asset, now) else {
         tracing::warn!(%asset, "this asset has no S2 description, so there is nothing to manage");
@@ -424,6 +464,14 @@ async fn serve(surface: Surface, asset: AssetId, mut socket: WebSocket) {
     };
     tracing::info!(%asset, control_type = ?session.control_type(), "a Customer Energy Manager connected");
     session.open(now);
+    let number = surface.cem.next_session().await;
+    let withdrawn = async {
+        match &lease {
+            Some(lease) => lease.withdrawn().await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(withdrawn);
 
     let mut reports = tokio::time::interval(std::time::Duration::from_secs(
         surface.settings.report_every_secs.max(1),
@@ -456,6 +504,10 @@ async fn serve(surface: Surface, asset: AssetId, mut socket: WebSocket) {
         });
 
         tokio::select! {
+            () = &mut withdrawn => {
+                tracing::info!(%asset, "the credential this session opened with was withdrawn");
+                break;
+            }
             incoming = socket.recv() => {
                 let now = OffsetDateTime::now_utc();
                 match incoming {
@@ -475,6 +527,10 @@ async fn serve(surface: Surface, asset: AssetId, mut socket: WebSocket) {
             }
             () = tokio::time::sleep(wake) => session.on_timeout(OffsetDateTime::now_utc()),
             _ = reports.tick() => {
+                if surface.cem.superseded(&asset, number).await {
+                    tracing::info!(%asset, "a newer session decides for this asset");
+                    break;
+                }
                 let now = OffsetDateTime::now_utc();
                 let report = report_of(&surface, &asset, now).await;
                 session.report(&report, now);
@@ -499,12 +555,20 @@ async fn serve(surface: Surface, asset: AssetId, mut socket: WebSocket) {
             }
         }
 
-        if apply(&surface, &asset, session.drain(), OffsetDateTime::now_utc()).await {
+        if apply(
+            &surface,
+            &asset,
+            number,
+            session.drain(),
+            OffsetDateTime::now_utc(),
+        )
+        .await
+        {
             break;
         }
     }
 
-    surface.cem.closed(&asset).await;
+    surface.cem.closed(&asset, number).await;
     tracing::info!(%asset, "the Customer Energy Manager's session ended");
 }
 
@@ -572,6 +636,7 @@ fn fill_of(asset: Option<&Asset>, measurement: &ems_core::prelude::Measurement) 
 async fn apply(
     surface: &Surface,
     asset: &AssetId,
+    number: u64,
     events: Vec<ems_flex::SessionEvent>,
     now: OffsetDateTime,
 ) -> bool {
@@ -582,7 +647,7 @@ async fn apply(
         match event {
             SessionEvent::Ready(control) => {
                 tracing::info!(%asset, ?control, "the manager selected a control type");
-                surface.cem.opened(asset).await;
+                surface.cem.opened(asset, number).await;
             }
             SessionEvent::Instructed {
                 wanted,
@@ -595,6 +660,7 @@ async fn apply(
                         .cem
                         .instruct(
                             asset.clone(),
+                            number,
                             CemRequest::power(power, until),
                             Vec::new(),
                             instruction,
@@ -609,6 +675,7 @@ async fn apply(
                                 .cem
                                 .instruct(
                                     asset.clone(),
+                                    number,
                                     CemRequest::envelope(first, until),
                                     steps,
                                     instruction,
@@ -640,7 +707,7 @@ async fn apply(
                 // stays up — it may want the measurements, and it may select
                 // again — so this is deliberately not `closed = true`.
                 tracing::info!(%asset, "the manager handed the resource back");
-                surface.cem.closed(asset).await;
+                surface.cem.closed(asset, number).await;
             }
             SessionEvent::Noted(note) => tracing::info!(%asset, %note, "S2"),
             SessionEvent::Closed(reason) => {
@@ -700,6 +767,42 @@ mod tests {
             aborted_by: None,
             told: false,
         }
+    }
+
+    #[tokio::test]
+    async fn a_dead_socket_does_not_take_the_managers_new_session_with_it() {
+        let cem = Cem::new();
+        let car = AssetId::new("car").expect("valid");
+        let now = OffsetDateTime::now_utc();
+        let ask = |by| {
+            cem.instruct(
+                car.clone(),
+                by,
+                CemRequest::power(Power::from_kw(4.0), now + time::Duration::minutes(15)),
+                Vec::new(),
+                s2_kit::types::Id::generate(),
+            )
+        };
+        let old = cem.next_session().await;
+        cem.opened(&car, old).await;
+        ask(old).await;
+        assert_eq!(cem.instructions(now).await.len(), 1);
+
+        let new = cem.next_session().await;
+        cem.opened(&car, new).await;
+        assert!(cem.superseded(&car, old).await);
+        assert!(!cem.superseded(&car, new).await);
+        ask(old).await;
+        assert!(
+            cem.instructions(now).await.is_empty(),
+            "the old one decides nothing"
+        );
+
+        ask(new).await;
+        cem.closed(&car, old).await;
+        assert_eq!(cem.instructions(now).await.len(), 1);
+        cem.closed(&car, new).await;
+        assert!(cem.instructions(now).await.is_empty());
     }
 
     #[test]

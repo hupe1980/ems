@@ -225,7 +225,9 @@ pub struct GridLimit {
     pub direction: LimitDirection,
     /// The ceiling, as a non-negative magnitude. `None` releases the limit.
     pub ceiling: Option<Power>,
-    /// How long it is valid for, where the operator said.
+    /// How long it is valid for, where the event says. A driver whose limit can
+    /// be renewed answers [`crate::Driver::limit_ends_at`] instead, which stays
+    /// right after the event.
     ///
     /// `None` is "until further notice", which is not the same as "for ever":
     /// the failsafe releases on its own minimum if the operator then goes quiet.

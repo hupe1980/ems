@@ -146,7 +146,7 @@ pub const BOOST_DUTY: f64 = 0.95;
 /// [`expected_power`] — and it is frequently not what was asked for. That is the
 /// interface, not the mapping.
 #[must_use]
-pub fn state_for(wanted: Power, nominal: Power, _grid_connection_power: Power) -> SgReadyState {
+pub fn state_for(wanted: Power, nominal: Power) -> SgReadyState {
     if wanted < nominal * NORMAL_DUTY {
         SgReadyState::Limited
     } else if wanted >= nominal * BOOST_DUTY {
@@ -229,23 +229,16 @@ mod tests {
     #[test]
     fn the_mapping_has_a_non_empty_band_for_every_state() {
         let nominal = Power::from_kw(5.0);
-        let connection = Power::from_kw(9.0);
+        assert_eq!(state_for(Power::ZERO, nominal), SgReadyState::Limited);
         assert_eq!(
-            state_for(Power::ZERO, nominal, connection),
+            state_for(Power::from_kw(2.0), nominal),
             SgReadyState::Limited
         );
         assert_eq!(
-            state_for(Power::from_kw(2.0), nominal, connection),
-            SgReadyState::Limited
-        );
-        assert_eq!(
-            state_for(Power::from_kw(3.0), nominal, connection),
+            state_for(Power::from_kw(3.0), nominal),
             SgReadyState::Normal
         );
-        assert_eq!(
-            state_for(Power::from_kw(5.0), nominal, connection),
-            SgReadyState::Boost
-        );
+        assert_eq!(state_for(Power::from_kw(5.0), nominal), SgReadyState::Boost);
     }
 
     #[test]
@@ -254,19 +247,12 @@ mod tests {
         // which does not limit it at all. Keying the mapping on the state-1
         // value instead of the rating would collapse every request into state 1.
         let nominal = Power::from_kw(3.0);
-        let connection = Power::from_kw(9.0);
+        assert_eq!(state_for(Power::ZERO, nominal), SgReadyState::Limited);
         assert_eq!(
-            state_for(Power::ZERO, nominal, connection),
-            SgReadyState::Limited
-        );
-        assert_eq!(
-            state_for(Power::from_kw(2.0), nominal, connection),
+            state_for(Power::from_kw(2.0), nominal),
             SgReadyState::Normal
         );
-        assert_eq!(
-            state_for(Power::from_kw(3.0), nominal, connection),
-            SgReadyState::Boost
-        );
+        assert_eq!(state_for(Power::from_kw(3.0), nominal), SgReadyState::Boost);
     }
 
     #[test]
@@ -274,10 +260,7 @@ mod tests {
         let nominal = Power::from_kw(5.0);
         let connection = Power::from_kw(9.0);
         // Asking for nothing gets state 1 — which still draws 4,2 kW.
-        assert_eq!(
-            state_for(Power::ZERO, nominal, connection),
-            SgReadyState::Limited
-        );
+        assert_eq!(state_for(Power::ZERO, nominal), SgReadyState::Limited);
         assert_eq!(
             expected_power(SgReadyState::Limited, nominal, connection),
             Power::from_kw(4.2)

@@ -14,10 +14,7 @@ rust-version.workspace = true
 
 [dependencies]
 ems-core = { workspace = true, features = ["flexibility"] }
-# S2's data model and its rule-numbered semantic validator, proven against the
-# standard's own JSON schemas in the crate's own CI. Writing our own would be a
-# second opinion about a wire format, which is the one thing a standard exists to
-# prevent.
+# S2 data model and semantic validator.
 s2-kit    = { workspace = true }
 # Reads a PEBC envelope as exact limits, so a fraction of a watt or an inverted
 # element is refused rather than passed on to the arbiter.

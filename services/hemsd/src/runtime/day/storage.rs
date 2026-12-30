@@ -1,5 +1,7 @@
 //! Grid-charged cycles whose electricity flows and terminal charge were measured.
 
+use std::time::Duration;
+
 use ems_core::prelude::{Power, Soc};
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
@@ -20,14 +22,24 @@ pub struct Trace {
 #[derive(Debug, Default)]
 pub(crate) struct Capture {
     trace: Option<Trace>,
-    samples: u32,
+    seen: Duration,
+    /// A tick failed the source and destination check, so none of it counts.
+    refused: bool,
 }
 
 impl Capture {
-    pub(crate) fn observe(&mut self, grid: Power, roof: Power, battery: Power, soc: Soc) {
+    pub(crate) fn observe(
+        &mut self,
+        grid: Power,
+        roof: Power,
+        battery: Power,
+        soc: Soc,
+        dt: Duration,
+    ) {
         if battery > Power::ZERO && (roof != Power::ZERO || grid < battery)
             || battery < Power::ZERO && grid < Power::ZERO
         {
+            self.refused = true;
             return;
         }
         let idle = battery == Power::ZERO;
@@ -47,11 +59,11 @@ impl Capture {
         }
         trace.last = soc;
         trace.ends_idle = idle;
-        self.samples += 1;
+        self.seen += dt;
     }
 
-    pub(crate) fn complete(&self, period: std::time::Duration) -> Option<Trace> {
-        (period.checked_mul(self.samples) == Some(std::time::Duration::from_mins(15)))
+    pub(crate) fn complete(&self) -> Option<Trace> {
+        (!self.refused && super::is_a_quarter(self.seen))
             .then_some(self.trace)
             .flatten()
     }
@@ -248,13 +260,14 @@ mod tests {
     #[test]
     fn simultaneous_solar_charge_and_exported_discharge_are_unattributable() {
         let mut c = Capture::default();
-        let hour = std::time::Duration::from_mins(15);
+        let quarter = Duration::from_mins(15);
         let w = Power::new;
-        c.observe(w(2000.), w(-100.), w(1000.), Soc::FULL);
-        c.observe(w(-200.), w(0.), w(-1000.), Soc::FULL);
-        c.observe(w(200.), w(0.), w(1000.), Soc::FULL);
-        assert!(c.complete(hour).is_none());
-        c.observe(w(2000.), w(0.), w(1000.), Soc::FULL);
-        assert!(c.complete(hour).is_some());
+        c.observe(w(2000.), w(-100.), w(1000.), Soc::FULL, quarter);
+        c.observe(w(-200.), w(0.), w(-1000.), Soc::FULL, quarter);
+        c.observe(w(200.), w(0.), w(1000.), Soc::FULL, quarter);
+        assert!(c.complete().is_none());
+        c = Capture::default();
+        c.observe(w(2000.), w(0.), w(1000.), Soc::FULL, quarter);
+        assert!(c.complete().is_some());
     }
 }

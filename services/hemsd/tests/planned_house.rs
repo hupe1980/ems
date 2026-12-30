@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
-use ems_core::prelude::{Measurement, Power, Rc2, Slot, Soc};
+use ems_core::prelude::{Energy, Measurement, Power, Rc2, Slot, Soc};
 use ems_service::Shutdown;
 use hemsd::drivers::Registry;
 use hemsd::runtime::planner::{Learned, Planner};
@@ -462,12 +462,9 @@ async fn a_battery_whose_charge_nobody_reports_is_left_out_of_the_plan() {
 async fn a_box_installed_this_morning_plans_from_persistence() {
     // A household should get a plan on its first evening, not its second.
     //
-    // `ems-forecast` has had a persistence fallback since the beginning —
-    // "the next hours look like the last one", with a band that widens the
-    // further out it reaches — and until now nothing called it: the planner
-    // refused outright where the profile had no support. A module that is built,
-    // documented and reached by nothing is the failure mode this workspace keeps
-    // finding in itself.
+    // Where the profile has no support, `ems-forecast` falls back to
+    // persistence: "the next hours look like the last one", with a band that
+    // widens the further out it reaches.
     //
     // What it must *not* do is invent one. A box that cannot read its own
     // connection point has no load to persist from, and that case is refused —
@@ -559,20 +556,15 @@ async fn a_box_installed_this_morning_plans_from_persistence() {
 
 #[test]
 fn every_risk_policy_a_household_can_configure_reaches_the_planner() {
-    // Until the box could be told, it always planned against one median: the
-    // scenario set, its Rockafellar–Uryasev tail and the quantile knob were
-    // selectable from `hemsd simulate` and from **nothing on a wall**, so a
-    // household could not act on the trade-off `hemsd risk` had measured for it.
-    //
-    // Each setting has to map to a *distinct* policy, because four names for the
-    // same plan would be a configuration surface that decides nothing — which is
-    // the failure this workspace keeps finding in itself.
+    // Each setting has to map to a *distinct* policy, because four names for
+    // the same plan would be a configuration surface that decides nothing.
     use hemsd::config::RiskSettings;
 
-    let median = RiskSettings::Median.model();
-    let expected = RiskSettings::Expected.model();
-    let hedged = RiskSettings::Hedged.model();
-    let pessimistic = RiskSettings::Pessimistic.model();
+    let now = ems_core::prelude::Slot::containing(time::OffsetDateTime::now_utc());
+    let median = RiskSettings::Median.model(None, now);
+    let expected = RiskSettings::Expected.model(None, now);
+    let hedged = RiskSettings::Hedged.model(None, now);
+    let pessimistic = RiskSettings::Pessimistic.model(None, now);
 
     // One future against three: the deterministic policy declares no scenario
     // variables or rows at all, which is what makes it a comparison against the
@@ -591,6 +583,29 @@ fn every_risk_policy_a_household_can_configure_reaches_the_planner() {
     // them more.
     assert_eq!(expected.tail_weight(), 0.0);
     assert!(hedged.tail_weight() > 0.0);
+
+    // `adaptive` insures the evening on which the car has no time to spare, and
+    // pays for nothing on the others.
+    let car = |hours: i32| ems_optimizer::EvSession {
+        energy_now: Energy::from_kwh(20.0),
+        energy_target: Energy::from_kwh(40.0),
+        capacity: Energy::from_kwh(60.0),
+        max_charge: Power::from_kw(11.0),
+        min_charge: Power::from_kw(4.14),
+        efficiency: 0.9,
+        arrival: None,
+        departure: (0..hours * 4).fold(now, |slot, _| slot.next()),
+    };
+    let futures = |car: Option<&ems_optimizer::EvSession>| {
+        RiskSettings::Adaptive.model(car, now).realisations().len()
+    };
+    assert_eq!(futures(None), 1);
+    assert_eq!(
+        futures(Some(&car(12))),
+        1,
+        "a whole night for two hours' charge"
+    );
+    assert_eq!(futures(Some(&car(3))), 3);
 
     // And the default is the median, because every figure in this workspace is
     // calibrated against it.
@@ -734,11 +749,10 @@ async fn a_house_nobody_measures_the_temperature_of_is_not_pre_heated() {
 
 #[tokio::test]
 async fn a_measured_house_is_planned_rather_than_left_to_its_own_thermostat() {
-    // The lever a thermal model exists for. Until this was wired the planner
-    // passed `heat_pump: None` unconditionally — every household's heating was
-    // its own thermostat's business, and the RC model, the COP curve, the
-    // comfort band and the minimum-runtime rows were exercised only by the
-    // simulator.
+    // The lever a thermal model exists for: without a `heat_pump` in the
+    // problem, heating is the thermostat's business and the RC model, the COP
+    // curve, the comfort band and the minimum-runtime rows are exercised only
+    // by the simulator.
     let (registry, household) = registry_with_a_house_at(Some(21.0));
     let plan = plan_with(registry, &household)
         .await

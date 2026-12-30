@@ -103,11 +103,11 @@ impl RuleSet {
     }
 
     /// The day these rules take effect, `[MiSpeL Tenor 8]` — `metering`'s
-    /// [`mg::WIRKSAM_AB`], held there to the Amtsblatt notice.
+    /// [`mg::EFFECTIVE_FROM`], held there to the Amtsblatt notice.
     #[must_use]
     pub fn effective_from(self) -> Date {
         match self {
-            RuleSet::Festlegung20261001 => from_civil(mg::WIRKSAM_AB),
+            RuleSet::Festlegung20261001 => from_civil(mg::EFFECTIVE_FROM),
         }
     }
 
@@ -122,7 +122,7 @@ impl RuleSet {
     #[must_use]
     pub fn consent_required_until(self) -> Option<Date> {
         match self {
-            RuleSet::Festlegung20261001 => Some(from_civil(mg::EINVERSTAENDNIS_BIS)),
+            RuleSet::Festlegung20261001 => Some(from_civil(mg::CONSENT_UNTIL)),
         }
     }
 
@@ -143,7 +143,7 @@ impl RuleSet {
                 },
             )
             .ok()
-            .map(|g| from_civil(g.ab)),
+            .map(|g| from_civil(g.from)),
         }
     }
 }
@@ -993,8 +993,8 @@ pub fn pauschal_period(
                 .map_err(|_| MispelError::Metering(format!("{year} is outside the calendar")))?,
         ),
         PauschalPeriod::Rumpfjahr { first, last } => mp::Zeitraum::Rumpfjahr {
-            erster_tag: to_civil(first),
-            letzter_tag: to_civil(last),
+            first_day: to_civil(first),
+            last_day: to_civil(last),
         },
     };
     let jahr = mp::Pauschaloption {
@@ -1013,8 +1013,8 @@ pub fn pauschal_period(
     // states them; `kalenderjahr` holds the whole year's.
     let (support_cap, indifference_band, settlement_threshold) = (jahr.p1, jahr.p3, jahr.p4);
     let rumpfjahr = jahr.rumpfjahr.as_ref().map(|r| RumpfjahrDays {
-        first: from_civil(r.erster_tag),
-        last: from_civil(r.letzter_tag),
+        first: from_civil(r.first_day),
+        last: from_civil(r.last_day),
         days: r.tr,
         summer_days: r.trs,
     });

@@ -39,7 +39,7 @@ Many hybrid inverters measure the roof, the battery and the grid connection, but
 | `kostal-plenticore` | Inverters that name themselves KOSTAL PLENTICORE | Grid connection, PV, battery | Manual |
 | `sungrow-sh` | Sungrow SH and MG residential hybrid inverters | Grid connection, PV, battery | Manual |
 
-**Manual** means the registers come from the manufacturer's document and no real device has been recorded yet. **Recorded** means the profile also reproduces the values of a real device. Either way, compare the first readings with the inverter's display.
+**Manual** means the registers come from the manufacturer's document and are not checked against a recorded device. **Recorded** means the profile also reproduces the values of a real device. Either way, compare the first readings with the inverter's display.
 
 1. List the profiles and read the device once:
 
@@ -204,14 +204,14 @@ EEBUS is the protocol German § 14a control boxes and many appliances use. Its S
 
 | Driver | Peer | Use cases | What the gateway does |
 |---|---|---|---|
-| `eebus-lpc` | Steuerbox | LPC | Accepts the SHIP connection from the paired box, records reduction, acknowledgement and heartbeat, and passes the limit to the guard |
+| `eebus-lpc` | Steuerbox | LPC, LPP, MGCP | Accepts the SHIP connection from the paired box, reports the connection's power to it, records reduction, acknowledgement and heartbeat, and passes the limit to the guard |
 | `eebus-ev` | Charge point | EVCC, EVSOC | Reads connection, state of charge and capacity. Charging commands need a separate actuator driver. |
 | `eebus-dhw` | Hot-water circuit | MDT, CDSF | Reads tank temperature and can request a one-time load |
-| `eebus-heat-pump` | Heat pump | OHPCF, MRT, MOT | Starts and stops the compressor; reads room and outdoor temperatures |
+| `eebus-heat-pump` | Heat pump | LPC, OHPCF, MRT, MOT | Passes the § 14a limit to the unit and records its confirmation; starts and stops the compressor; reads room and outdoor temperatures |
 
 For appliances, the gateway dials the appliance's SHIP endpoint (port 4712 by convention) and accepts only the SKI configured in `ski`. Open **Setup** to check the last Steuerbox heartbeat. How limits, heartbeats and the failsafe interact is described in [the EEBUS limitation machine](@/docs/grid-rules.md#the-eebus-limitation-machine).
 
-The gateway's TLS offers the ECDHE-ECDSA suites with AES-GCM and ChaCha20-Poly1305. It does not offer `TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256`, the suite SHIP marks as mandatory, because the TLS library it uses implements no CBC suite. A box or appliance that offers that suite alone gets no session: the TLS handshake fails for lack of a common cipher suite. [Interoperability](@/docs/interop.md#jeebus-results) records one such peer.
+The gateway's TLS offers the ECDHE-ECDSA suites with AES-GCM and ChaCha20-Poly1305 first, and last `TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256`, the one suite SHIP mandates. A box or appliance that offers only that suite connects too; [Interoperability](@/docs/interop.md#jeebus-results) records one.
 
 ## Commission an industrial OPC UA meter
 

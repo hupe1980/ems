@@ -14,9 +14,7 @@ rust-version.workspace = true
 ems-core    = { workspace = true, features = ["serde"] }
 ems-service = { workspace = true }
 
-# The runtime whose journal is the plan of record. `redb` is the embedded store
-# a single instance uses; `manifest` is what makes a specialist that needs a
-# model a reviewable file rather than a builder call.
+# Journaled runtime for the specialists, with the embedded redb store.
 agentplane   = { workspace = true }
 
 anyhow       = { workspace = true }
@@ -37,13 +35,8 @@ tokio        = { workspace = true, features = ["rt-multi-thread", "macros", "sig
 tracing      = { workspace = true }
 
 [dev-dependencies]
-# **The fleet view this daemon reads, in the end-to-end test only.**
-#
-# `tests/review.rs` builds the days a box would report, folds them with `obsd`'s
-# own `Fleet::summarise` and runs the specialists on the result — so the test
-# covers the whole chain rather than a `Summary` assembled by hand here, which
-# could drift from the one `obsd` actually produces. A dev-dependency, so the two
-# daemons stay separate deployables: nothing in `src/` may name it.
+# The end-to-end test folds days with obsd's own `Fleet::summarise`. Never used
+# in `src/`.
 obsd  = { path = "../obsd" }
 toml  = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

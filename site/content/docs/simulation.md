@@ -1,9 +1,10 @@
 +++
 title = "Simulation and meter replay"
-description = "Test the ems energy manager without hardware: simulate a household, split a § 14a limit across a rented building's heat pump and wallboxes, and replay OCPP, OpenADR and community shares."
+description = "Test the ems energy manager without hardware: simulate a household, split a § 14a limit across a rented building, and replay OCPP and OpenADR."
 weight = 12
 
 [extra]
+meta_title = "Simulate a home energy manager without hardware"
 group = "Integration and operations"
 +++
 
@@ -18,6 +19,7 @@ You can test every part of ems without hardware. Reference days run the real gua
 | Does the gateway work against real protocols? | `cargo run -p hemsd --features house -- house --run` | [Virtual house](#run-the-virtual-house) |
 | Is a hot-water, heating or charging goal met at the meter? | `hemsd thermal-trial`, `winter-day`, `ev-departure` | [Household trials](#check-a-winter-hot-water-target) |
 | How does the planner score on a published benchmark? | `hemsd benchmark` | [Benchmark](#replay-a-benchmark-scenario) |
+| How good is the load forecast on real homes? | `hemsd forecast-score` | [Metered homes](#score-the-forecast-on-metered-homes) |
 | Did a building's chargers follow a reduction? | `cargo run -p bemsd -- demo` | [Building handover](#replay-a-building-handover) |
 | How does a rented building share a § 14a limit? | `cargo run -p bemsd -- building` | [Rented building](#control-a-rented-building) |
 | How do community allocation keys differ? | `cargo run -p bemsd -- community` | [Community](#compare-community-allocations) |
@@ -43,31 +45,35 @@ A reference day simulates one day through the whole control stack: the planner p
 ```text
   2026-01-15 — with a § 14a reduction
 
-  produced                                  7.5 kWh
+  produced                                  8.6 kWh
   household consumption                    11.0 kWh
   charged into the car                     21.7 kWh
   heat pump                                21.6 kWh
-  battery throughput                       14.9 kWh
-  imported                                 51.2 kWh
-  self-sufficiency                             12 %
+  battery throughput                       14.4 kWh
+  imported                                 50.5 kWh
+  self-sufficiency                             14 %
 
-  electricity bill                          20.00 €
-  battery life spent                         0.59 €
-  comfort given up                           0.28 €
-  cost of the day                           21.49 €
-  without optimisation                      22.60 €
-  saved                                      1.11 €
-  …of it on the bill                         1.23 €
+  electricity bill                          19.70 €
+  battery life spent                         0.57 €
+  comfort given up                           0.25 €
+  cost of the day                           20.52 €
+  without optimisation                      22.77 €
+  saved                                      2.25 €
+  …of it on the bill                         0.91 €
 
   § 14a limit in force                       90 min
   …against a minimum of                     10.5 kW
-  …covered by the store                     1.5 kWh
+  …covered by the store                     1.3 kWh
   § 14a limit respected                         yes
   § 9 EEG ceiling respected                     yes
 
-  production forecast, CRPS          177 W (83 % of 30 lit)
-  load forecast, CRPS                18 W (84 % covered)
+  production forecast, CRPS          205 W (83 % of 30 lit)
+  load forecast, CRPS                23 W (81 % covered)
 ```
+
+`without optimisation` is the same house on the same day with nobody planning. Its battery stores only surplus sun, its wallbox charges as soon as it can, and its heat pump follows a thermostat. A household whose wallbox already charges from surplus sun has less to gain.
+
+Both households are charged for what they take out of the battery, the hot-water tank and the walls by midnight, and credited for what they leave in them, at the cheapest price of the day. Otherwise a house that cools down overnight would look cheap. One day is one weather: over twenty January weathers, `hemsd backtest --day winter --days 20` prints a saving of 1.33 € a day, between 0.13 € and 2.40 €.
 
 Add `--json` for a machine-readable report, or `--cold-start` to rehearse the first day after installation: the report then shows where the initial load estimate came from and how much of the day relies on it.
 
@@ -289,13 +295,38 @@ Results for the benchmark's 2024 California house, 10 kWp with 20 kWh of storage
 
 The causal planner earns 94 % of what perfect foresight earns. Part of that trades self-sufficiency for money: the tariff pays 26 for an evening export and charges 12 for a night import, so ems buys at night and sells at the peak. Two mechanisms keep it close to the bound: each re-plan corrects the PV forecast with the [clear-sky index of the last hour](@/docs/forecasting.md#solar-production-and-roof-performance), and the arbiter [holds a battery to the plan's grid figure](@/docs/architecture.md#the-arbiter), so a wrong forecast is not paid for at the peak.
 
-A year takes about six minutes per ems row. `--replan 15m` follows the plan more closely and takes four times as long; `--from` and `--days` shorten the span. `--dispatch ems.csv` writes the ems row's battery, PV, import, export and state of charge for every quarter hour, in the input's own timestamps, so any evaluator can recompute the figures. Add `--json` for a machine-readable report.
+A year takes about six minutes per ems row. `--replan 15m` follows the plan more closely and takes four times as long; `--from` and `--days` shorten the span. `--dispatch ems.csv` writes the ems row's battery, PV, import, export and state of charge for every quarter hour, in the input's own timestamps, so any evaluator can recompute the figures; with `--perfect-foresight` the bound's dispatch goes to `ems.bound.csv` beside it. `--feed-in-limit 6` holds every row to 6 kW at the connection point. Add `--json` for a machine-readable report.
 
 ### Household forecast score
 
 Under the costs, the report scores the household load forecast on its own: what the planner uses, beside three baselines from [`probcast`](https://docs.rs/probcast) (the same quarter hour two days or one week earlier, and the last 28 days). Each forecasts the next day at 14:00, and only days all four could forecast count. The weighted interval score (WIS) rates the whole 10–90 % band, the mean absolute error (MAE) its median, and "in band" says how often the household stayed inside, which should be 80 %.
 
-The report names a baseline that beats ems. It needs more than a week of data, and it says so when a load series repeats itself every week, as the California file does: last week's value is then exact, and the comparison means nothing for a real household. Use your own meter's CSV to test the forecast.
+The report names a baseline that beats ems. It needs more than a week of data, and it says so when a load series repeats itself every week, as the California file does: last week's value is then exact, and the comparison means nothing for a real household.
+
+### Score the forecast on metered homes
+
+`hemsd forecast-score` scores the same forecasts on metered homes, one CSV per home:
+
+```sh
+hemsd forecast-score home-a.csv home-b.csv
+```
+
+```csv
+time,load_w
+2026-01-01T00:00:00+01:00,214
+2026-01-01T00:15:00+01:00,198
+```
+
+`time` is RFC 3339 and `load_w` the mean power of the quarter hour, left empty where nothing was metered. Each row of the report compares ems with the best baseline of that home and says what a gateway there would plan with: its own profile, or the last four days alone. A closing line asks the question without hindsight: the forecast chosen once for all homes on the first half of the days, scored on the second half.
+
+The table shows the household meters of [WPuQ](https://doi.org/10.5281/zenodo.5642902), single-family homes in Lower Saxony (CC BY 4.0), without the four homes whose meter sits behind a PV system and without homes metered for less than 40 % of the year. The model was chosen on 2019; 2020 is the check.
+
+| Year | Homes | ems beats the best baseline | WIS against the best baseline | WIS against the 28-day climatology, second half of the year |
+|---|---|---|---|---|
+| 2019 | 32 | 28 | 0.976 | 0.981 |
+| 2020 | 29 | 27 | 0.983 | 0.983 |
+
+The best baseline is picked per home in hindsight, which no gateway could do. Where ems loses to it, it loses by about 2 % at most.
 
 ### How the replay reads the files
 

@@ -118,9 +118,8 @@ impl Obsd {
     /// # Errors
     /// [`ems_service::HttpError`] where the client cannot be built, or where
     /// `endpoint` would carry this daemon's **credential** across a network in
-    /// the clear. That second check is the one this daemon was missing: the
-    /// token it presents holds `hems.fleet.read`, which reads every household in
-    /// the tenant, and it was being sent to whatever scheme was configured.
+    /// the clear. The token reads every household in the tenant, so plain
+    /// `http` is refused.
     pub fn new(
         endpoint: impl Into<String>,
         token: impl Into<String>,

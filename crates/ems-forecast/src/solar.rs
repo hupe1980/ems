@@ -12,12 +12,9 @@
 //!   ([`renewables::sun::position_during`]). In the slot that holds sunrise or
 //!   sunset, the sun stands in the middle of the sunlit minutes and carries the
 //!   sunlit share, so a slot mean is neither lost nor smeared.
-//! - **Split** of the global irradiance into beam and diffuse: Erbs on the
-//!   clearness index, so an overcast winter noon is diffuse and a clear one is
-//!   mostly beam. Engerer2 would read the distance from the clear sky as well,
-//!   but it needs a site clear sky with turbidity, which a box does not have.
-//!   Fed the Haurwitz envelope instead, it reads a uniformly dimmed winter sky
-//!   as too much beam.
+//! - **Split** of the global irradiance into beam and diffuse: DIRINT, from the
+//!   clearness index and how steady it is from slot to slot. Engerer2 needs a
+//!   site clear sky with turbidity, which a box does not have.
 //! - **Transposition** onto each plane: Perez, with a physical incidence-angle
 //!   modifier.
 //! - **Cell temperature**: Faiman.
@@ -68,6 +65,9 @@ const INVERTER_NOMINAL_EFFICIENCY: f64 = 0.96;
 /// inverter, which is more than one plant.
 pub const MAX_PLANES: usize = 4;
 
+/// The slots in an hour.
+const HOUR: i64 = 4;
+
 /// The sun over `at` during `slot`: the mean over the quarter hour.
 ///
 /// An invalid location (a latitude past the poles, a NaN) puts the sun down,
@@ -91,29 +91,88 @@ pub fn clear_sky_ghi(sun: SunPosition) -> f64 {
     irradiance::clear_sky_haurwitz(sun) * sun.sunlit_fraction.clamp(0.0, 1.0)
 }
 
-/// Irradiance on a vertical façade, W/m², as a slot mean: the input
-/// [`ems_core::thermal::Rc2::free_heat_kw`] wants. `azimuth_deg` is the
-/// façade's own, clockwise from north; 180 faces south.
+/// The light over one slot: what a roof and a window both turn into energy.
 ///
-/// The façade is vertical rather than horizontal because the season changes the
-/// ratio between them. At 52° north a vertical south plane sees about 1.6 times
-/// the horizontal irradiance at a December noon and about half of it at a June
-/// one. An aperture fitted against the horizontal would therefore be a
-/// different constant in every season.
-///
-/// It uses the same split and the same transposition as [`PvPlant::ac_power`],
-/// so the building and the roof agree on how much sun there is.
-#[must_use]
-pub fn window_irradiance(sun: SunPosition, ghi: f64, azimuth_deg: f64) -> f64 {
-    let f = sun.sunlit_fraction.clamp(0.0, 1.0);
-    if !sun.is_up() || f <= 0.0 || ghi.is_nan() || ghi <= 0.0 {
-        return 0.0;
+/// Weather services give one number, the global horizontal irradiance. What a
+/// tilted plane gets depends on how much of it is beam, and the split is made
+/// once, here, so the building and the roof agree on how much sun there is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sunlight {
+    sun: SunPosition,
+    ghi: f64,
+    /// How unsteady the sky is around the slot. It splits the light more closely
+    /// and may be unknown.
+    stability: Option<f64>,
+}
+
+impl Sunlight {
+    /// `ghi` (W/m², a slot mean) under `sun`, which is [`sun_position`] for the
+    /// same slot, with nothing known of the hours around it.
+    #[must_use]
+    pub fn new(sun: SunPosition, ghi: f64) -> Self {
+        Self {
+            sun,
+            ghi,
+            stability: None,
+        }
     }
-    let Ok(facade) = Surface::new(90.0, azimuth_deg.rem_euclid(360.0)) else {
-        return 0.0;
-    };
-    let components = irradiance::erbs(ghi / f, sun);
-    irradiance::perez(components, sun, facade, GROUND_ALBEDO).total() * f
+
+    /// The light over `at` in `slot` where `cloud` (0 to 1) takes its share of a
+    /// clear sky for the hours around it.
+    #[must_use]
+    pub fn under_cloud(at: GeoPoint, slot: Slot, cloud: f64) -> Self {
+        let let_through = 1.0 - cloud.clamp(0.0, 1.0);
+        let sky = |slot| {
+            let sun = sun_position(at, slot);
+            Self::new(sun, clear_sky_ghi(sun) * let_through)
+        };
+        sky(slot).between(Some(sky(slot.offset(-HOUR))), Some(sky(slot.offset(HOUR))))
+    }
+
+    /// The same light, told what the sky is an hour before and after it.
+    ///
+    /// An hour, because the split was fitted on hourly values, and the quarter
+    /// hours of an hourly run differ by interpolation only.
+    #[must_use]
+    pub fn between(mut self, before: Option<Self>, after: Option<Self>) -> Self {
+        let value = |light: Self| (light.ghi, light.sun);
+        self.stability =
+            irradiance::stability_index(value(self), before.map(value), after.map(value));
+        self
+    }
+
+    /// The global horizontal irradiance, W/m².
+    #[must_use]
+    pub const fn ghi(&self) -> f64 {
+        self.ghi
+    }
+
+    /// Irradiance on a vertical façade, W/m², as a slot mean: the input
+    /// [`ems_core::thermal::Rc2::free_heat_kw`] wants. `azimuth_deg` is the
+    /// façade's own, clockwise from north; 180 faces south.
+    ///
+    /// The façade is vertical rather than horizontal because the season changes
+    /// the ratio between them. At 52° north a vertical south plane sees about 1.6
+    /// times the horizontal irradiance at a December noon and about half of it at
+    /// a June one. An aperture fitted against the horizontal would therefore be a
+    /// different constant in every season.
+    #[must_use]
+    pub fn on_facade(&self, azimuth_deg: f64) -> f64 {
+        let f = self.sun.sunlit_fraction.clamp(0.0, 1.0);
+        if !self.sun.is_up() || f <= 0.0 || self.ghi.is_nan() || self.ghi <= 0.0 {
+            return 0.0;
+        }
+        let Ok(facade) = Surface::new(90.0, azimuth_deg.rem_euclid(360.0)) else {
+            return 0.0;
+        };
+        let components = irradiance::dirint(self.ghi / f, self.sun, self.stability);
+        let total = irradiance::perez(components, self.sun, facade, GROUND_ALBEDO).total() * f;
+        if total.is_finite() {
+            total.max(0.0)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// One plane of modules: its DC rating and which way it faces.
@@ -269,23 +328,23 @@ impl PvPlant {
             .collect()
     }
 
-    /// AC power for a slot-mean global horizontal irradiance `ghi` (W/m²) and air
-    /// temperature, as a **negative** value in the load convention.
-    ///
-    /// `sun` comes from [`sun_position`] for the same slot. The result is the
-    /// slot's mean power, the sunlit share included.
+    /// AC power for the light over a slot and an air temperature, as a
+    /// **negative** value in the load convention. The result is the slot's mean
+    /// power, the sunlit share included.
     #[must_use]
-    pub fn ac_power(&self, sun: SunPosition, ghi: f64, ambient_c: f64) -> Power {
-        if self.count == 0 || ghi.is_nan() || ghi <= 0.0 {
+    pub fn ac_power(&self, light: Sunlight, ambient_c: f64) -> Power {
+        if self.count == 0 || light.ghi.is_nan() || light.ghi <= 0.0 {
             return Power::ZERO;
         }
         // Both were validated when the plant was built.
         let (Ok(arrays), Ok(inverter)) = (self.arrays(), self.inverter()) else {
             return Power::ZERO;
         };
-        let weather = Weather::from_ghi(ghi, ambient_c, ASSUMED_WIND_M_S);
-        let watts = System::<MAX_PLANES>::from_slice(&arrays, inverter)
-            .map_or(0.0, |system| system.ac_power(sun, weather, Grade::Forecast));
+        let weather = Weather::from_ghi(light.ghi, ambient_c, ASSUMED_WIND_M_S)
+            .with_stability(light.stability);
+        let watts = System::<MAX_PLANES>::from_slice(&arrays, inverter).map_or(0.0, |system| {
+            system.ac_power(light.sun, weather, Grade::Forecast)
+        });
         if watts.is_finite() && watts > 0.0 {
             -Power::new(watts)
         } else {
@@ -296,8 +355,7 @@ impl PvPlant {
     /// Expected production in `slot` under a clear sky, load convention.
     #[must_use]
     pub fn clear_sky_power(&self, at: GeoPoint, slot: Slot, ambient_c: f64) -> Power {
-        let sun = sun_position(at, slot);
-        self.ac_power(sun, clear_sky_ghi(sun), ambient_c)
+        self.ac_power(Sunlight::under_cloud(at, slot, 0.0), ambient_c)
     }
 }
 
@@ -555,8 +613,10 @@ mod tests {
         let sun = sun_position(BERLIN, noon);
         let flat = PvPlant::single(kw(10.0), kw(10.0), 0.0, 180.0).unwrap();
         let overcast = clear_sky_ghi(sun) * 0.15;
-        let tilted = south(10.0, 10.0).ac_power(sun, overcast, 2.0).outflow();
-        let level = flat.ac_power(sun, overcast, 2.0).outflow();
+        let tilted = south(10.0, 10.0)
+            .ac_power(Sunlight::new(sun, overcast), 2.0)
+            .outflow();
+        let level = flat.ac_power(Sunlight::new(sun, overcast), 2.0).outflow();
         assert!(
             tilted < level * 1.15,
             "overcast: tilted {tilted}, flat {level}"
@@ -575,8 +635,10 @@ mod tests {
         let sun = sun_position(BERLIN, noon);
         let flat = PvPlant::single(kw(10.0), kw(10.0), 0.0, 180.0).unwrap();
         let ghi = clear_sky_ghi(sun);
-        let tilted = south(10.0, 10.0).ac_power(sun, ghi, 2.0).outflow();
-        let level = flat.ac_power(sun, ghi, 2.0).outflow();
+        let tilted = south(10.0, 10.0)
+            .ac_power(Sunlight::new(sun, ghi), 2.0)
+            .outflow();
+        let level = flat.ac_power(Sunlight::new(sun, ghi), 2.0).outflow();
         let beam_ratio =
             sun::cos_incidence(sun, Surface::new(35.0, 180.0).unwrap()) / sun.cos_zenith();
         let gain = tilted.get() / level.get();
@@ -590,8 +652,14 @@ mod tests {
     fn a_trickle_of_light_does_not_become_alternating_current() {
         let noon = slot(datetime!(2026-06-21 11:00:00 UTC));
         let sun = sun_position(BERLIN, noon);
-        assert_eq!(south(10.0, 10.0).ac_power(sun, 0.4, 10.0), Power::ZERO);
-        assert_eq!(south(10.0, 10.0).ac_power(sun, f64::NAN, 10.0), Power::ZERO);
+        assert_eq!(
+            south(10.0, 10.0).ac_power(Sunlight::new(sun, 0.4), 10.0),
+            Power::ZERO
+        );
+        assert_eq!(
+            south(10.0, 10.0).ac_power(Sunlight::new(sun, f64::NAN), 10.0),
+            Power::ZERO
+        );
     }
 
     #[test]
@@ -602,16 +670,38 @@ mod tests {
         ] {
             let sun = sun_position(BERLIN, slot(when));
             let ghi = clear_sky_ghi(sun);
-            let window = window_irradiance(sun, ghi, 180.0);
+            let window = Sunlight::new(sun, ghi).on_facade(180.0);
             assert_eq!(window > ghi, gains, "{when}: window {window}, ground {ghi}");
         }
         let night = sun_position(BERLIN, slot(datetime!(2026-12-21 22:00:00 UTC)));
-        assert_eq!(window_irradiance(night, 100.0, 180.0), 0.0);
+        assert_eq!(Sunlight::new(night, 100.0).on_facade(180.0), 0.0);
         // A façade facing "−90" is a west one.
         let sun = sun_position(BERLIN, slot(datetime!(2026-06-21 15:00:00 UTC)));
         assert_eq!(
-            window_irradiance(sun, 500.0, -90.0),
-            window_irradiance(sun, 500.0, 270.0)
+            Sunlight::new(sun, 500.0).on_facade(-90.0),
+            Sunlight::new(sun, 500.0).on_facade(270.0)
         );
+    }
+
+    /// Otherwise a house's rooms and modules disagree about the sun.
+    #[test]
+    fn a_window_and_a_module_on_the_same_facade_see_the_same_light() {
+        let facade =
+            PvPlant::single(Power::from_kw(1.0), Power::from_kw(2.0), 90.0, 180.0).unwrap();
+        for when in [
+            datetime!(2026-01-15 11:00:00 UTC),
+            datetime!(2026-04-15 09:00:00 UTC),
+            datetime!(2026-06-21 11:00:00 UTC),
+        ] {
+            for cloud in [0.0, 0.5] {
+                let light = Sunlight::under_cloud(BERLIN, slot(when), cloud);
+                let window = light.on_facade(180.0);
+                let modules = facade.ac_power(light, 25.0).outflow().get();
+                // A kilowatt of modules gives a watt per W/m² less its losses,
+                // which are about the same whatever the sky.
+                let ratio = modules / window;
+                assert!((0.70..0.95).contains(&ratio), "{when}, {cloud}: {ratio}");
+            }
+        }
     }
 }

@@ -944,12 +944,10 @@ mod tests {
     /// The inverter obeys a ceiling in the same *time* however often it is
     /// asked.
     ///
-    /// The defect this pins: the ramp used to close a fixed fraction of the gap
-    /// per call, so the machine's speed was a property of the caller's cadence.
-    /// The reference days run once a minute and a constant calibrated for a
-    /// one-second box therefore simulated an inverter four minutes behind every
-    /// feed-in limit — which put the `capped` day's quarter-hour register at
-    /// 12,06 kW against a 12,00 kW § 9 EEG ceiling.
+    /// A ramp that closes a fixed fraction of the gap per call makes the machine's
+    /// speed a property of the caller's cadence. The reference days run once a
+    /// minute, so a constant meant for one second would simulate an inverter four
+    /// minutes behind every feed-in limit.
     #[test]
     fn the_inverters_lag_is_a_time_and_not_a_number_of_ticks() {
         let available = Power::from_kw(10.0);

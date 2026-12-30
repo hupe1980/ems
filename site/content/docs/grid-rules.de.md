@@ -1,6 +1,6 @@
 +++
 title = "Deutsche Netzregeln"
-description = "Wie ems die Dimmung nach § 14a EnWG und die Einspeisebegrenzung nach § 9 EEG (50 % ab 2027) anwendet, negative Stunden nach § 51 EEG bepreist und MiSpeL und § 42c abbildet."
+description = "Wie ems die Dimmung nach § 14a EnWG und die Einspeisebegrenzung nach § 9 EEG anwendet, negative Preise nach § 51 EEG bepreist und MiSpeL und § 42c abbildet."
 weight = 6
 
 [extra]
@@ -12,7 +12,7 @@ ems setzt die deutschen Netzregeln für einen Haushalt in seinem Wächter durch,
 
 ## § 14a EnWG: welche Geräte, und wie weit herunter {#ss-14a-enwg-which-devices-and-how-far-down}
 
-§ 14a EnWG erlaubt dem Netzbetreiber, steuerbare Verbraucher zu reduzieren, wenn das örtliche Netz überlastet ist; im Gegenzug zahlt der Haushalt ein geringeres Netzentgelt (Modul 1, 2 oder 3). Eine private Wallbox, eine Wärmepumpe einschließlich ihrer Zusatzheizungen, eine Raumkühlung oder ein Batteriespeicher, der aus dem Netz lädt, gilt als steuerbare Verbrauchseinrichtung (SteuVE), wenn ihre Anschlussleistung mehr als 4,2 kW beträgt [BK6-22-300 A1 2.4.1]. Kleinere Wärmepumpen oder Kühlgeräte derselben Kategorie hinter einem Anschluss werden addiert: Zwei Wärmepumpen mit je 3 kW zählen als ein Gerät mit 6 kW [BK6-22-300 A1 2.4.2]. Für Geräte, die vor 2024 in Betrieb genommen wurden, können Übergangsregeln gelten [BK6-22-300 A1 10]; melde sie mit `legacy_status` unter `[site.declared.waermepumpe]` an. [Hinweise und Festlegung der Bundesnetzagentur](https://www.bundesnetzagentur.de/DE/Vportal/Energie/SteuerbareVBE/start.html).
+§ 14a EnWG erlaubt dem Netzbetreiber, steuerbare Verbraucher zu reduzieren, wenn das örtliche Netz überlastet ist; im Gegenzug zahlt der Haushalt ein geringeres Netzentgelt (Modul 1, 2 oder 3). Eine private Wallbox, eine Wärmepumpe einschließlich ihrer Zusatzheizungen, eine Raumkühlung oder ein Batteriespeicher, der aus dem Netz lädt, gilt als steuerbare Verbrauchseinrichtung (SteuVE), wenn ihre Anschlussleistung mehr als 4,2 kW beträgt [BK6-22-300 A1 2.4.1]. Kleinere Wärmepumpen oder Kühlgeräte derselben Kategorie hinter einem Anschluss werden addiert: Zwei Wärmepumpen mit je 3 kW zählen als ein Gerät mit 6 kW [BK6-22-300 A1 2.4.2]. Die Bundesnetzagentur addiert [je Betreiber](https://www.bundesnetzagentur.de/DE/Vportal/Energie/SteuerbareVBE/artikel.html): Gib bei einem Gerät des Vermieters oder eines Contractors `operated_by` an, dann zählt es für sich. Für Geräte, die vor 2024 in Betrieb genommen wurden, können Übergangsregeln gelten [BK6-22-300 A1 10]; melde sie mit `legacy_status` unter `[site.declared.waermepumpe]` an. [Hinweise und Festlegung der Bundesnetzagentur](https://www.bundesnetzagentur.de/DE/Vportal/Energie/SteuerbareVBE/start.html).
 
 Bei Steuerung über einen Energiemanager darf der Netzbetreiber die gesamte Anlage auf eine Mindestleistung reduzieren, die der Haushalt nach Belieben auf seine Geräte verteilen darf. Die Mindestleistung hängt von der Zahl der steuerbaren Geräte und der installierten Wärmepumpen- und Kühlleistung ab [BK6-22-300 A1 4.5]:
 
@@ -37,7 +37,7 @@ Die Reduzierung begrenzt den Netzbezug, der den steuerbaren Geräten zuzurechnen
 
 Der Wächter rechnet eine Speicherentladung nur an, wenn sie gemessen, anhaltend und mit dem Befehl für diesen Takt vereinbar ist. Ein nicht erreichbares steuerbares Gerät kann trotzdem Leistung beziehen, also reserviert der Wächter dessen möglichen Bezug und kennzeichnet die Annahme. Eine nicht gemessene Last schafft nie Spielraum für Einspeisung. Sicherungen, Phasengrenzen und Einspeisebegrenzungen gelten durchgehend. [Wächter und gemeinsame Grenzen](@/docs/architecture.de.md#two-kinds-of-limit-and-the-difference-matters).
 
-Der Wächter prüft jede Grenze an den Zählern, nie an dem, was der Plan über das Haus annimmt. Ein Planer mit einer falschen Beobachtung kann verlangen, was er will; die Befehle halten die § 14a-Obergrenze und die Einspeisebegrenzung am gemessenen Netzanschlusspunkt trotzdem ein. Ein Prüfer, der den Zustand des Planers liest, bestätigt dessen Fehler ([Agreement Is Not Assurance, arXiv 2611.15363](https://arxiv.org/abs/2611.15363)); deshalb bricht `cargo xtask check-guard-inputs` den Build ab, sobald der Wächter einen Plan, eine Prognose oder einen Rat nennt.
+Der Wächter prüft jede Grenze an den Zählern, nie an dem, was der Plan über das Haus annimmt.
 
 ## Die EEBUS-Begrenzungsmaschine {#the-eebus-limitation-machine}
 
@@ -76,9 +76,12 @@ Das Inbetriebnahmedatum bestimmt das Recht, und die Anlage behält es (§ 100 EE
 | 2023 bis 24.02.2025 | Keine | – |
 | 25.02.2025 bis 2026 | 60 % | Ja |
 | Ab 2027, unter 20 kW | **50 %** | Ja |
+| Ab 2027, unter 20 kW, mit 20 kW oder mehr auf dem Gebäude | **60 %** | Ja |
 | Ab 2027, ab 20 kW | **50 %** | **Nein**, und auch die Direktvermarktung hebt sie nicht auf |
 
 Der Steuerbarkeitstest ist der erste erfolgreiche Test des Netzbetreibers, dass er die Anlage steuern kann. Der Einbau des Zählers genügt nicht: Setze `imsys_control_device = true` unter `[site.para9]` erst nach dem Test. Teilanlagen aus verschiedenen Jahren werden jede nach ihrer eigenen Regel begrenzt; Teilanlagen, die innerhalb von zwölf Monaten in Betrieb gehen, zählen für die 20-kW-Grenze als eine.
+
+Für die Leistungsstufen zählen auch Anlagen anderer Betreiber auf demselben Grundstück oder Gebäude, wenn sie innerhalb derselben zwölf Kalendermonate in Betrieb gegangen sind (§ 9 Abs. 3 S. 1). Für die dauerhaften 50 % zählen sie nicht, denn dort geht es um die Anlagen eines Betreibers (S. 5). Das Gateway kann sie nicht sehen. Trage ihre Summe deshalb als `others_kwp` unter `[site.para9]` ein, oder `0`, wenn es keine gibt. Bis dahin rechnet es nur mit den eigenen Anlagen und sagt das auf der Haushaltsseite und beim Start. Eine Anlage in der 20-kW-Stufe braucht außerdem eine Einrichtung, mit der der Netzbetreiber sie ferngesteuert reduzieren kann (§ 9 Abs. 2 S. 1 Nr. 2 lit. a).
 
 Drei Angaben unter `[site.para9]` ändern die Antwort: `legacy_70_percent` für eine auf 70 % begrenzte Anlage von vor 2023, `steckersolargeraet` für ein Steckersolargerät innerhalb beider Größengrenzen und `zero_feed_in`.
 

@@ -20,7 +20,7 @@ ems plans and controls batteries, EV chargers, heat pumps, hot water and PV with
 
 - **Guards the connection.** A deterministic guard enforces § 14a and § 9 EEG limits, fuses and device ratings on every control tick. Nothing a plan, forecast or fleet service says can widen it.
 - **Plans the day.** A quarter-hour optimiser schedules storage, charging and heating against prices, forecasts and deadlines, and replans as measurements change.
-- **Speaks the devices' protocols.** SunSpec over Modbus TCP and RTU, EEBUS LPC/LPP for the network operator's control box, S2, OCPP 1.6J, M-Bus heat meters, OPC UA meters and OpenADR 3.
+- **Speaks the devices' protocols.** SunSpec over Modbus TCP and RTU, EEBUS LPC/LPP for the network operator's control box and LPC for heat pumps, S2, OCPP 1.6J, M-Bus heat meters, OPC UA meters and OpenADR 3.
 - **Prices and proves.** Wholesale prices, grid fees, levies and taxes per quarter hour, and a two-year record of every § 14a limit and how the site responded.
 - **Runs a fleet.** Seven fleet services for prices, weather, enrolment, history, reporting, a household portal and an operator desk. An advisory agent can read and propose; it never sets a device.
 - **Tests other energy managers.** [`emstest`](tools/emstest/README.md) puts a simulated household and a § 14a control box on the wire for any HEMS, from pytest.
@@ -87,13 +87,13 @@ Build the documentation site with `just site-build` (Rust via rustup, Node, Pyth
 
 ## ✅ Quality
 
-1 744 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
+1 797 tests. `just ci` runs formatting, Clippy with warnings as errors, a purity
 check that keeps clocks and sockets out of the domain crates, the whole suite,
 the workspace guards, `cargo-deny` and the docs. Workspace guards include:
 
-- `check-citations` — 468 citations across five document families, all 468 of them against an index of primary sources.
-- `check-wire` — the 171 quantities and instants, each of which becomes money or evidence, say how they travel.
-- `check-deps-used` — 342 declared dependencies, every one reached from source.
+- `check-citations` — 476 citations across five document families, all 476 of them against an index of primary sources.
+- `check-wire` — the 172 quantities and instants, each of which becomes money or evidence, say how they travel.
+- `check-deps-used` — 343 declared dependencies, every one reached from source.
 - `check-actions` — every GitHub Action pinned by commit.
 
 Regulatory citations identify a decision, annex and clause, for example `[BK6-22-300 A1 4.5.2]`. The [threat model](THREAT_MODEL.md) describes trust boundaries and deployment assumptions; report vulnerabilities as [SECURITY.md](SECURITY.md) describes.

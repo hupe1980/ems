@@ -33,6 +33,7 @@
 //! number actually is, which is an average over that hour, and it is the same
 //! zero-order hold the planner already assumes about every other input it has.
 
+use crate::solar::Sunlight;
 use ems_core::prelude::{Horizon, Slot};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -133,12 +134,40 @@ impl WeatherSeries {
         array: &crate::PvPlant,
         location: ems_core::prelude::GeoPoint,
     ) -> Vec<(Slot, f64)> {
-        self.slots
+        self.light(location)
+            .into_iter()
+            .zip(&self.slots)
+            .map(|((slot, light), (_, point))| {
+                let power = array.ac_power(light, point.temperature_c);
+                (slot, power.outflow().get())
+            })
+            .collect()
+    }
+
+    /// The light in each slot of the run, for the roof and the windows alike.
+    #[must_use]
+    pub fn light(&self, location: ems_core::prelude::GeoPoint) -> Vec<(Slot, Sunlight)> {
+        let alone: Vec<_> = self
+            .slots
             .iter()
             .map(|(slot, point)| {
                 let sun = crate::solar::sun_position(location, *slot);
-                let power = array.ac_power(sun, point.ghi_w_per_m2, point.temperature_c);
-                (*slot, power.outflow().get())
+                (*slot, Sunlight::new(sun, point.ghi_w_per_m2))
+            })
+            .collect();
+        let at = |slot: Slot| {
+            alone
+                .binary_search_by(|(s, _)| s.cmp(&slot))
+                .ok()
+                .map(|i| alone[i].1)
+        };
+        alone
+            .iter()
+            .map(|(slot, light)| {
+                (
+                    *slot,
+                    light.between(at(slot.offset(-4)), at(slot.offset(4))),
+                )
             })
             .collect()
     }
@@ -162,21 +191,14 @@ impl WeatherSeries {
         location: ems_core::prelude::GeoPoint,
         facade_azimuth_deg: f64,
     ) -> Vec<f64> {
-        let by_slot: std::collections::BTreeMap<Slot, f64> = self
-            .slots
-            .iter()
-            .map(|(slot, point)| (*slot, point.ghi_w_per_m2))
-            .collect();
+        let by_slot: std::collections::BTreeMap<Slot, Sunlight> =
+            self.light(location).into_iter().collect();
         horizon
             .slots()
             .map(|slot| {
-                by_slot.get(&slot).map_or(0.0, |ghi| {
-                    crate::solar::window_irradiance(
-                        crate::solar::sun_position(location, slot),
-                        *ghi,
-                        facade_azimuth_deg,
-                    )
-                })
+                by_slot
+                    .get(&slot)
+                    .map_or(0.0, |light| light.on_facade(facade_azimuth_deg))
             })
             .collect()
     }
@@ -289,8 +311,8 @@ fn block_to_series(
     let temperature = column("temperature_2m")?;
     let cloud = column("cloud_cover")?;
 
-    let repeats = usize::from(minutes / 15).max(1);
-    let mut slots = Vec::with_capacity(seconds.len() * repeats);
+    let repeats = i64::from(minutes / 15).max(1);
+    let mut slots = Vec::new();
     for (i, unix) in seconds.iter().enumerate() {
         let Ok(instant) = OffsetDateTime::from_unix_timestamp(*unix) else {
             return Err(WeatherError::Malformed(format!("{unix} is not an instant")));
@@ -300,20 +322,21 @@ fn block_to_series(
         // slot with zero weather. Zero irradiance is a real forecast and a
         // missing one is not.
         let Some(ghi) = ghi[i] else { continue };
+        // Open-Meteo stamps a radiation with the *end* of the interval it is the
+        // mean of, and a temperature with the instant it holds at. So this row's
+        // irradiance belongs to the slots before its time, and the temperature
+        // and cloud they open with are the row before's.
+        let opening = i.saturating_sub(1);
+        let instantaneous =
+            |values: &Option<Vec<Option<f64>>>| values.as_ref().and_then(|v| v[opening].or(v[i]));
         let point = WeatherPoint {
             ghi_w_per_m2: ghi.max(0.0),
-            temperature_c: temperature
-                .as_ref()
-                .and_then(|t| t[i])
-                .unwrap_or(DEFAULT_TEMPERATURE_C),
-            cloud_cover: cloud
-                .as_ref()
-                .and_then(|c| c[i])
-                .map(|percent| (percent / 100.0).clamp(0.0, 1.0)),
+            temperature_c: instantaneous(&temperature).unwrap_or(DEFAULT_TEMPERATURE_C),
+            cloud_cover: instantaneous(&cloud).map(|percent| (percent / 100.0).clamp(0.0, 1.0)),
         };
-        let first = Slot::containing(instant);
-        for step in 0..repeats {
-            slots.push((first.offset(i64::try_from(step).unwrap_or(0)), point));
+        let end = Slot::containing(instant);
+        for step in (1..=repeats).rev() {
+            slots.push((end.offset(-step), point));
         }
     }
 
@@ -356,9 +379,13 @@ mod tests {
         let series = open_meteo(&minutely(&[(800.0, 24.0), (750.0, 24.5)])).unwrap();
         assert_eq!(series.len(), 2);
         assert_eq!(series.published_minutes, 15);
+        // Stamped with the end of what it averages: 750 W/m² at 12:15 is the
+        // sun between 12:00 and 12:15, which opens at 12:00's temperature.
         let point = series.at(Slot::containing(NOON)).unwrap();
-        assert!((point.ghi_w_per_m2 - 800.0).abs() < 1e-9);
+        assert!((point.ghi_w_per_m2 - 750.0).abs() < 1e-9);
         assert!((point.temperature_c - 24.0).abs() < 1e-9);
+        let before = series.at(Slot::containing(NOON).prev()).unwrap();
+        assert!((before.ghi_w_per_m2 - 800.0).abs() < 1e-9);
     }
 
     #[test]
@@ -376,14 +403,15 @@ mod tests {
         assert_eq!(series.published_minutes, 60);
         for step in 0..4 {
             let point = series.at(Slot::containing(NOON).offset(step)).unwrap();
-            assert!((point.ghi_w_per_m2 - 400.0).abs() < 1e-9, "slot {step}");
+            assert!((point.ghi_w_per_m2 - 500.0).abs() < 1e-9, "slot {step}");
+            assert!((point.temperature_c - 18.0).abs() < 1e-9, "slot {step}");
         }
         assert!(
             (series
-                .at(Slot::containing(NOON).offset(4))
+                .at(Slot::containing(NOON).offset(-4))
                 .unwrap()
                 .ghi_w_per_m2
-                - 500.0)
+                - 400.0)
                 .abs()
                 < 1e-9
         );
@@ -456,7 +484,7 @@ mod tests {
         );
         let series = open_meteo(&body).unwrap();
         assert_eq!(series.len(), 1);
-        assert_eq!(series.at(Slot::containing(NOON).offset(1)), None);
+        assert_eq!(series.at(Slot::containing(NOON)), None);
     }
 
     #[test]
@@ -477,7 +505,7 @@ mod tests {
         );
         let point = open_meteo(&body)
             .unwrap()
-            .at(Slot::containing(NOON))
+            .at(Slot::containing(NOON).prev())
             .unwrap();
         assert!((point.cloud_cover.unwrap() - 0.85).abs() < 1e-9);
         assert!(
@@ -503,7 +531,11 @@ mod tests {
         assert_eq!(production.len(), 2);
         assert!(production[0].1 > 3000.0, "midsummer noon: {production:?}");
         assert_eq!(production[1].1, 0.0, "no irradiance, no production");
-        assert_eq!(series.outdoor_c(), vec![25.0, 12.0]);
+        assert_eq!(
+            series.outdoor_c(),
+            vec![25.0, 25.0],
+            "what each slot opens at"
+        );
     }
 
     #[test]
@@ -613,14 +645,12 @@ mod modelled_production_tests {
 
     /// **The path a box on a wall runs, scored rather than merely exercised.**
     ///
-    /// This is the seam that hid a 2,7× error for months.
     /// `modelled_production` is what a real household's plan is built on — a
     /// global horizontal irradiance from `forecastd`, transposed onto this roof
     /// — and every reference day takes the *other* path, `clear_sky_power`
-    /// scaled by a cloud fraction. So the whole suite exercised the one call
-    /// site where the old constant's premise happened to hold, and
-    /// `planned_house.rs` runs this one with a synthetic bell whose own comment
-    /// says "the planner does not need it to be right".
+    /// scaled by a cloud fraction. `planned_house.rs` runs this one with a
+    /// synthetic bell whose own comment says "the planner does not need it to
+    /// be right".
     ///
     /// The bound is physical rather than a fitted number. Whatever the sky is
     /// doing, a module cannot convert more than the light that reaches its
@@ -646,13 +676,12 @@ mod modelled_production_tests {
         let horizontal = produced(&laid_flat(&array), &series);
         // Under a solid overcast there is almost no beam to project, so the
         // plane is worth about what the horizontal is worth: the sky-view
-        // fraction of the diffuse (0,91 at 35°), plus a little off the ground,
-        // plus the percent or two of beam the split still allows at `kt = 0,1`
-        // magnified by a low winter sun. The constant this replaced put it at
-        // **2,7 times**.
+        // fraction of the diffuse (0,91 at 35°), less what Perez takes off for a
+        // horizon darker than the zenith, plus a little off the ground. The
+        // constant this replaced put it at **2,7 times**.
         let ratio = modelled / horizontal;
         assert!(
-            (0.80..1.15).contains(&ratio),
+            (0.75..1.10).contains(&ratio),
             "the box modelled {modelled:.3} kWh where the same roof laid flat makes \
              {horizontal:.3} kWh — {ratio:.2}×, and an overcast sky has no beam to project"
         );

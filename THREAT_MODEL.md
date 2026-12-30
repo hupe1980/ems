@@ -35,7 +35,7 @@ flowchart LR
         MCP{{"/mcp<br/>read-only, per caller"}}
         PG[("PostgreSQL")]
     end
-    UP["ENTSO-E · Open-Meteo"]
+    UP["Price and weather publishers"]
     PUSH["Browser push service"]
     OP["Fleet operator"]
     AI["An operator's AI agent"]
@@ -55,7 +55,7 @@ flowchart LR
     OBSD -->|"Summary"| AGENTD -->|"advice"| OP
     OP -->|"operator token"| OBSD & HISTD & FLEETD
     AI --> MCP --- OBSD & HISTD & FLEETD & PUB & AGENTD
-    FLEETD -. "signed config and releases<br/>(served; no box client yet)" .-> HEMSD
+    FLEETD -. "signed config and releases<br/>(served; no box fetches them)" .-> HEMSD
 ```
 
 | Boundary | What crosses it | The control at the crossing |
@@ -124,7 +124,7 @@ household's own credential only.
 | `closed-days-outlive-the-household`, `closed-days-grow-or-churn-the-store` — the kept days survive a resale, or grow without bound | medium | Ninety days at most, pruned in the transaction that closes a day; emptied by the factory reset | `store.rs` `the_box_keeps_ninety_closed_days_and_no_more`, `a_box_back_after_a_year_keeps_only_the_new_window` | Control |
 | `csv-carries-a-formula-or-lingers` — the exported CSV carries a cell a spreadsheet executes, or is cached on a shared device | low | Dates, numbers and booleans the box formats itself, no free text; an uncached, unsniffed attachment | `month.rs` `the_csv_is_one_row_per_day_with_a_decimal_point` | Control |
 | `forward-saving-misleads` — the page shows a forward *with / without hems* pair the box cannot stand behind | medium | `/v1/home` carries the plan's expected bill and its window only, absent where the plan is unpriced; the plan's baseline is held to the day report | `home.rs` `the_bill_ahead_is_shown_only_where_the_plan_prices_it`; `tests/plan_prices.rs` `the_january_plan_prices_the_january_day` | Control |
-| `unattended-display-holds-the-session` — a tablet on the wall holds the household's full session; whoever takes it can leave the wall view and set goals or approve a control box | medium | None beyond the cookie's own flags: a read-only display credential does not exist yet | — | **Accepted** until 2027-05-15 |
+| `unattended-display-holds-the-session` — a tablet on the wall holds the household's full session; whoever takes it can leave the wall view and set goals or approve a control box | medium | None beyond the cookie's own flags: there is no read-only display credential | — | **Accepted** until 2027-05-15 |
 | `glance-shows-commissioning-secrets` — a shared display reveals a pairing credential | low | The wall view requires sign-in and limits its content to household status | `xtask/media.mjs` checks the rendered wall display | Control |
 | `demo-exposed` — `hemsd demo`, which asks for no credential, is reachable from the network | low | The demo refuses any address that is not loopback, before it simulates anything | `household_surface.rs` `the_demo_refuses_an_address_off_this_machine`, `the_demo_command_refuses_before_it_simulates_a_day` | Control (SR-041) |
 | `contract-misstates-who-may-call` — the published API contract drifts from the routes: it lists a household route as open to a manager, omits a route, or carries an example credential that is copied into a deployment | low | The contract is generated from the routers' own table and types; `cargo xtask check-api` fails on any difference. The route test reads the routers' source, so a router mounted from a file it does not read would be missed | `hemsd/src/openapi.rs` `the_table_lists_exactly_what_the_routers_mount`, `the_household_only_routes_are_the_ones_the_access_layer_guards`, `the_contract_carries_no_credential` | Control |
@@ -226,6 +226,7 @@ The Python test kit in `tools/emstest` runs the same SunSpec devices and an Ener
 | Threat | Sev | Mitigation | Evidence | Status |
 |---|---|---|---|---|
 | `steuerbox-spoofing` — an unpaired device presents itself as the network operator's control box | medium | SHIP mutual TLS; SKI trust store; a mistyped SKI refused | `tests/steuerbox_session.rs` `an_untrusted_steuerbox_completes_tls_and_is_held_short_of_the_data_phase`, `a_mistyped_ski_is_refused_rather_than_stored` | Control |
+| `steuerbox-kept-out` — an unapproved device waits in the pairing step, or many connections stay silent, and the network operator's control box cannot connect | high | Handshakes run beside the session loop, sixteen at most with the oldest dropped; the first approved box ends the rest; timeouts and shutdown keep running; the household's own dialled devices are turned away; a session whose peer stops answering the keep-alive ends within a minute | `tests/steuerbox_session.rs` `a_waiting_stranger_does_not_keep_the_steuerbox_out`, `a_waiting_stranger_stops_neither_the_clock_nor_a_shutdown`, `a_crowd_of_silent_connections_does_not_keep_the_steuerbox_out`, `a_device_of_the_household_does_not_take_the_steuerboxs_place` | Control |
 | `ship-key-theft` — the SHIP private key is read from the gateway's disk | high | None: no secure element or TPM path | [security page](site/content/docs/security.md#gateway-trust-and-pairing) states it | **Open** (SR-009) |
 | `resale-identity-carryover` — a resold box carries the previous household's identity, tokens or readings | high | `hemsd erase` removes every measurement series, the installation journal, the previous configuration and, last and in one transaction, every table of the store. Opening and erasing read one list of tables, so a new one cannot be left out. A series file still on the disk fails the command. The configuration stays and the command says so; blocks flash storage has retired are out of reach | `erase.rs` `nothing_of_the_household_is_left_on_the_disk`, `an_erased_box_records_again_and_an_erasure_can_be_repeated` | Control |
 | `reset-erases-evidence` — a reset erases evidence the fleet has not received | high | The erasure refuses with nothing removed while the fleet is owed anything or the gateway runs, and removes nothing without `--yes`. `--discard-owed-evidence` is the way through, and the receipt counts what it destroyed | `store.rs` `a_reset_is_refused_while_the_fleet_is_still_owed_evidence`; `erase.rs` `looking_removes_nothing_and_so_does_a_refusal`, `a_running_gateway_is_not_erased` | Control |
@@ -235,10 +236,10 @@ The Python test kit in `tools/emstest` runs the same SunSpec devices and an Ener
 
 | Threat | Sev | Mitigation | Evidence | Status |
 |---|---|---|---|---|
-| `report-forgery-or-replay` — a day report is forged, edited after signing or replayed | high | Standard Webhooks over id, timestamp and bytes; five-minute window; unknown fields refused; deduplicated on the signed id | `obsd/tests/fleet_view.rs` `an_unsigned_report_is_refused`, `a_report_edited_after_signing_is_refused`, `a_captured_report_stops_working`; `ems-events/src/webhook.rs` | Control |
+| `report-forgery-or-replay` — a day report is forged, edited after signing or replayed | high | Standard Webhooks over id, timestamp and bytes; five-minute window; unknown fields refused; deduplicated on the signed id | `obsd/tests/fleet_view.rs` `an_unsigned_report_is_refused`, `a_report_edited_after_signing_is_refused`, `a_captured_report_stops_working`; `ems-service/src/webhook.rs` | Control |
 | `report-as-another-household` — a box reports a day as another household, putting a compliant site on the breach list | high | One key per box; a report whose site is not the key's is refused; two sites on one key stop `obsd` | `fleet_view.rs` `a_box_cannot_report_a_day_as_another_household` | Control |
 | `outbound-plaintext-or-wrong-anchor` — a daemon reaches the fleet over plain `http` or trusts a CA it was not meant to | high | Plain `http` refused except to loopback; `pinned` roots replace the platform's; an empty bundle stops the daemon | `ems-service/src/http.rs` `a_pinned_bundle_that_is_not_there_stops_the_daemon` | Control |
-| `config-or-release-substitution` — a compromised `fleetd` hands a box a configuration or release nobody signed | medium | Signature primitives and the serving side exist; **no box-side client** pulls or verifies either yet | `ems-service/src/update.rs` `a_configuration_edited_after_signing_is_refused`; `fleetd/tests/adoption.rs` | Partial (SR-014) |
+| `config-or-release-substitution` — a compromised `fleetd` hands a box a configuration or release nobody signed | medium | Signature primitives and the serving side exist; **no box-side client** pulls or verifies either | `ems-service/src/update.rs` `a_configuration_edited_after_signing_is_refused`; `fleetd/tests/adoption.rs` | Partial (SR-014) |
 | `price-feed-manipulation` — a compromised price feed makes every box charge at the peak | medium | The guard reads no price; an absent slot is no price rather than zero; TLS to the publisher. No plausibility bound on a served curve | `ems-service/src/http.rs` | Partial (SR-015) |
 
 ### Fleet access and personal data

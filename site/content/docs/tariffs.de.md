@@ -98,7 +98,7 @@ Die Übertragungsnetzbetreiber veröffentlichen jeden Oktober drei bundesweite U
 | Offshore-Netzumlage | 0,816 | 0,941 | 1,143 |
 | Stromsteuer | 2,05 | 2,05 | 0,1 |
 
-Jede Viertelstunde wird mit den Zahlen ihres eigenen Jahres bepreist. Ein an Silvester erstellter Plan bepreist 23:45 und 00:00 nach zwei Tabellen: 00:00 ist brutto 1,52 ct/kWh günstiger, weil die Stromsteuer 2027 auf das EU-Minimum von 0,1 ct/kWh sinkt [§ 16 Abs. 2 StromStG]. Für ein noch nicht veröffentlichtes Jahr rechnet das Gateway mit dem zuletzt veröffentlichten Jahr und sagt das auf der Haushaltsseite; es erfindet nie eine Zahl. Ist eine Zahl unter Vorbehalt veröffentlicht, sagt die Haushaltsseite das, solange ein Preis sie verwendet. Die Stromsteuer 2027 ist eine solche Zahl: Das Haushaltsbegleitgesetz 2027, das sie festlegt, ist beschlossen, aber noch nicht verkündet.
+Jede Viertelstunde wird mit den Zahlen ihres eigenen Jahres bepreist. Ein an Silvester erstellter Plan bepreist 23:45 und 00:00 nach zwei Tabellen: 00:00 ist brutto 1,52 ct/kWh günstiger, weil die Stromsteuer 2027 auf das EU-Minimum von 0,1 ct/kWh sinkt [§ 16 Abs. 2 StromStG]. Für ein noch nicht veröffentlichtes Jahr rechnet das Gateway mit dem zuletzt veröffentlichten Jahr und sagt das auf der Haushaltsseite; es erfindet nie eine Zahl. Ist eine Zahl unter Vorbehalt veröffentlicht, sagt die Haushaltsseite das, solange ein Preis sie verwendet.
 
 Die Konzessionsabgabe legt die Gemeinde fest, gedeckelt nach ihrer Einwohnerzahl auf 1,32, 1,59, 1,99 oder 2,39 ct/kWh (§ 2 KAV); ems verwendet 1,59, wenn nichts konfiguriert ist. Für einen Kunden maßgeblich ist das Preisblatt des Lieferanten, und `[tariff.levies]` überschreibt jede der Zahlen:
 
@@ -179,7 +179,7 @@ Der Modul-Berater bepreist den viertelstündlichen Verlauf des Haushalts unter j
 
 Ein Haushalt in einer Gemeinschaft mit Energy Sharing zahlt für die Kilowattstunden, die ihm der Aufteilungsschlüssel zuweist, den Energiepreis der Gemeinschaft und für den Rest den Preis seines Lieferanten. `SlotPrice::shared_import_ct` ist derselbe Stapel mit dem Energiepreis der Gemeinschaft an dessen Stelle, sodass sich beide direkt vergleichen lassen. Netzentgelte, Umlagen und Mehrwertsteuer fallen weiterhin an, weil der Strom durch das öffentliche Netz fließt, es sei denn, der Vertrag der Gemeinschaft legt ein eigenes Netzentgelt fest.
 
-Die Ersparnis ist deshalb kleiner, als „kostenloser Solarstrom von den Nachbarn“ vermuten lässt. Bei einem Netzentgelt von 10 ct/kWh und den Umlagen von 2026 kostet eine Kilowattstunde aus einer Gemeinschaft, die für **12 ct/kWh netto** verkauft, brutto **34,0 ct**, gegenüber **49,5 ct** bei einem Lieferanten, der netto 25 ct/kWh für die Energie verlangt: etwa 31 % weniger.
+Bei einem Netzentgelt von 10 ct/kWh und den Umlagen von 2026 kostet eine Kilowattstunde aus einer Gemeinschaft, die für **12 ct/kWh netto** verkauft, brutto **34,0 ct**, gegenüber **49,5 ct** bei einem Lieferanten, der netto 25 ct/kWh für die Energie verlangt: etwa 31 % weniger.
 
 `SlotPrice::sharing_discount_f64` wird nie negativ, was den Sharing-Term des Planers konvex hält. Eine Gemeinschaft, die teurer ist als der Lieferant, wird ohne Vorteil bepreist, weil die Zuteilung gilt, ob der Haushalt sie will oder nicht. [Der Planer](@/docs/optimizer.de.md#ss-42c-the-neighbours-roof-as-a-cheap-block-of-import).
 

@@ -100,6 +100,14 @@ impl Use {
             Use::Lpp => LimitDirection::Production,
         }
     }
+
+    /// The same, as [`eebus`] names it.
+    const fn wire_direction(self) -> limitation::Direction {
+        match self {
+            Use::Lpc => lpc::DIRECTION,
+            Use::Lpp => lpp::DIRECTION,
+        }
+    }
 }
 
 /// How this Controllable System names itself on the EEBUS network.
@@ -220,7 +228,8 @@ impl Lpc {
     /// six kilowatts nobody asked it to.
     ///
     /// # Panics
-    /// Never. An out-of-range `failsafe_for` is clamped by [`eebus`] itself.
+    /// Where `failsafe` is not a finite power. An out-of-range `failsafe_for` is
+    /// held to `[LPC-022]`'s range.
     pub fn new(
         asset: AssetId,
         which: Use,
@@ -236,7 +245,7 @@ impl Lpc {
             started_at,
             &SpineIdentity::default(),
         )
-        .expect("the default SPINE identity is a valid device address")
+        .expect("a finite failsafe under the default SPINE identity")
     }
 
     /// The same, under a name a Steuerbox will see on the network.
@@ -249,7 +258,7 @@ impl Lpc {
     ///
     /// # Errors
     /// [`DriverError::Unsupported`] where `identity` does not make a valid SPINE
-    /// device address.
+    /// device address, or `failsafe` is not a finite power.
     pub fn with_identity(
         asset: AssetId,
         which: Use,
@@ -258,8 +267,15 @@ impl Lpc {
         started_at: OffsetDateTime,
         identity: &SpineIdentity,
     ) -> Result<Self, DriverError> {
+        // Held to `[LPC-022]`'s two to twenty-four hours rather than refused: a
+        // box that does not start holds no limit at all.
+        let failsafe_for = failsafe_for.clamp(
+            *FAILSAFE_DURATION_RANGE.start(),
+            *FAILSAFE_DURATION_RANGE.end(),
+        );
         let config = CsConfig::new(failsafe.get().max(0.0), failsafe_for).on_cem();
-        let system = ControllableSystem::new(config, StdDuration::ZERO);
+        let system = ControllableSystem::new(config, StdDuration::ZERO)
+            .map_err(|e| DriverError::Unsupported(e.to_string()))?;
         // `build` ends at the builder's `install`, which is what publishes the
         // descriptions and the current values a peer reads before it writes
         // anything. A Controllable System that answered a discovery with nothing
@@ -282,6 +298,20 @@ impl Lpc {
             events: Vec::new(),
         })
     }
+
+    /// The state machine of the one direction this driver installs.
+    fn system(&self) -> &ControllableSystem {
+        self.actor
+            .system(self.which.wire_direction())
+            .expect("installed for this direction")
+    }
+
+    fn system_mut(&mut self) -> &mut ControllableSystem {
+        self.actor
+            .system_mut(self.which.wire_direction())
+            .expect("installed for this direction")
+    }
+
     /// Which asset the limit applies to — the connection point, ordinarily.
     pub fn asset(&self) -> &AssetId {
         &self.asset
@@ -300,7 +330,7 @@ impl Lpc {
     /// **Derived**, never tracked in parallel. See the module note: two copies
     /// of a certifiable state machine are one copy and one liability.
     pub fn state(&self) -> LpcState {
-        match self.actor.system().state() {
+        match self.system().state() {
             LimitationState::Init => LpcState::Init,
             LimitationState::Limited => LpcState::Limited,
             LimitationState::UnlimitedControlled => LpcState::UnlimitedControlled,
@@ -316,7 +346,7 @@ impl Lpc {
 
     /// The ceiling in force right now, if any.
     pub fn ceiling(&self) -> Option<Power> {
-        match self.actor.system().effective_limit() {
+        match self.system().effective_limit() {
             EffectiveLimit::None => None,
             EffectiveLimit::Active(w) | EffectiveLimit::Failsafe(w) => Some(watts(w)),
         }
@@ -329,7 +359,7 @@ impl Lpc {
     /// arrives as a datagram and [`Driver::on_bytes`] is what carries it.
     pub fn on_heartbeat(&mut self, now: OffsetDateTime) {
         let elapsed = self.since_start(now);
-        self.actor.system_mut().on_heartbeat(elapsed);
+        self.system_mut().on_heartbeat(elapsed);
         self.publish(elapsed);
         self.drain(now);
     }
@@ -344,22 +374,12 @@ impl Lpc {
     pub fn on_limit(&mut self, write: &LimitWrite, now: OffsetDateTime) -> WriteOutcome {
         let elapsed = self.since_start(now);
         let outcome = self
-            .actor
             .system_mut()
             .on_limit_write(write, LocalDecision::Apply, elapsed);
-        // `[LPC-909]`: a limit may carry a duration of its own, after which it
-        // lapses. Recorded only where the machine took the write, so a refused
-        // one cannot move an expiry the household is still under.
+        // Only where the machine took the write, so a refused one cannot move an
+        // expiry the household is still under.
         if outcome.is_accepted() {
-            self.limit_expires_at = write
-                .is_active
-                .then(|| {
-                    write
-                        .duration
-                        .and_then(|d| time::Duration::try_from(d).ok())
-                })
-                .flatten()
-                .map(|d| now + d);
+            self.note_expiry(write, elapsed);
         }
         // What the state machine now holds is also what the Energy Guard reads
         // back, so the published value follows the decision. Left out, a
@@ -381,17 +401,8 @@ impl Lpc {
         // where the heartbeat this box owes goes out and where a missed one
         // becomes the failsafe of `[LPC-911]`.
         self.engine.handle_timeout(elapsed);
-        // The actor's `CsEvent` goes to the **same** watcher the datagram path
-        // uses, rather than being discarded. Today `handle_timeout` can only
-        // return `StateChanged`, which `drain` reads back out of the state
-        // machine below — so discarding it would be correct *right now* and
-        // would stop being correct the moment `eebus` returns anything else
-        // here. One event, one watcher, is what makes that a non-question:
-        // `watch_failsafe` ignores what it does not recognise, and a new variant
-        // arriving on this path reaches the code that already knows what to do
-        // with the equivalent one from a write.
         let decided = self.actor.handle_timeout(&mut self.engine, elapsed);
-        self.watch_failsafe(decided.as_ref(), elapsed);
+        self.watch_decisions(&decided, elapsed);
         self.consume_engine_events(elapsed);
         self.drain(now);
     }
@@ -415,7 +426,7 @@ impl Lpc {
         match self.state() {
             LpcState::Limited => self.limit_expires_at,
             LpcState::Init | LpcState::Failsafe => {
-                let minimum = self.actor.system().config().failsafe_duration;
+                let minimum = self.system().config().failsafe_duration;
                 Some(self.state_since.1 + time::Duration::try_from(minimum).ok()?)
             }
             LpcState::UnlimitedControlled | LpcState::UnlimitedAutonomous => None,
@@ -486,8 +497,37 @@ impl Lpc {
         while let Some(event) = self.engine.poll_event() {
             self.watch_curtailment(&event, elapsed);
             let decided = self.actor.handle_event(&mut self.engine, &event, elapsed);
-            self.watch_failsafe(decided.as_ref(), elapsed);
+            self.watch_decisions(&decided, elapsed);
         }
+    }
+
+    /// Follow what the actor decided.
+    ///
+    /// Only an **accepted** write counts. A refused one changed nothing, and
+    /// journalling it as a new failsafe would have the box keep a value it told
+    /// the operator it would not hold.
+    fn watch_decisions(&mut self, events: &[CsEvent], elapsed: StdDuration) {
+        for event in events {
+            match event {
+                CsEvent::FailsafeDecided { outcome, .. } if outcome.is_accepted() => {
+                    self.report_failsafe(elapsed);
+                }
+                CsEvent::LimitDecided { write, outcome, .. } if outcome.is_accepted() => {
+                    self.note_expiry(write, elapsed);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Record when a limit just taken lapses, `[LPC-909]`: never, for one
+    /// without a duration.
+    fn note_expiry(&mut self, write: &LimitWrite, elapsed: StdDuration) {
+        self.limit_expires_at = write
+            .duration
+            .filter(|_| write.is_active)
+            .and_then(|duration| time::Duration::try_from(elapsed + duration).ok())
+            .map(|ends| self.started_at + ends);
     }
 
     /// Report a failsafe the network operator has just written.
@@ -501,17 +541,8 @@ impl Lpc {
     /// away the one the operator wrote, which is `[LPC-021]` ignored and
     /// `ATC_LPC_COM_PT_CSInit_003` failed.
     ///
-    /// Only an **accepted** write is reported. A refused one changed nothing,
-    /// and journalling it as a new failsafe would have the box keep a value it
-    /// told the operator it would not hold.
-    fn watch_failsafe(&mut self, event: Option<&CsEvent>, elapsed: StdDuration) {
-        let Some(CsEvent::FailsafeDecided { outcome, .. }) = event else {
-            return;
-        };
-        if !outcome.is_accepted() {
-            return;
-        }
-        let config = self.actor.system().config();
+    fn report_failsafe(&mut self, elapsed: StdDuration) {
+        let config = self.system().config();
         let Ok(minimum) = time::Duration::try_from(config.failsafe_duration) else {
             return;
         };
@@ -552,35 +583,37 @@ impl Lpc {
         }
 
         let at = self.started_at + time::Duration::try_from(elapsed).unwrap_or_default();
-        match self.monitor.handle_event(event) {
-            Some(MonitoringEvent::CurtailmentChanged { factor_percent, .. }) => {
-                self.events.push(DriverEvent::FeedInFactor(FeedInFactor {
-                    percent: factor_percent,
-                    at,
-                }));
-            }
-            // MGCP scenario 2, and it is the most useful number in the whole use
-            // case: the momentary power **at the connection point** is what
-            // `[A1 2.3]` is measured against, so a household whose Steuerbox
-            // publishes it has a grid meter without owning one. Load convention
-            // throughout `[MPC-001]` — consumption positive, production negative
-            // — which is also hems's, so nothing is flipped on the way through.
-            Some(MonitoringEvent::Measured { unit, .. }) => {
-                // The **unit**, not the device: since 0.7 one peer may monitor
-                // several — four rooms on one thermostat — so a lookup by device
-                // would answer with whichever of them the actor happened to
-                // hold first.
-                if let Some(watts) = self
-                    .monitor
-                    .readings(&unit)
-                    .and_then(monitoring::Readings::total_power)
-                {
-                    let mut measurement = Measurement::at(at);
-                    measurement.power = Some(Power::new(watts));
-                    self.events.push(DriverEvent::Measured(measurement));
+        for event in self.monitor.handle_event(&mut self.engine, event, elapsed) {
+            match event {
+                MonitoringEvent::CurtailmentChanged { factor_percent, .. } => {
+                    self.events.push(DriverEvent::FeedInFactor(FeedInFactor {
+                        percent: factor_percent,
+                        at,
+                    }));
                 }
+                // MGCP scenario 2, and it is the most useful number in the whole use
+                // case: the momentary power **at the connection point** is what
+                // `[A1 2.3]` is measured against, so a household whose Steuerbox
+                // publishes it has a grid meter without owning one. Load convention
+                // throughout `[MPC-001]` — consumption positive, production negative
+                // — which is also hems's, so nothing is flipped on the way through.
+                MonitoringEvent::Measured { unit, .. } => {
+                    // The **unit**, not the device: since 0.7 one peer may monitor
+                    // several — four rooms on one thermostat — so a lookup by device
+                    // would answer with whichever of them the actor happened to
+                    // hold first.
+                    if let Some(watts) = self
+                        .monitor
+                        .readings(&unit)
+                        .and_then(monitoring::Readings::total_power)
+                    {
+                        let mut measurement = Measurement::at(at);
+                        measurement.power = Some(Power::new(watts));
+                        self.events.push(DriverEvent::Measured(measurement));
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
@@ -607,7 +640,7 @@ impl Lpc {
                 self.limit_expires_at = None;
             }
         }
-        let current = self.actor.system().effective_limit();
+        let current = self.system().effective_limit();
         if self.last_reported == Some(current) {
             return;
         }
@@ -697,9 +730,9 @@ fn build(
     };
 
     let mut engine = Engine::new(device);
-    let (descriptor, direction) = match which {
-        Use::Lpc => (&lpc::CONTROLLABLE_SYSTEM, lpc::DIRECTION),
-        Use::Lpp => (&lpp::CONTROLLABLE_SYSTEM, lpp::DIRECTION),
+    let descriptor = match which {
+        Use::Lpc => &lpc::CONTROLLABLE_SYSTEM,
+        Use::Lpp => &lpp::CONTROLLABLE_SYSTEM,
     };
     engine.add_use_case([1], 1, descriptor);
     // Announced with scenario 1 alone. `useCaseScenarioSupport` is what a peer
@@ -720,8 +753,10 @@ fn build(
     // publishes what it serves. The previous shape let a caller forget that and
     // produce a device that answers everything and describes no limit — so an
     // Energy Guard finds no `limitId` to write to and never sends one.
-    let actor = ControllableSystemActor::builder(system, direction, features)
-        .install(&mut engine, StdDuration::ZERO);
+    let actor = ControllableSystemActor::builder(features)
+        .serving(which.wire_direction(), system)
+        .install(&mut engine, StdDuration::ZERO)
+        .map_err(|e| DriverError::Unsupported(e.to_string()))?;
     let monitor = MonitoringApplianceActor::new(device_address);
     Ok((engine, actor, monitor))
 }
@@ -745,12 +780,16 @@ const MGCP_CLIENT_FEATURE: u32 = 5;
 /// path into the state machine: they are the same machine reached without a
 /// session, which is what a simulator, a relay input and a conformance test use.
 impl Driver for Lpc {
+    fn limit_ends_at(&self) -> Option<(LimitDirection, OffsetDateTime)> {
+        Some((self.which.direction(), Self::limit_ends_at(self)?))
+    }
+
     fn last_lpc_heartbeat(&self) -> Option<OffsetDateTime> {
         use eebus::usecases::signals::Signals;
         if self.which != Use::Lpc {
             return None;
         }
-        let signals = self.actor.system().signals(eebus::usecases::lpc::DIRECTION);
+        let signals = self.system().signals(lpc::DIRECTION);
         let seconds = signals.get("lpc:lastHeartbeat")?.as_f64()?;
         self.started_at
             .checked_add(time::Duration::seconds_f64(seconds))
@@ -1049,8 +1088,9 @@ mod tests {
         let identity = SpineIdentity::default();
         let tank = crate::eebus_dhw::DhwTank::new(asset.clone(), START, &identity)
             .expect("the default identity is a valid device address");
-        let pump = crate::eebus_heat_pump::HeatPump::new(asset, START, &identity)
-            .expect("the default identity is a valid device address");
+        let pump =
+            crate::eebus_heat_pump::HeatPump::new(asset, START, &identity, Power::from_kw(4.2))
+                .expect("the default identity is a valid device address");
 
         // Every use case a driver consumes, beside what it claims about silence.
         let drivers: [(&str, bool, &[&UseCaseDescriptor]); 3] = [
@@ -1059,6 +1099,8 @@ mod tests {
                 tank.capabilities().reports_on_change,
                 &[&mdt::MONITORING_APPLIANCE, &cdsf::CONFIGURATION_APPLIANCE],
             ),
+            // Its LPC side sets a limit and reads none: the unit's heartbeat
+            // says nothing about how old a room temperature may be.
             (
                 "the heat pump",
                 pump.capabilities().reports_on_change,
@@ -1082,7 +1124,7 @@ mod tests {
             assert_eq!(
                 declared,
                 !ticks,
-                "{what}: it declares reports_on_change = {declared}, and its use                  cases {} a function on a clock",
+                "{what}: it declares reports_on_change = {declared}, and its use cases {} a function on a clock",
                 if ticks { "put" } else { "put no" }
             );
         }

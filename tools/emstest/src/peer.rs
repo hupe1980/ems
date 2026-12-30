@@ -99,9 +99,12 @@ pub async fn start(
     let system = ControllableSystem::new(
         CsConfig::new(4_200.0, core::time::Duration::from_secs(7_200)),
         now,
-    );
-    let mut actor = ControllableSystemActor::builder(system, lpc::DIRECTION, features)
-        .install(hub.engine_mut(), now);
+    )
+    .map_err(|e| e.to_string())?;
+    let mut actor = ControllableSystemActor::builder(features)
+        .serving(lpc::DIRECTION, system)
+        .install(hub.engine_mut(), now)
+        .map_err(|e| e.to_string())?;
     let address = hub.listen(listen).await.map_err(|e| e.to_string())?;
     let (commands, mut inbox) = mpsc::unbounded_channel();
     let seen = Arc::new(Mutex::new(Seen::default()));
@@ -120,7 +123,7 @@ pub async fn start(
             };
             let Ok(event) = event else { return };
             let now = hub.now();
-            let mut decided = None;
+            let mut decided = Vec::new();
             match event {
                 HubEvent::TrustRequested { peer, .. } if first && !approved => {
                     approved = true;
@@ -140,7 +143,7 @@ pub async fn start(
                         .connected = false;
                 }
                 HubEvent::Spine(event) => {
-                    decided = actor.handle_event_with(hub.engine_mut(), &event, now, |write| {
+                    decided = actor.handle_event_with(hub.engine_mut(), &event, now, |_, write| {
                         if write.is_active && write.watts() < refuse_below {
                             LocalDecision::Reject(RejectReason::SelfProtection)
                         } else {
@@ -151,7 +154,10 @@ pub async fn start(
                 HubEvent::Tick => decided = actor.handle_timeout(hub.engine_mut(), now),
                 _ => {}
             }
-            if let Some(CsEvent::LimitDecided { write, outcome, .. }) = decided {
+            for event in decided {
+                let CsEvent::LimitDecided { write, outcome, .. } = event else {
+                    continue;
+                };
                 let mut seen = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 if outcome.is_accepted() {
                     seen.limit = Some((write.is_active, write.watts()));

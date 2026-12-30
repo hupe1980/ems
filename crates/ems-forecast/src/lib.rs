@@ -59,13 +59,13 @@ pub mod weather;
 
 pub use building::{Identified, ThermalSample, identify};
 pub use health::{Health, PlantHealth};
-pub use load::LoadProfile;
-pub use metrics::{CALIBRATION_DAYS, Calibration, is_informative};
-pub use naive::{persistence, seasonal_naive};
+pub use load::{Basis, LoadProfile};
+pub use metrics::{CALIBRATION_DAYS, Calibration, is_informative, weighted_interval};
+pub use naive::persistence;
 pub use nowcast::Nowcast;
 pub use prior::{HouseholdProfile, Prior, PriorBasis};
-pub use quantile::{Band, Forecast, PowerBand};
+pub use quantile::{Band, Forecast};
 pub use residual::{ResidualModel, SETTLED_SAMPLES};
 pub use session::{Session, SessionForecast, SessionHistory};
-pub use solar::{Plane, PlantError, PvPlant, SunPosition, clear_sky_ghi, sun_position};
+pub use solar::{Plane, PlantError, PvPlant, SunPosition, Sunlight, clear_sky_ghi, sun_position};
 pub use weather::{WeatherError, WeatherPoint, WeatherSeries, open_meteo};

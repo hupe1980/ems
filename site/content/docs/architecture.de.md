@@ -57,7 +57,7 @@ Diese Regel verringert immer nur, was die Planverfolgung anfordert. Der Wächter
 
 ### Der Planer {#the-planner}
 
-Der Planer löst ein lineares Programm über einen Standardhorizont von 192 Viertelstunden (48 Stunden). Das Gateway handelt auf der aktuellen Zeitscheibe und plant standardmäßig alle fünf Minuten neu sowie immer dann, wenn sich Messwerte oder Ziele des Haushalts ändern. Ein Batteriespeicher braucht einen frischen Ladezustand, um teilzunehmen, und ein Auto muss angeschlossen sein und genug bekannten Zustand für sein Ziel haben. Ein Gerät, das nicht im Plan ist, erhält von ihm kein Ziel. [Eingaben und Kosten des Planers](@/docs/optimizer.de.md)
+Der Planer löst ein gemischt-ganzzahliges lineares Programm über einen Standardhorizont von 192 Viertelstunden (48 Stunden). Das Gateway handelt auf der aktuellen Zeitscheibe und plant standardmäßig alle fünf Minuten neu sowie immer dann, wenn sich Messwerte oder Ziele des Haushalts ändern. Ein Batteriespeicher braucht einen frischen Ladezustand, um teilzunehmen, und ein Auto muss angeschlossen sein und genug bekannten Zustand für sein Ziel haben. Ein Gerät, das nicht im Plan ist, erhält von ihm kein Ziel. [Eingaben und Kosten des Planers](@/docs/optimizer.de.md)
 
 ## Messwerte und Netzwerkverbindungen {#measurements-and-network-connections}
 

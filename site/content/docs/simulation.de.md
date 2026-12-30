@@ -1,9 +1,10 @@
 +++
 title = "Simulation und Zähler-Replay"
-description = "ems ohne Hardware testen: Haushalt mit PV und Steuerbox simulieren, eine § 14a-Grenze im Mietshaus auf Wärmepumpe und Wallboxen verteilen, OCPP und OpenADR nachspielen."
+description = "ems ohne Hardware testen: Haushalt mit PV und Steuerbox simulieren, eine § 14a-Grenze im Mietshaus aufteilen, OCPP und OpenADR nachspielen."
 weight = 12
 
 [extra]
+meta_title = "Energiemanager ohne Hardware simulieren"
 group = "Integration and operations"
 +++
 
@@ -18,6 +19,7 @@ Du kannst jeden Teil von ems ohne Hardware testen. Referenztage lassen den echte
 | Funktioniert das Gateway mit echten Protokollen? | `cargo run -p hemsd --features house -- house --run` | [Virtuelles Haus](#run-the-virtual-house) |
 | Wird ein Warmwasser-, Heiz- oder Ladeziel am Zähler erreicht? | `hemsd thermal-trial`, `winter-day`, `ev-departure` | [Haushaltsversuche](#check-a-winter-hot-water-target) |
 | Wie schneidet der Planer in einem veröffentlichten Benchmark ab? | `hemsd benchmark` | [Benchmark](#replay-a-benchmark-scenario) |
+| Wie gut ist die Lastprognose bei echten Haushalten? | `hemsd forecast-score` | [Gemessene Haushalte](#score-the-forecast-on-metered-homes) |
 | Sind die Ladestationen eines Gebäudes einer Reduzierung gefolgt? | `cargo run -p bemsd -- demo` | [Übergabe im Gebäude](#replay-a-building-handover) |
 | Wie teilt ein Mietshaus eine § 14a-Grenze? | `cargo run -p bemsd -- building` | [Mietshaus](#control-a-rented-building) |
 | Wie unterscheiden sich die Verteilschlüssel einer Energiegemeinschaft? | `cargo run -p bemsd -- community` | [Energiegemeinschaft](#compare-community-allocations) |
@@ -43,31 +45,35 @@ Ein Referenztag simuliert einen Tag durch den gesamten Steuerungsstapel: Der Pla
 ```text
   2026-01-15 — with a § 14a reduction
 
-  produced                                  7.5 kWh
+  produced                                  8.6 kWh
   household consumption                    11.0 kWh
   charged into the car                     21.7 kWh
   heat pump                                21.6 kWh
-  battery throughput                       14.9 kWh
-  imported                                 51.2 kWh
-  self-sufficiency                             12 %
+  battery throughput                       14.4 kWh
+  imported                                 50.5 kWh
+  self-sufficiency                             14 %
 
-  electricity bill                          20.00 €
-  battery life spent                         0.59 €
-  comfort given up                           0.28 €
-  cost of the day                           21.49 €
-  without optimisation                      22.60 €
-  saved                                      1.11 €
-  …of it on the bill                         1.23 €
+  electricity bill                          19.70 €
+  battery life spent                         0.57 €
+  comfort given up                           0.25 €
+  cost of the day                           20.52 €
+  without optimisation                      22.77 €
+  saved                                      2.25 €
+  …of it on the bill                         0.91 €
 
   § 14a limit in force                       90 min
   …against a minimum of                     10.5 kW
-  …covered by the store                     1.5 kWh
+  …covered by the store                     1.3 kWh
   § 14a limit respected                         yes
   § 9 EEG ceiling respected                     yes
 
-  production forecast, CRPS          177 W (83 % of 30 lit)
-  load forecast, CRPS                18 W (84 % covered)
+  production forecast, CRPS          205 W (83 % of 30 lit)
+  load forecast, CRPS                23 W (81 % covered)
 ```
+
+`without optimisation` ist dasselbe Haus am selben Tag, ohne dass jemand plant. Sein Speicher nimmt nur Sonnenüberschuss auf, seine Wallbox lädt, sobald sie kann, und seine Wärmepumpe folgt einem Thermostat. Wer schon eine Wallbox mit Überschussladen hat, gewinnt weniger.
+
+Beiden Haushalten wird berechnet, was sie bis Mitternacht aus Speicher, Warmwasser und Wänden entnehmen, und gutgeschrieben, was sie darin lassen, zum günstigsten Preis des Tages. Sonst sähe ein Haus günstig aus, das über Nacht auskühlt. Ein Tag ist ein Wetter: Über zwanzig Januarwetter gibt `hemsd backtest --day winter --days 20` eine Ersparnis von 1,33 € am Tag aus, zwischen 0,13 € und 2,40 €.
 
 Mit `--json` erhältst du einen maschinenlesbaren Bericht, mit `--cold-start` probst du den ersten Tag nach der Installation: Der Bericht zeigt dann, woher die erste Lastschätzung stammt und wie viel des Tages auf ihr beruht.
 
@@ -289,13 +295,38 @@ Ergebnisse für das kalifornische Haus des Benchmarks von 2024, 10 kWp mit 20 kW
 
 Der kausale Planer erzielt 94 % dessen, was perfekte Voraussicht erzielt. Ein Teil davon tauscht Autarkie gegen Geld: Der Tarif zahlt 26 für eine abendliche Einspeisung und berechnet 12 für einen nächtlichen Bezug, also kauft ems nachts und verkauft zur Spitze. Zwei Mechanismen halten den Planer nahe an der Schranke: Jede Neuplanung korrigiert die PV-Prognose mit dem [Clear-Sky-Index der letzten Stunde](@/docs/forecasting.de.md#solar-production-and-roof-performance), und der Schiedsrichter [hält einen Speicher auf dem Netzwert des Plans](@/docs/architecture.de.md#the-arbiter), sodass eine falsche Prognose nicht zur Spitze bezahlt wird.
 
-Ein Jahr dauert etwa sechs Minuten je ems-Zeile. `--replan 15m` folgt dem Plan enger und dauert viermal so lang; `--from` und `--days` verkürzen den Zeitraum. `--dispatch ems.csv` schreibt für jede Viertelstunde Speicher, PV, Bezug, Einspeisung und Ladezustand der ems-Zeile mit den eigenen Zeitstempeln der Eingabe, sodass jeder Auswerter die Zahlen nachrechnen kann. Mit `--json` erhältst du einen maschinenlesbaren Bericht.
+Ein Jahr dauert etwa sechs Minuten je ems-Zeile. `--replan 15m` folgt dem Plan enger und dauert viermal so lang; `--from` und `--days` verkürzen den Zeitraum. `--dispatch ems.csv` schreibt für jede Viertelstunde Speicher, PV, Bezug, Einspeisung und Ladezustand der ems-Zeile mit den eigenen Zeitstempeln der Eingabe, sodass jeder Auswerter die Zahlen nachrechnen kann; mit `--perfect-foresight` kommt die Zeile mit Voraussicht daneben nach `ems.bound.csv`. `--feed-in-limit 6` hält jede Zeile auf 6 kW am Netzanschluss. Mit `--json` erhältst du einen maschinenlesbaren Bericht.
 
 ### Bewertung der Haushaltsprognose {#household-forecast-score}
 
 Unter den Kosten bewertet der Bericht die Lastprognose des Haushalts für sich: die Prognose des Planers neben drei Vergleichsprognosen aus [`probcast`](https://docs.rs/probcast) (dieselbe Viertelstunde vor zwei Tagen oder vor einer Woche und die letzten 28 Tage). Jede sagt um 14:00 den nächsten Tag voraus, und es zählen nur Tage, die alle vier vorhersagen konnten. Der Weighted Interval Score (WIS) bewertet das ganze 10–90-%-Band, der mittlere absolute Fehler (MAE) seinen Median, und „in band“ nennt, wie oft der Haushalt darin blieb; das sollten 80 % sein.
 
-Der Bericht nennt eine Vergleichsprognose, die ems schlägt. Er braucht mehr als eine Woche Daten und weist darauf hin, wenn sich eine Lastreihe jede Woche wiederholt wie in der kalifornischen Datei: Der Wert der Vorwoche ist dann exakt, und der Vergleich sagt nichts über einen echten Haushalt. Prüfe die Prognose mit der CSV deines eigenen Zählers.
+Der Bericht nennt eine Vergleichsprognose, die ems schlägt. Er braucht mehr als eine Woche Daten und weist darauf hin, wenn sich eine Lastreihe jede Woche wiederholt wie in der kalifornischen Datei: Der Wert der Vorwoche ist dann exakt, und der Vergleich sagt nichts über einen echten Haushalt.
+
+### Die Prognose an gemessenen Haushalten bewerten {#score-the-forecast-on-metered-homes}
+
+`hemsd forecast-score` bewertet dieselben Prognosen an gemessenen Haushalten, mit einer CSV je Haushalt:
+
+```sh
+hemsd forecast-score haus-a.csv haus-b.csv
+```
+
+```csv
+time,load_w
+2026-01-01T00:00:00+01:00,214
+2026-01-01T00:15:00+01:00,198
+```
+
+`time` ist RFC 3339 und `load_w` die mittlere Leistung der Viertelstunde; wo nichts gemessen wurde, bleibt das Feld leer. Jede Zeile des Berichts vergleicht ems mit der besten Vergleichsprognose dieses Haushalts und nennt, womit ein Gateway dort planen würde: mit dem eigenen Profil oder allein mit den letzten vier Tagen. Eine Schlusszeile stellt die Frage ohne Rückschau: Die Prognose wird anhand der ersten Hälfte der Tage einmal für alle Haushalte gewählt und an der zweiten Hälfte bewertet.
+
+Die Tabelle zeigt die Haushaltszähler aus [WPuQ](https://doi.org/10.5281/zenodo.5642902), Einfamilienhäuser in Niedersachsen (CC BY 4.0). Es fehlen die vier Häuser, deren Zähler hinter einer PV-Anlage sitzt, und Häuser, die weniger als 40 % des Jahres gemessen wurden. Das Modell wurde an 2019 gewählt; 2020 ist die Probe.
+
+| Jahr | Haushalte | ems schlägt die beste Vergleichsprognose | WIS gegenüber der besten Vergleichsprognose | WIS gegenüber der 28-Tage-Klimatologie, zweites Halbjahr |
+|---|---|---|---|---|
+| 2019 | 32 | 28 | 0,976 | 0,981 |
+| 2020 | 29 | 27 | 0,983 | 0,983 |
+
+Die beste Vergleichsprognose wird je Haushalt im Rückblick gewählt; das könnte kein Gateway. Wo ems gegen sie verliert, sind es höchstens etwa 2 %.
 
 ### Wie das Replay die Dateien liest {#how-the-replay-reads-the-files}
 

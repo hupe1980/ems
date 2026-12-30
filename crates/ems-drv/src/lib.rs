@@ -158,6 +158,12 @@ pub trait Driver {
         None
     }
 
+    /// When the limit this grid driver holds the site to lapses, and which way
+    /// that limit points. `None` where none is in force or it has no end.
+    fn limit_ends_at(&self) -> Option<(crate::LimitDirection, OffsetDateTime)> {
+        None
+    }
+
     /// The transport under this driver opened or closed.
     ///
     /// # Why a byte-oriented contract still needs this

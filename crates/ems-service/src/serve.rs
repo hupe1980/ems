@@ -253,15 +253,23 @@ async fn version(State(state): State<SharedState>) -> axum::Json<serde_json::Val
     }))
 }
 
+/// How long a client may take over its handshake, and over each request's head.
+#[cfg(feature = "tls")]
+const QUIET_CLIENT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Serve `app` over TLS on `listener` until `signal`, then drain for `grace`.
 ///
 /// The same router and the same connection driver `axum::serve` uses, with a
 /// TLS handshake in front: HTTP/1.1 and HTTP/2, and upgrades, so a WebSocket —
 /// an S2 session — works over `wss://`. A failed handshake is one client's
 /// problem and is dropped; it never stops the listener.
+///
+/// A client that says nothing is let go: without a bound on the handshake and
+/// on the request head, a handful of open sockets on the household's network
+/// holds the box's file descriptors for good.
 #[cfg(feature = "tls")]
 async fn serve_tls(
-    listener: tokio::net::TcpListener,
+    mut listener: tokio::net::TcpListener,
     app: axum::Router,
     config: std::sync::Arc<rustls::ServerConfig>,
     signal: Shutdown,
@@ -269,23 +277,40 @@ async fn serve_tls(
 ) -> Result<(), ServerError> {
     let acceptor = tokio_rustls::TlsAcceptor::from(config);
     let tracker = tokio_util::task::TaskTracker::new();
-    let stopped = signal.wait();
+    let stopped = signal.clone().wait();
     tokio::pin!(stopped);
     loop {
         tokio::select! {
             () = &mut stopped => break,
-            accepted = listener.accept() => {
-                let Ok((tcp, _)) = accepted else { continue };
-                let (acceptor, app) = (acceptor.clone(), app.clone());
+            // Axum's own accept, which waits before trying again when the
+            // process has run out of file descriptors.
+            (tcp, _) = axum::serve::Listener::accept(&mut listener) => {
+                let (acceptor, app, stop) = (acceptor.clone(), app.clone(), signal.clone());
                 tracker.spawn(async move {
-                    let Ok(tls) = acceptor.accept(tcp).await else { return };
-                    let io = hyper_util::rt::TokioIo::new(tls);
-                    let service = hyper_util::service::TowerToHyperService::new(app);
-                    let _ = hyper_util::server::conn::auto::Builder::new(
+                    let Ok(Ok(tls)) =
+                        tokio::time::timeout(QUIET_CLIENT, acceptor.accept(tcp)).await
+                    else {
+                        return;
+                    };
+                    let mut builder = hyper_util::server::conn::auto::Builder::new(
                         hyper_util::rt::TokioExecutor::new(),
-                    )
-                    .serve_connection_with_upgrades(io, service)
-                    .await;
+                    );
+                    builder
+                        .http1()
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(QUIET_CLIENT);
+                    let connection = builder.serve_connection_with_upgrades(
+                        hyper_util::rt::TokioIo::new(tls),
+                        hyper_util::service::TowerToHyperService::new(app),
+                    );
+                    tokio::pin!(connection);
+                    tokio::select! {
+                        _ = connection.as_mut() => {}
+                        () = stop.wait() => {
+                            connection.as_mut().graceful_shutdown();
+                            let _ = connection.await;
+                        }
+                    }
                 });
             }
         }
@@ -641,6 +666,46 @@ mod tls_tests {
         );
 
         assert_eq!(get(&connector, at, "/livez").await, "HTTP/1.1 200 OK");
+    }
+
+    /// A browser keeps its connection open between two looks at the page, and
+    /// a restart must not wait out the grace period for it.
+    #[tokio::test]
+    async fn an_idle_connection_does_not_hold_up_a_shutdown() {
+        let (config, connector) = a_certificate();
+        let (at, trigger, served) = start(config).await;
+        let tcp = tokio::net::TcpStream::connect(at).await.unwrap();
+        let mut tls = connector
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+            .unwrap();
+        tls.write_all(b"GET /livez HTTP/1.1\r\nhost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut head = [0_u8; 15];
+        tls.read_exact(&mut head).await.unwrap();
+
+        trigger.trigger();
+        tokio::time::timeout(std::time::Duration::from_secs(1), served)
+            .await
+            .expect("the two-second grace period was waited out")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_says_hello_is_let_go() {
+        let (config, _) = a_certificate();
+        let (at, _trigger, _served) = start(config).await;
+        let mut silent = tokio::net::TcpStream::connect(at).await.unwrap();
+        tokio::time::pause();
+        let mut nothing = Vec::new();
+        let read = tokio::time::timeout(
+            QUIET_CLIENT + std::time::Duration::from_secs(5),
+            silent.read_to_end(&mut nothing),
+        )
+        .await;
+        assert!(read.is_ok(), "the socket is still open");
     }
 
     #[tokio::test]

@@ -70,11 +70,11 @@ pub const UNMET_CHARGE_EUR_PER_KWH: f64 = 5.0;
 /// A third. Below it the car will be filled whatever the weather does and there
 /// is nothing to insure; above it, the evening the reference `deadline` day is
 /// built around — a car arriving *as* a § 14a reduction starts with three hours
-/// to take thirteen kilowatt-hours — and three futures beat the median on the
-/// mean there, €2,96 against €2,81 over twenty weathers.
+/// to take thirteen kilowatt-hours — and three futures leave
+/// less of the charge undelivered than the median.
 ///
-/// A threshold rather than a formula because the measurement behind it is four
-/// weathers on two days, which supports a sign and not a curve.
+/// A threshold rather than a formula because the measurement behind it is
+/// two days, which supports a sign and not a curve.
 pub const TIGHT_SESSION: f64 = 1.0 / 3.0;
 
 /// What leaving the dishwasher unrun inside its window is worth avoiding.
@@ -125,13 +125,10 @@ pub(crate) const FACADE_AZIMUTH_DEG: f64 = 180.0;
 /// How often the planner re-solves.
 ///
 /// It has to be **shorter than [`ArbiterConfig::max_plan_age`]**, or the box
-/// spends part of every cycle with no plan it is willing to follow. This ran at
-/// thirty minutes against a twenty-minute tolerance for a long time, which is a
-/// ten-minute hole every half hour in which the arbiter quietly fell back to
-/// surplus tracking — invisible in the totals, and the reason a wallbox
-/// apparently switched its conductors twenty-five times on a sunny day.
-/// [`DayResult::minutes_without_a_plan`] is what makes it visible now, and a
-/// test pins it at zero.
+/// spends part of every cycle with no plan it is willing to follow and quietly
+/// falls back to surplus tracking. That is invisible in the totals;
+/// [`DayResult::minutes_without_a_plan`] makes it visible, and a test pins it
+/// at zero.
 const REPLAN_PERIOD: Duration = Duration::minutes(15);
 
 /// The compressor a non-modulating heat pump runs, with the minimums a real one
@@ -203,13 +200,9 @@ pub struct Scenario {
     /// something at stake.
     ///
     /// Measured on the reference days, and the measurement is the whole
-    /// argument. Over twenty seeded weathers on each of two days: planning
-    /// against three futures costs **€1,04 a day** on an ordinary winter day —
-    /// where the household has a battery, a tank, slack everywhere and nothing
-    /// whatever to insure — and five to seven times the solve. On the evening a car
-    /// arrives *as* a § 14a reduction starts it **beats** the median on the mean,
-    /// €2,96 against €2,81, and takes the undelivered charge from €0,07 to
-    /// €0,01. Something has to decide which day it is.
+    /// argument: three futures deliver a charge the median leaves short, and cost
+    /// money on a day with nothing to insure. Something has to decide which day
+    /// it is.
     ///
     /// The trigger is [`EvSession::tightness`] — a property of the session that
     /// needs no solve. The obvious alternative, asking the *plan* whether it
@@ -745,6 +738,12 @@ impl Scenario {
         ems_core::calendar::day_start_utc(self.date)
     }
 
+    /// The day's quarter hours, which are 92 or 100 when the clocks change.
+    fn day(&self) -> Horizon {
+        let minutes = (ems_core::calendar::day_end_utc(self.date) - self.start()).whole_minutes();
+        Horizon::new(self.start(), usize::try_from(minutes / 15).unwrap_or(0))
+    }
+
     /// The same day, moved forward in whole weeks until § 42c allocation is a
     /// duty a network operator already has.
     ///
@@ -859,11 +858,9 @@ pub struct DayResult {
     pub exported_kwh: f64,
     /// Quarter hours in which § 51 EEG took the remuneration to zero.
     ///
-    /// The negative-price hours — 573 of them in 2025 — and the number the
-    /// § 51 rule owes a day it is applied on. The summer reference day is
-    /// *written around* four of them, and until this existed nothing counted
-    /// them: the rule was applied per slot inside the price stack and no day
-    /// reported whether it had ever bound.
+    /// The negative-price hours — 573 of them in 2025. The rule is applied per
+    /// slot inside the price stack, so without this count no day would say
+    /// whether it had bound. The summer reference day is *written around* them.
     ///
     /// It is a property of the **tariff** rather than of the plan — no
     /// controller can move a negative auction — so it is context for the
@@ -1014,12 +1011,8 @@ pub struct DayResult {
     /// Whether the day was run with the planner shown the weather in advance.
     ///
     /// A saving from such a day is an **upper bound**, not a result: the
-    /// controller was handed the answer. The whole of this project's case is
-    /// that a HEMS quoting a saving without saying which of the two it measured
-    /// is quoting the second, and a report that does not carry the flag makes
-    /// hems do exactly that to itself — the reference winter day saves €2,09
-    /// honestly and €5,25 with foresight, and until this existed both printed
-    /// the same way.
+    /// controller was handed the answer. A report has to say which of the two
+    /// it quotes.
     pub foresight_is_perfect: bool,
     /// How many times a single-speed compressor started.
     ///
@@ -1028,12 +1021,10 @@ pub struct DayResult {
     /// compressor is damaged by starting far faster than by running, so a plan
     /// that looks cheap and cycles forty times is not the cheaper plan.
     ///
-    /// It is here because the constraint was, for the life of this project,
-    /// unobservable — every reference day ran a modulating unit, so nothing ever
-    /// cycled and no number ever said so. That is how a minimum runtime came to
-    /// be stated in every plan and enforced on no day: the rows constrain a
-    /// transition and need a previous slot, and a receding horizon executes only
-    /// the first, which has none.
+    /// It is here so that the constraint is observable. The rows that enforce a
+    /// minimum runtime constrain a transition and need a previous slot, and a
+    /// receding horizon executes only the first, which has none — so a runtime
+    /// can be stated in every plan and enforced on no day.
     pub compressor_starts: usize,
     /// How long the compressor stayed on against a command to stop, in minutes.
     ///
@@ -1310,9 +1301,7 @@ pub struct DayResult {
     /// Assets the S2 mapping gave a control type that this workspace cannot yet
     /// express as a description.
     ///
-    /// Reported beside the count rather than folded into it: a gap that says so
-    /// is a backlog item, and a gap counted as a success is a lie that survives
-    /// four versions.
+    /// Reported beside the count, so a gap is never counted as a success.
     pub s2_undescribed: usize,
     /// How many of the day's re-plans were made against three futures because
     /// the charging session had no slack left.
@@ -1577,9 +1566,7 @@ fn run_with(
     // export already uses for the sibling rule.
     //
     // A day dated before a network operator's duty begins would settle an
-    // allocation nobody would perform and credit the household for it. Two of
-    // these days did, and reported it, because `sharing::applies_on` existed and
-    // was called by nothing.
+    // allocation nobody would perform and credit the household for it.
     if scenario.community.is_some() && !ems_grid::sharing::applies_on(scenario.date) {
         anyhow::bail!(
             "this household is in a § 42c community on {}, and a network operator's \
@@ -1596,7 +1583,7 @@ fn run_with(
     let site = &household.site;
     let start = scenario.start();
     let end = ems_core::calendar::day_end_utc(scenario.date);
-    let day = Horizon::new(start, usize::try_from((end - start).whole_minutes() / 15)?);
+    let day = scenario.day();
 
     // ── The physical house ──────────────────────────────────────────────────
     // The roof the *simulator* runs is the roof the site model describes, down to
@@ -1620,11 +1607,6 @@ fn run_with(
         ..BuildingSim::new(OPENING_ROOM_C)
     };
     let mut inverter = PvSim::default();
-    let stored_at_start = |battery: &BatterySim, tank: &TankSim| -> f64 {
-        // Electrical energy in the battery, plus the electricity it would take
-        // to put the tank's heat back.
-        battery.stored.kwh() + tank.stored.kwh() / tank.cop.max(f64::EPSILON)
-    };
     let tank_asset = match site.asset(&ids.dhw) {
         Some(Asset::Dhw(t)) => t.clone(),
         _ => unreachable!("the household always has a tank"),
@@ -1810,9 +1792,17 @@ fn run_with(
     // The arbiter's conductor policy, carried from tick to tick the same way the
     // previous setpoints are.
     let mut phase_state: BTreeMap<AssetId, ems_realtime::PhaseState> = BTreeMap::new();
+    let mut directions = BTreeMap::new();
     let overrides = BTreeMap::new();
 
-    let stores_open = stored_at_start(&battery, &tank);
+    let heat_worth = electricity_per_heat(
+        &building,
+        &weather,
+        site.location,
+        house.heat_pump.comfort_min_c,
+        day,
+    );
+    let stores_open = inventory(&battery, &tank, &building, heat_worth);
     // How long each state lasted, accumulated as **durations**.
     //
     // These were five `+= 1` counters over a loop whose step is
@@ -2015,7 +2005,10 @@ fn run_with(
                 )
                 .with_limits(crate::site::planning_limits(
                     &limits,
-                    lpc.limit_ends_at(),
+                    &lpc.limit_ends_at()
+                        .map(|end| (ems_drv::LimitDirection::Consumption, end))
+                        .into_iter()
+                        .collect(),
                     site,
                     now,
                 ))
@@ -2391,6 +2384,7 @@ fn run_with(
             previous: &previous,
             delivered: &delivered,
             phases: &phase_state,
+            thermal: &directions,
         });
 
         // The hardware answers. The contactor first: changing the conductor
@@ -2401,6 +2395,7 @@ fn run_with(
             result.phase_switches += 1;
         }
         phase_state = decision.phases.clone();
+        directions.clone_from(&decision.thermal);
 
         let battery_actual = battery.step(
             decision
@@ -2443,12 +2438,9 @@ fn run_with(
         // `max_plan_age` and falls back, and a simulator reading the plan
         // directly would go on cooling a house the box had stopped commanding —
         // a harness modelling a path production does not run.
-        let cooling = decision
-            .thermal
-            .get(&ids.heat_pump)
-            .copied()
-            .unwrap_or_default()
-            == ems_core::prelude::ThermalMode::Cool;
+        // A unit that cannot cool has no entry.
+        let cooling =
+            decision.thermal.get(&ids.heat_pump) == Some(&ems_core::prelude::ThermalMode::Cool);
         let hp_actual = if cooling {
             building.step_cooling(commanded_hp, outdoor_now, window_now, step)
         } else {
@@ -2536,7 +2528,7 @@ fn run_with(
                 spot_price: prices.at(slot).and_then(|p| p.market_ct),
                 ..MispelQuarterHour::empty(slot)
             });
-            let kwh = |p: Power| Decimal::try_from(p.kw() * hours).unwrap_or_default();
+            let kwh = |p: Power| register_kwh(p, hours);
             register.grid_draw += kwh(grid.inflow());
             community.observe(&weather, site.location, now, hours, slot, grid.inflow());
             register.grid_feed_in += kwh(grid.outflow());
@@ -2697,19 +2689,15 @@ fn run_with(
                 // measures what the controllable devices draw *from the grid*,
                 // and a battery discharging into the wallbox means kilowatts
                 // that never crossed the connection point. Counting only the
-                // roof over-reports the Nachweis figure — and once the guard
-                // started lending a discharge to the § 14a budget it reported a
-                // reduction as breached on a day when it was respected.
+                // roof over-reports the Nachweis figure, and reports a
+                // reduction as breached on a day when it was respected, because
+                // the guard lends a discharge to the § 14a budget.
                 //
                 // **Which** of the three is a steuerbare Verbrauchseinrichtung
-                // is the classification's answer, not a fixed triple. It used to
-                // be a fixed triple, and on the no-store household — whose
-                // battery is deliberately below the 4,2 kW of `[A1 2.4.1]` — that
-                // charged an ordinary load against a network operator's ceiling
-                // in the evidence record. It stayed invisible only because the
-                // *planner* was making the same mistake in the other direction,
-                // so a record that over-counted was compared against a
-                // plan that over-restrained. Two wrongs, one seam.
+                // is the classification's answer, not a fixed triple, which
+                // would charge a battery below the 4,2 kW of
+                // `[A1 2.4.1]` — an ordinary load — against a network
+                // operator's ceiling in the evidence record.
                 //
                 // And **every** non-controllable consumer is on the other side,
                 // the tank and the appliance included. Leaving them out
@@ -2873,20 +2861,12 @@ fn run_with(
     // for two years and `hemsd --store` is what writes it down.
     result.evidence = evidence.closed().to_vec();
 
-    // Close the ledger on the stores. The objective values what it leaves behind
-    // (`terminal_value_factor`); a day that counted the purchase and not the
-    // thing bought would report a plan that filled its battery and its tank in
-    // the last cheap hour of the night as *expensive*.
-    let mean_import = prices
-        .slots
-        .iter()
-        .map(ems_tariff::SlotPrice::import_f64)
-        .sum::<f64>()
-        / prices.slots.len().max(1) as f64;
+    // Close the ledger on the stores, as the baseline's is closed.
+    let cheapest = cheapest_import(&prices);
     result.battery_soc_end = battery.soc().fraction();
     result.tank_closing_kwh = tank.stored.kwh();
     result.cost.stored_eur =
-        ((stores_open - stored_at_start(&battery, &tank)) * mean_import).max(0.0);
+        stores_open.drawn_down_eur(&inventory(&battery, &tank, &building, heat_worth), cheapest);
     // …and the car, which is a different entry for a reason. Both households own
     // the same one, so a kilowatt-hour a controller pushed into it *past what
     // the household asked for* is a kilowatt-hour nobody buys later — and
@@ -2899,7 +2879,7 @@ fn run_with(
         .as_ref()
         .zip(scenario.ev)
         .map_or(0.0, |(v, ev)| {
-            -(v.stored - ev.energy_target).max(Energy::ZERO).kwh() * mean_import
+            -(v.stored - ev.energy_target).max(Energy::ZERO).kwh() * cheapest
         });
     let autonomous_trace;
     (
@@ -2965,9 +2945,8 @@ fn run_with(
     //
     // The last quarter hour of the day is flushed here rather than left in the
     // accumulator. The loop scores a slot when the *next* one starts, so
-    // without this the 23:45 slot was silently dropped from every day the
-    // project has ever run — ninety-five scored quarter hours reported as
-    // ninety-six.
+    // without this the 23:45 slot would be dropped and ninety-five scored
+    // quarter hours reported as ninety-six.
     score_slot(
         &pv_forecast,
         &load_forecast,
@@ -3001,9 +2980,7 @@ fn run_with(
     // ── Is the household on the right network-charge module? ────────────────
     //
     // `ems_tariff::advisor` prices the day's own quarter-hour consumption
-    // under each § 14a module and annualises it. It had no caller for four
-    // versions, which is a failure mode of its own: a module nobody
-    // invokes is not a feature.
+    // under each § 14a module and annualises it.
     let consumption: BTreeMap<Slot, Energy> = result
         .quarter_hours
         .iter()
@@ -3061,11 +3038,9 @@ fn run_with(
     // Every asset **actually described** the way EN 50491-12-2 describes it —
     // the messages a Resource Manager on the other end of a WebSocket would be
     // sent, built and counted rather than inferred from the control-type
-    // mapping. The difference is the whole point: counting assets whose control
-    // type is not `NotControllable` reports a number that goes up when a device
-    // is added and never notices that no `describe_*` was ever written for it,
-    // which is exactly how a hot-water tank sat in this figure for four versions
-    // with nothing to send.
+    // mapping. Counting assets whose control type is not `NotControllable`
+    // reports a number that goes up when a device is added and never notices
+    // that no `describe_*` was written for it.
     {
         let modes: BTreeMap<AssetId, ems_core::prelude::PhaseMode> = phase_state
             .iter()
@@ -3314,7 +3289,13 @@ impl CommunityMeter {
         let Some(neighbours) = self.neighbours.as_ref() else {
             return;
         };
-        let kwh = |p: Power| Decimal::try_from(p.kw() * hours).unwrap_or_default();
+        // To a microwatt-hour: a meter's register has a finite resolution, and
+        // a settlement refuses a quantity it could not multiply exactly.
+        let kwh = |p: Power| {
+            Decimal::try_from(p.kw() * hours)
+                .unwrap_or_default()
+                .round_dp(9)
+        };
         *self.generation.entry(slot).or_default() +=
             kwh(weather.production_at(neighbours, location, now));
         *self.draw.entry(slot).or_default() += kwh(drawn);
@@ -3397,6 +3378,51 @@ fn settle_sharing(
                 .map_or(0.0, ems_tariff::SlotPrice::sharing_discount_f64);
     }
     (kwh, credit)
+}
+
+/// The cheapest import price of the day, €/kWh.
+fn cheapest_import(prices: &PriceStack) -> f64 {
+    prices
+        .slots
+        .iter()
+        .map(ems_tariff::SlotPrice::import_f64)
+        .reduce(f64::min)
+        .unwrap_or(0.0)
+}
+
+/// The electricity a kilowatt-hour of warmth left in the walls saves the next
+/// day: nothing in a season that needs no heating.
+fn electricity_per_heat(
+    house: &BuildingSim,
+    weather: &Weather,
+    location: GeoPoint,
+    comfort_min_c: f64,
+    day: Horizon,
+) -> f64 {
+    let mean = |of: &dyn Fn(Slot) -> f64| {
+        day.slots().map(of).sum::<f64>() / f64::from(u32::try_from(day.len).unwrap_or(1).max(1))
+    };
+    let outdoor = mean(&|s| weather.outdoor_at(s.start()));
+    let sun = mean(&|s| weather.window_at(location, s.start(), FACADE_AZIMUTH_DEG));
+    if house.building.needs_heating(outdoor, sun, comfort_min_c) {
+        1.0 / house.cop.at(outdoor).max(f64::EPSILON)
+    } else {
+        0.0
+    }
+}
+
+/// What one household's stores hold now.
+fn inventory(
+    battery: &BatterySim,
+    tank: &TankSim,
+    house: &BuildingSim,
+    electricity_per_heat: f64,
+) -> Inventory {
+    Inventory {
+        battery_kwh: battery.stored.kwh(),
+        tank_kwh: tank.stored.kwh() / tank.cop.max(f64::EPSILON),
+        building_kwh: house.building.stored_kwh(house.state, 0.0) * electricity_per_heat,
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -3489,7 +3515,6 @@ fn baseline_cost(
             None,
         ),
     };
-    let tank_open = tank.stored;
     // The unmanaged household presses start when it loads the machine, which is
     // the first moment its own window allows. That is the whole of the
     // difference being measured — the same programme, the same window, and
@@ -3510,17 +3535,23 @@ fn baseline_cost(
     // with.** Built from the same figures and started at the same charge, so the
     // only difference between the two households is who decides when it moves.
     //
-    // It once had no battery at all, and that made every saving this
-    // project quoted the value of *owning* a store rather than of managing one.
-    // Nobody removes a battery to go back to an unmanaged house, so the
-    // counterfactual that answers a household's actual question is the factory
+    // Without a battery here, the saving would measure owning a store rather
+    // than managing one. Nobody removes a battery to go back to an unmanaged
+    // house, so the counterfactual that answers
     // controller — and maximising self-consumption is what every hybrid inverter
     // in this market does out of the box. It is also the baseline the MPC
     // literature reports against, so a figure measured this way is comparable
     // with a published one and a figure measured against an idle store is not.
     let mut baseline_battery = BatterySim::new(house.battery.kwh, house.battery.power);
     baseline_battery.stored = house.battery.kwh * house.battery.reserve_soc.fraction().max(0.30);
-    let baseline_battery_open = baseline_battery.stored;
+    let heat_worth = electricity_per_heat(
+        &building,
+        weather,
+        location,
+        house.heat_pump.comfort_min_c,
+        scenario.day(),
+    );
+    let stores_open = inventory(&baseline_battery, &tank, &building, heat_worth);
     let baseline_battery_floor = house.battery.kwh
         * house
             .battery
@@ -3677,56 +3708,12 @@ fn baseline_cost(
         cost.discomfort_eur += outside * hours * DISCOMFORT_EUR_PER_KELVIN_HOUR;
         now += step;
     }
-    // The same ledger the optimised day closes, so both sides are measured in
-    // the same way.
-    //
-    // It is **not** near zero, and the reason is worth naming: both households'
-    // tanks open at half their usable heat whatever the thermostat is set to, so
-    // a household whose set point sits below that mark drains toward it over the
-    // day and is charged for the difference. On the reference winter day that is
-    // €1,19 for a 50 °C household against €0,73 for a 58 °C one — more than the
-    // €0,36 of electricity the set point itself costs. The comparison stays
-    // **fair**, because both sides open in the same state and it cancels in a
-    // saving; what it is not is an instrument for anything about the *tank*,
-    // which is why `the_baseline_household_heats_its_water_the_way_this_household_asked`
-    // asserts on the meter instead.
-    let mean_import = prices
-        .slots
-        .iter()
-        .map(ems_tariff::SlotPrice::import_f64)
-        .sum::<f64>()
-        / prices.slots.len().max(1) as f64;
-    // **The same rule the managed household is charged by**, `.max(0.0)` and
-    // all: ending with a fuller tank than it started with is a real credit and
-    // neither side takes it, because a credit one side can earn and the other
-    // cannot is a comparison between two households rather than between two
-    // decisions.
-    //
-    // Unclamped it would be an arbitrage rather than an accounting entry: the
-    // heat is bought in whatever hours a thermostat demands it and credited back
-    // at the day's *mean* import price, so a baseline that held its water hotter
-    // would come out cheaper for having bought more electricity — the car's
-    // Ladelimit problem, in the tank.
-    //
-    // The **battery** is in this entry now for the same reason the tank is: a
-    // household whose factory controller ended the day emptier than it started
-    // has not saved what its meter says it saved, and a batteryless baseline
-    // had no store to borrow from, so the term could only ever be charged to
-    // the managed side.
-    //
-    // Computed exactly as `stored_at_start` computes it for the managed
-    // household — electrical energy in the battery plus the electricity it would
-    // take to put the tank's heat back, **one** quantity with **one** clamp, at
-    // the plain mean import price. Writing it as two separately clamped terms,
-    // or discounting the battery's half by the round-trip efficiency, would both
-    // have been defensible in isolation and neither is what the other household
-    // is charged — and a ledger that prices the same kilowatt-hour differently
-    // depending on which household is holding it is the asymmetry this whole
-    // function exists to avoid.
-    let stores_open = baseline_battery_open.kwh() + tank_open.kwh() / tank.cop.max(f64::EPSILON);
-    let stores_close =
-        baseline_battery.stored.kwh() + tank.stored.kwh() / tank.cop.max(f64::EPSILON);
-    cost.stored_eur = ((stores_open - stores_close) * mean_import).max(0.0);
+    // The same ledger the managed day closes, at the same price.
+    let cheapest = cheapest_import(prices);
+    cost.stored_eur = stores_open.drawn_down_eur(
+        &inventory(&baseline_battery, &tank, &building, heat_worth),
+        cheapest,
+    );
     let (baseline_shared_kwh, sharing_eur) = community.settle(prices);
     cost.sharing_eur = sharing_eur;
     // A window with nowhere to put the programme costs the same on both sides.
@@ -3739,7 +3726,7 @@ fn baseline_cost(
     // charge beyond what the household asked for, because everything up to the
     // target is the service both sides delivered and paid for.
     cost.vehicle_eur = scenario.ev.map_or(0.0, |ev| {
-        -(car_stored - ev.energy_target).max(Energy::ZERO).kwh() * mean_import
+        -(car_stored - ev.energy_target).max(Energy::ZERO).kwh() * cheapest
     });
     let energy_eur_netted = netted
         .iter()
@@ -3787,7 +3774,7 @@ fn score_slot(
     // Watt-hours over the part of the slot that was actually simulated, back to
     // an average power. `covered` is a duration rather than a count of ticks
     // because [`CONTROL_PERIOD`] is a parameter: a count is only a duration
-    // while nobody changes it, and this file used to hold five such counts.
+    // while nobody changes it.
     let hours = covered.as_seconds_f64() / 3600.0;
     if hours <= 0.0 {
         return;
@@ -3798,6 +3785,16 @@ fn score_slot(
     if let Some(band) = load_forecast.at(slot) {
         load_scored.push((band, load_wh / hours));
     }
+}
+
+/// One step's energy as a meter's register would carry it, to a microwatt-hour.
+///
+/// A register has a finite resolution, and a settlement refuses a quantity it
+/// could not multiply exactly.
+fn register_kwh(power: Power, hours: f64) -> Decimal {
+    Decimal::try_from(power.kw() * hours)
+        .unwrap_or_default()
+        .round_dp(9)
 }
 
 /// Initial room temperature shared by the native and wire simulations.

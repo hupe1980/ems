@@ -109,12 +109,6 @@ impl PlanId {
     pub fn new() -> Self {
         Self(Uuid::now_v7())
     }
-
-    /// The underlying UUID.
-    #[must_use]
-    pub const fn as_uuid(&self) -> &Uuid {
-        &self.0
-    }
 }
 
 impl Default for PlanId {

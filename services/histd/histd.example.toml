@@ -22,29 +22,18 @@ shutdown_grace_s = 20
 
 # ── Where the two years live ─────────────────────────────────────────────────
 #
-# PostgreSQL, and not a file. What this daemon holds is every household's § 14a
-# evidence: a file cannot be replicated, cannot be read by a second replica and
-# cannot outlive the node it is on — and SQLite's single write lock put a whole
-# fleet's forwarded evidence behind one mutex.
+# PostgreSQL holds every household's § 14a evidence and is shared by all
+# replicas.
 [database]
-# The **reference**, never the credential. A PostgreSQL URL carries a password,
-# and one in a configuration file is one in an image, in a backup, and
-# eventually in a repository.
+# A reference, never the URL itself: it carries a password.
 url = "env:EMS_HISTD_DATABASE_URL"
-# Per replica. `daemons × replicas × pool_size` has to fit inside the server's
-# own `max_connections`: PostgreSQL costs a backend process per connection.
+# Per replica; daemons × replicas × pool_size must fit max_connections.
 pool_size = 10
-# Fail a request rather than queue it for ever, so a saturated pool surfaces as
-# this daemon's own 503 instead of a caller's timeout with nothing in the logs.
+# A saturated pool answers 503 after this long.
 acquire_timeout_s = 5
-# Set on **every** connection, and the only bound that survives a client that
-# has already gone away: a Data Act export over two years of a large site is a
-# long query, and one that has lost its reader holds a backend and its locks
-# until PostgreSQL is told otherwise.
+# Bounds every query, including one whose client has gone.
 statement_timeout_s = 30
-# What crosses this socket is a household's whole consumption record. Turn it
-# off only for a unix socket or a test container — the daemon says so in its log
-# when you do.
+# Turn off only for a unix socket or a test container.
 tls = true
 
 # ── Who may read and write ───────────────────────────────────────────────────

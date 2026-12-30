@@ -58,7 +58,7 @@ pub struct ForecastScores {
 /// model produced. Keeping them together makes the third state — a cost that
 /// looks complete beside a missing counterfactual — unrepresentable.
 ///
-/// Only a **simulator** has these. Five of `CostBreakdown`'s six terms are
+/// Only a **simulator** has these. All but one of `CostBreakdown`'s terms are
 /// modelled rather than metered — battery wear, curtailment, discomfort, energy
 /// borrowed from the stores, charge delivered past what was asked for — and the
 /// baseline is a counterfactual that has to be re-run. A box on a wall meters
@@ -151,11 +151,9 @@ pub struct DayKpis {
     /// The furthest the Einspeiseleistung ever went over the § 9 EEG ceiling,
     /// watts. Zero on a compliant day.
     ///
-    /// § 14a has had a compliance answer since the first day this type existed
-    /// and § 9 EEG had none, which is a strange asymmetry to keep: both are
-    /// statutory limits on the same connection point, both are enforced by the
-    /// same guard on the same tick, and only one of them was ever checked. A
-    /// fleet could not tell that a roof was feeding in over its cap.
+    /// Both § 14a and § 9 EEG are statutory limits on the same connection
+    /// point, enforced by the same guard on the same tick, so both get a
+    /// compliance answer.
     ///
     /// Measured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG
     /// says Leistung. The quarter-hour register a settlement is built from is a
@@ -375,12 +373,9 @@ pub struct Summary {
     pub breached: Vec<Finding>,
     /// **Every** day a roof fed in above its § 9 EEG ceiling.
     ///
-    /// The other statutory limit on the same connection point, and for a long
-    /// time the fleet had no answer about it at all: § 14a arrives as an
-    /// instruction and leaves a record, § 9 Abs. 2 applies by force of law and
-    /// leaves none, so the one that needed watching hardest was the one nothing
-    /// watched. A list rather than a rate, for the same reason as
-    /// [`Summary::breached`].
+    /// The other statutory limit on the same connection point. § 9 applies by
+    /// force of law and leaves no record, so a breach shows only here. A list
+    /// rather than a rate, for the same reason as [`Summary::breached`].
     pub over_feed_in_ceiling: Vec<Finding>,
     /// Every day a commanded ceiling went below the minimum of `[A1 4.5]`.
     ///

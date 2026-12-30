@@ -13,6 +13,7 @@ use ems_core::prelude::{
     BuildingClass, Current, Energy, GeoPoint, MaloId, MeloId, Para9Status, Power, Rc2, Site, Slot,
     Soc,
 };
+use ems_optimizer::EvSession;
 use ems_tariff::levies::Levies;
 use ems_tariff::tariff::{EnergyPrice, FeedIn, NetworkCharge, Tariff};
 use rust_decimal::Decimal;
@@ -211,20 +212,13 @@ pub struct ControlSettings {
     pub solve_budget_s: f64,
     /// What this household will pay to avoid something other than money.
     ///
-    /// Both default to zero, which is the plain economic plan. They are here
-    /// because for a long time they were reachable from nothing: the solver read
-    /// them and no configuration could set them, so a household that had bought
-    /// a battery for independence had no way to say so.
+    /// Both default to zero, which is the plain economic plan. A household that
+    /// bought a battery for independence says so here.
     pub preferences: Preferences,
     /// How the planner treats the fact that its forecasts are wrong.
     ///
     /// The median by default, which is what every figure in this workspace is
-    /// measured against — and, until this field existed, the only policy a real
-    /// box could run at all. The whole scenario construction (three futures on
-    /// the band the forecast already publishes, non-anticipative on the first
-    /// slot, a Rockafellar–Uryasev tail) was reachable from `hemsd simulate`
-    /// and from nothing on a wall, so a household could not act on the very
-    /// trade-off `hemsd risk` measured for it.
+    /// measured against. `hemsd risk` measures what the others are worth.
     pub risk: RiskSettings,
 }
 
@@ -257,6 +251,11 @@ pub enum RiskSettings {
     /// statement about it is that it buys a better **mean where a service is at
     /// risk** and a smaller shortfall, not a better bad day.
     Hedged,
+    /// [`Self::Hedged`] while the car needs most of the time it has left, and
+    /// [`Self::Median`] otherwise.
+    ///
+    /// The premium is paid only on the evenings that have something to insure.
+    Adaptive,
     /// One chosen quantile of each forecast — the cheap robustness knob.
     ///
     /// Pessimistic production and pessimistic load, one solve. It is the
@@ -265,23 +264,20 @@ pub enum RiskSettings {
     /// on every ordinary day with no credit on the bad one, because the model
     /// never priced the bad one. It is here because a household with a small
     /// battery against a large array sometimes wants exactly that and nothing
-    /// more expensive — a case the code claimed to serve while no configuration
-    /// could select it.
+    /// more expensive.
     Pessimistic,
 }
 
 impl RiskSettings {
-    /// This setting as the planner's own type.
-    ///
-    /// `adaptive` is deliberately absent: it triggers on
-    /// `EvSession::tightness`, and a real box has no charging session in its
-    /// plan yet — the car is a *driver* away. A
-    /// policy that could never fire would be a fifth name for the median.
+    /// This setting as the planner's own type, for a plan that has this charging
+    /// session in it.
     #[must_use]
-    pub fn model(self) -> ems_optimizer::Risk {
+    pub fn model(self, session: Option<&EvSession>, now: Slot) -> ems_optimizer::Risk {
         use ems_optimizer::Quantile;
+        let tight = || session.is_some_and(|s| s.tightness(now) > crate::scenario::TIGHT_SESSION);
         match self {
-            Self::Median => ems_optimizer::Risk::deterministic(),
+            Self::Adaptive if tight() => ems_optimizer::Risk::hedged(),
+            Self::Median | Self::Adaptive => ems_optimizer::Risk::deterministic(),
             Self::Expected => ems_optimizer::Risk::expected(),
             Self::Hedged => ems_optimizer::Risk::hedged(),
             // Dull *and* hungry: a household's bad day is the correlated one.
@@ -401,10 +397,7 @@ impl ControlSettings {
 
 /// What the household pays and earns for a kilowatt-hour.
 ///
-/// The one thing that was hard-coded for the whole life of this project and
-/// could not be, once a box managed a house that was not the reference one: a
-/// planner optimising against somebody else's tariff produces a schedule that
-/// is optimal for nobody, and nothing about the result looks wrong.
+/// A plan against the wrong tariff looks right and is optimal for nobody.
 ///
 /// Everything here is **net** ct/kWh, because that is how a German price sheet
 /// is written; `ems_tariff::Levies` adds the levies and the value-added tax.
@@ -937,7 +930,7 @@ impl Default for SiteSettings {
             declared: reference
                 .declared
                 .iter()
-                .map(|(id, d)| (id.clone(), DeclaredSettings::from(*d)))
+                .map(|(id, d)| (id.clone(), DeclaredSettings::from(d.clone())))
                 .collect(),
             battery_kwh: battery.kwh.kwh(),
             battery_kw: battery.power.kw(),
@@ -1096,6 +1089,10 @@ pub struct DeclaredSettings {
     /// Whether the operator moved it into the netzorientierte Steuerung
     /// voluntarily `[A1 10.4]`. Irreversible, and the operator may not refuse.
     pub switched_voluntarily: bool,
+    /// Who operates it, if not the household: a landlord or a contractor `[A1
+    /// 2.4.2]`. The same name for the devices of one operator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operated_by: Option<String>,
     /// Why it is not a steuerbare Verbrauchseinrichtung at all `[A1 3.1.b]`:
     /// `public_charge_point`, `emergency_services` or
     /// `non_residential_heating_or_cooling`.
@@ -1110,6 +1107,7 @@ impl From<Declared> for DeclaredSettings {
             commissioned: d.commissioned_at.map(iso_date),
             legacy_status: d.legacy_status,
             switched_voluntarily: d.switched_voluntarily,
+            operated_by: d.operated_by,
             exemption: d.exemption,
         }
     }
@@ -1121,7 +1119,7 @@ impl From<Declared> for DeclaredSettings {
 /// roof's feed-in* — and the answer is a decision tree over them rather than
 /// independent switches. Flat on `[site]` they read like unrelated
 /// booleans; here the order they are consulted in is visible.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 // Four facts an installer ticks off, each of its own paragraph.
 #[allow(clippy::struct_excessive_bools)]
@@ -1150,6 +1148,12 @@ pub struct Para9Settings {
     /// The operator declared zero feed-in to the network operator, § 3 Nr. 36b
     /// and § 9 Abs. 2c EEG 2027. The box then holds the export at zero.
     pub zero_feed_in: bool,
+    /// The installed power, in kWp, of the solar plants somebody else runs on the
+    /// same plot or building, commissioned within the same twelve calendar
+    /// months. § 9 Abs. 3 S. 1 EEG counts them for the size bands. `0` says there
+    /// are none; left out, the box says that its answer rests on this roof alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub others_kwp: Option<f64>,
 }
 
 impl Default for Para9Settings {
@@ -1167,6 +1171,7 @@ impl From<Para9Status> for Para9Settings {
             steckersolargeraet: p.steckersolargeraet,
             legacy_70_percent: p.legacy_70_percent,
             zero_feed_in: p.zero_feed_in,
+            others_kwp: p.others_dc.map(Power::kw),
         }
     }
 }
@@ -1175,7 +1180,8 @@ impl Para9Settings {
     /// The § 9 EEG facts this declares.
     ///
     /// # Errors
-    /// [`SettingsError::NotADate`] on a meter date that is not one.
+    /// [`SettingsError::NotADate`] on a meter date that is not one, and
+    /// [`SettingsError::OthersPower`] on a power that is not one.
     pub fn status(&self) -> Result<Para9Status, SettingsError> {
         let imsys_since = self
             .imsys_since
@@ -1192,6 +1198,14 @@ impl Para9Settings {
             steckersolargeraet: self.steckersolargeraet,
             legacy_70_percent: self.legacy_70_percent,
             zero_feed_in: self.zero_feed_in,
+            others_dc: self
+                .others_kwp
+                .map(|kwp| {
+                    (kwp.is_finite() && kwp >= 0.0)
+                        .then(|| Power::from_kw(kwp))
+                        .ok_or(SettingsError::OthersPower(kwp))
+                })
+                .transpose()?,
         })
     }
 }
@@ -1230,6 +1244,7 @@ impl DeclaredSettings {
             commissioned_at,
             legacy_status: self.legacy_status,
             switched_voluntarily: self.switched_voluntarily,
+            operated_by: self.operated_by.clone(),
             exemption: self.exemption,
         })
     }
@@ -1249,6 +1264,9 @@ pub enum SettingsError {
         /// What was given.
         value: String,
     },
+    /// The installed power of other operators' plants that is not a power.
+    #[error("site.para9.others_kwp is {0}: it is a power in kWp, zero or more")]
+    OthersPower(f64),
     /// A date was given that is not one.
     #[error("{field} is {value:?}, which is not an RFC 3339 date like 2024-06-01")]
     NotADate {
@@ -2204,11 +2222,10 @@ meter_id = "06855817"
 
     #[test]
     fn the_roof_the_installer_described_is_the_roof_the_box_models() {
-        // The chain that was broken: `PvArray` has carried a tilt and an azimuth
-        // since the site model existed, the forecast reads both, and the daemon
-        // wrote 35°/180° into every household in the country. An east-west array
-        // was modelled as due south and left the correction to absorb a *shape*
-        // error it can only take a level out of.
+        // The forecast reads the tilt and azimuth of each `PvArray`, so they
+        // have to arrive as the installer described them. An east-west array
+        // modelled as due south leaves the correction to absorb a *shape* error
+        // it can only take a level out of.
         let settings = SiteSettings {
             pv_planes: vec![
                 PlaneSettings {
@@ -2297,10 +2314,9 @@ meter_id = "06855817"
     #[test]
     fn a_roof_from_the_exempt_window_is_not_capped_at_sixty_per_cent() {
         // § 100 Abs. 3b EEG disapplies § 9 Abs. 2 entirely to a system
-        // commissioned between 01.01.2023 and 24.02.2025. The daemon used to
-        // stamp 2025-03-01 on every asset, so such a roof was curtailed at 60 %
-        // every sunny midday for the life of the installation — for a limitation
-        // the statute never reached it with.
+        // commissioned between 01.01.2023 and 24.02.2025. With any other
+        // commissioning date such a roof would be curtailed at 60 % every sunny
+        // midday, for a limitation the statute never reached it with.
         let capped = SiteSettings::default();
         let exempt = SiteSettings {
             declared: [(
@@ -2823,10 +2839,9 @@ asset = "netzanschluss"
 
     #[test]
     fn a_size_of_zero_is_the_absence_of_the_device() {
-        // The gap this closes: a household with no battery used to describe a
-        // battery of no size — an asset the arbiter decided for, the S2
-        // description named, and `/v1/status` listed as undriven. A site model
-        // is a list of what is *there*.
+        // A site model is a list of what is *there*. A battery of no size would
+        // be an asset the arbiter decides for, the S2 description names, and
+        // `/v1/status` lists as undriven.
         let settings = SiteSettings {
             pv_planes: Vec::new(),
             battery_kwh: 0.0,

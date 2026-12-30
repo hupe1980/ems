@@ -271,6 +271,11 @@ impl NativeHouse {
         self.lock().set_load(kw).map_err(PyValueError::new_err)
     }
 
+    /// Whether the device on `unit` answers.
+    fn set_silent(&self, unit: u8, silent: bool) {
+        self.lock().set_silent(unit, silent);
+    }
+
     fn reading(&self) -> ReadingTuple {
         reading(&self.lock().reading())
     }
@@ -418,8 +423,13 @@ fn bounded(seconds: f64) -> PyResult<std::time::Duration> {
 #[pymethods]
 impl NativeSteuerbox {
     #[new]
-    #[pyo3(signature = (*, identity, trust, accept_first))]
-    fn new(identity: Option<&str>, trust: Option<&str>, accept_first: bool) -> PyResult<Self> {
+    #[pyo3(signature = (*, identity, trust, accept_first, feed_in))]
+    fn new(
+        identity: Option<&str>,
+        trust: Option<&str>,
+        accept_first: bool,
+        feed_in: bool,
+    ) -> PyResult<Self> {
         let trust = match (trust, accept_first) {
             (Some(t), false) => steuerbox::Trust::Only(ski(t)?),
             (None, true) => steuerbox::Trust::First,
@@ -439,7 +449,7 @@ impl NativeSteuerbox {
         let runtime = runtime()?;
         let handle = {
             let _guard = runtime.enter();
-            steuerbox::Steuerbox::start(identity, trust)
+            steuerbox::Steuerbox::start(identity, trust, feed_in)
         };
         Ok(Self {
             runtime,

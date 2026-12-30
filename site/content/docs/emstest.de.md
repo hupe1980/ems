@@ -1,9 +1,10 @@
 +++
 title = "Testen mit emstest"
-description = "emstest testet jeden Energiemanager aus pytest: simulierter SunSpec-Haushalt und EEBUS-Steuerbox nach § 14a; ein Test scheitert an überschrittener Einspeisegrenze oder verlorener Grenze."
+description = "Jeden Energiemanager mit emstest aus pytest testen: ein simulierter SunSpec-Haushalt und eine EEBUS-Steuerbox nach § 14a finden verpasste Grenzen."
 weight = 13
 
 [extra]
+meta_title = "HEMS mit pytest und virtueller Steuerbox testen"
 group = "Integration and operations"
 +++
 
@@ -128,6 +129,8 @@ def test_the_cap_holds(make_house):
 
 Ein Test mit Grenze schlägt bei jedem Schritt darüber fehl: ein `with House(...)`-Block beim Verlassen, der Haushalt einer Fixture beim Abbau und `house.assert_feed_in_cap_held()` sofort. `house.breaches` listet jede Folge von Schritten über der Grenze mit ihrer höchsten Einspeisung. Mit `feed_in_cap_kw=` an `House` gilt sie ab dem ersten Schritt.
 
+`house.silence("meter")` trennt die Leitung zum Netzzähler, zu `"inverter"` oder `"battery"`: Lesen und Schreiben schlagen dort fehl, während der übrige Haushalt weiterläuft. So prüft ein Test, dass eine Grenze auch ohne das Gerät gehalten wird. `house.answer("meter")` stellt sie wieder her.
+
 ```text
 HemsError: grid export went past the 4.00 kW feed-in cap in 23 step(s), 1 run(s); worst 6.50 kW
 
@@ -155,6 +158,7 @@ LostLimit: the § 14a limit of 4.2 kW (import) set at 10:00:05 was not taken wit
 
 ```python
 box = et.Steuerbox(trust="<HEMS SKI>")
+# feed_in=True: die Box spricht neben LPC auch LPP (§ 9 EEG)
 box.connect("192.0.2.10:4712")       # oder box.listen(port=4712); box.wait_ready()
 box.limit(4.2, duration=7200)        # Acknowledgement(active=True, kw=4.2, …)
 box.clear()                          # deaktiviert die Grenze

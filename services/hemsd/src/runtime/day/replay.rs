@@ -189,6 +189,8 @@ pub struct GridReplay {
 pub(crate) struct Capture {
     twins: Option<[PvSim; 2]>,
     elapsed: std::time::Duration,
+    /// A tick failed a check, so the quarter hour proves nothing.
+    refused: bool,
     energy_wh: [[f64; 2]; 2],
 }
 
@@ -201,6 +203,7 @@ impl Capture {
     ) {
         let Some(s) = sample else {
             self.twins = None;
+            self.refused = true;
             return;
         };
         let twins = self.twins.get_or_insert(
@@ -220,14 +223,17 @@ impl Capture {
         if let Some(battery) = s.storage
             && !battery.same_service([planned - battery.actual, autonomous - battery.actual], dt)
         {
+            self.refused = true;
             return;
         }
         if twins.iter().any(|sim| sim.producing > s.baseline) {
+            self.refused = true;
             return;
         }
         // Independent control may enforce an unpublished grid envelope. Only
         // compare a shadow plan whose exchange stays inside the observed bounds.
         if shadow && (planned.inflow() > s.grid.inflow() || planned.outflow() > s.grid.outflow()) {
+            self.refused = true;
             return;
         }
         for (sum, power) in self.energy_wh.iter_mut().zip([planned, autonomous]) {
@@ -240,7 +246,7 @@ impl Capture {
     pub(crate) fn close(&mut self) -> Option<GridReplay> {
         let elapsed = std::mem::take(&mut self.elapsed);
         let energy = std::mem::take(&mut self.energy_wh);
-        if elapsed != std::time::Duration::from_mins(15) {
+        if std::mem::take(&mut self.refused) || !super::is_a_quarter(elapsed) {
             return None;
         }
         let units = |[import, export]: [f64; 2]| -> Option<[i64; 2]> {

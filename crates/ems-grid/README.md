@@ -8,7 +8,7 @@ specification. A rule without a citation is a bug.
 
 | What | Where it comes from |
 |---|---|
-| Which devices are steuerbare Verbrauchseinrichtungen, and the per-Fallgruppe summation | `[A1 2.4]` |
+| Which devices are steuerbare Verbrauchseinrichtungen, and the summation per Fallgruppe and operator | `[A1 2.4]` |
 | Participation and the transitional regimes to 2028 | `[A1 3.1]`, `[A1 10]` |
 | The minimum power a network operator may not go below, with the Gleichzeitigkeitsfaktor table | `[A1 4.5]` |
 | The five-state EEBUS LPC/LPP machine: heartbeat, failsafe, release | EEBUS LPC TS §§ 2.2–2.3 |

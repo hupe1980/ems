@@ -173,7 +173,7 @@ pub(super) async fn drive(
     register += first / 4;
     let pause = grid.quarter(first).await?;
     station.shutdown(Duration::from_millis(250)).await;
-    while central.sessions().await.contains(station.identity()) {
+    while central.sessions().contains(station.identity()) {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     let resume = grid.quarter(0).await?;

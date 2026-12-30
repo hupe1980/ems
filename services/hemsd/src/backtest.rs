@@ -141,12 +141,13 @@ fn mean(values: &[f64]) -> f64 {
 /// # Errors
 /// When the household described by the scenario is not a valid site.
 pub fn spread_over_days(scenario: &Scenario, days: usize) -> anyhow::Result<Spread> {
-    let mut savings = Vec::with_capacity(days);
-    let mut unserved = Vec::with_capacity(days);
-    let mut pv = Calibration::default();
-    let mut load = Calibration::default();
-    let started = std::time::Instant::now();
-    for day in 0..days {
+    // Half the cores: the solver stops on a wall-clock budget, so days that wait
+    // for a core would be planned worse than the same days run alone.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get().div_ceil(2))
+        .min(days.max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let one = |day: usize| -> anyhow::Result<(f64, DayResult)> {
         let mut one = scenario.clone();
         // A different day with the same statistics. The multiplier is the same
         // golden-ratio odd constant `ems-sim` mixes with, so consecutive
@@ -155,7 +156,44 @@ pub fn spread_over_days(scenario: &Scenario, days: usize) -> anyhow::Result<Spre
             .weather
             .seed
             .wrapping_add((day as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let result: DayResult = run(&one)?;
+        let started = std::time::Instant::now();
+        let result = run(&one)?;
+        Ok((started.elapsed().as_secs_f64(), result))
+    };
+    let mut results = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let day = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if day >= days {
+                            return done;
+                        }
+                        done.push((day, one(day)));
+                    }
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect::<Vec<_>>()
+    });
+    results.sort_by_key(|(day, _)| *day);
+
+    let mut savings = Vec::with_capacity(days);
+    let mut unserved = Vec::with_capacity(days);
+    let mut pv = Calibration::default();
+    let mut load = Calibration::default();
+    let mut seconds = 0.0;
+    for (_, result) in results {
+        let (took, result) = result?;
+        seconds += took;
         savings.push(result.saving_eur());
         unserved.push(result.cost.unserved_eur);
         // Each day is one **episode**, whatever its slot count — which is the
@@ -166,7 +204,7 @@ pub fn spread_over_days(scenario: &Scenario, days: usize) -> anyhow::Result<Spre
     Ok(Spread {
         savings_eur: savings,
         unserved_eur: unserved,
-        seconds: started.elapsed().as_secs_f64(),
+        seconds,
         pv_forecast: pv,
         load_forecast: load,
     })

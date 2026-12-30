@@ -31,19 +31,24 @@
 //! that had to re-pair its Steuerbox after a power cut is a household whose §
 //! 14a compliance depends on somebody being at home.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use eebus::cert::{self, CertParams, Identity};
-use eebus::runtime::{Node, TrustStore, TrustedPeer};
+use eebus::runtime::{
+    ConnectionError, KEEPALIVE_INTERVAL, Node, PONG_TIMEOUT, ShipConnection, TrustStore,
+    TrustedPeer,
+};
 use eebus::ship::Ski;
 use eebus::tls::ShipTls;
 use ems_core::prelude::AssetId;
 use ems_drv::LinkState;
 use ems_service::Shutdown;
 use tokio::sync::Mutex;
+use tokio::task::{AbortHandle, JoinSet};
 
 use crate::drivers::{Attached, DriverId};
-use crate::runtime::transport::Shared;
+use crate::runtime::transport::{Shared, wake_in};
 use crate::store::{Store, StoredIdentity};
 
 /// How the box presents itself on the EEBUS network.
@@ -224,18 +229,16 @@ pub struct Waiting {
 /// Trusting a peer, and un-trusting it, while the box is running.
 ///
 /// § 14a commissioning is one exchange of forty hex digits in each direction,
-/// and field reports make it the single most common thing that goes wrong. Until
-/// this existed the household's half was a **static list in a TOML file**: an
-/// installer standing in a cellar with the Steuerbox's SKI in front of them had
-/// to edit a configuration file and restart the box, and a box that restarts
-/// loses its § 14a session, its plan and its place in the control period.
+/// and field reports make it the single most common thing that goes wrong. A
+/// SKI can be approved without a restart, which would cost the § 14a session
+/// and the plan.
 ///
-/// So a SKI can be approved on a running box. It costs nothing to make safe,
-/// because SHIP already did the hard part: an unapproved peer completes TLS —
-/// which *proves* its SKI rather than taking its word — and is held in the
-/// pending state, and an approval added meanwhile lets that same waiting
-/// handshake through. The installer reads the SKI off the Steuerbox, approves
-/// it, and the session that was already waiting completes.
+/// It costs nothing to make safe, because SHIP already did the hard part: an
+/// unapproved peer completes TLS — which *proves* its SKI rather than taking
+/// its word — and is held in the pending state, and an approval added meanwhile
+/// lets that same waiting handshake through. The installer reads the SKI off
+/// the Steuerbox, approves it, and the session that was already waiting
+/// completes.
 ///
 /// Persisted immediately, for the reason the key is: a pairing that did not
 /// survive a power cut is a household whose § 14a compliance depends on somebody
@@ -252,6 +255,9 @@ pub struct Trust {
     /// It is here because the stored identity is one row, so writing the trust
     /// store back means writing the key with it.
     kept: KeptPem,
+    /// The household's own devices, which are in the node's trust store so that
+    /// this box can dial them, and are no control box.
+    devices: BTreeSet<Ski>,
 }
 
 /// The box's key and certificate as the store keeps them, carried so a write of
@@ -286,12 +292,14 @@ impl Trust {
         store: Option<Arc<Mutex<Store>>>,
         ship_id: String,
         kept: KeptPem,
+        devices: BTreeSet<Ski>,
     ) -> Self {
         Self {
             node,
             store,
             ship_id,
             kept,
+            devices,
         }
     }
 
@@ -336,10 +344,9 @@ impl Trust {
     /// The peers whose handshake is **waiting on a decision right now**, with the
     /// SKI an installer has to compare against the label on the box.
     ///
-    /// This is the half of § 14a commissioning that used to be missing. An
-    /// unapproved peer completes TLS — so its SKI is *proved* rather than
-    /// claimed — and SHIP holds it in the pending state precisely so a person can
-    /// read it. Without this the SKI had to come off the Steuerbox instead,
+    /// An unapproved peer completes TLS — so its SKI is *proved* rather than
+    /// claimed — and SHIP holds it in the pending state precisely so a person
+    /// can read it. Without this the SKI has to come off the Steuerbox instead,
     /// which works and is the step field reports name as the most common
     /// commissioning failure in the whole installation.
     ///
@@ -374,15 +381,20 @@ impl Trust {
         Ok(())
     }
 
-    /// The SKIs this box will exchange data with.
+    /// The SKIs of the control boxes this box takes limits from.
     #[must_use]
     pub fn peers(&self) -> Vec<String> {
+        self.control_boxes()
+            .map(|peer| peer.ski().to_display_string())
+            .collect()
+    }
+
+    fn control_boxes(&self) -> impl Iterator<Item = TrustedPeer> {
         self.node
             .trust_store()
             .peers()
             .into_iter()
-            .map(|peer| peer.ski.to_display_string())
-            .collect()
+            .filter(|peer| !self.devices.contains(&peer.ski()))
     }
 
     /// Approve a peer, and remember it across a reboot.
@@ -432,9 +444,9 @@ impl Trust {
             // for as long as the process lives.
             return Ok(());
         };
-        let trusted = self
-            .node
-            .trust_store()
+        // Without the devices: the configuration names those, and one it no
+        // longer names would come back as a control box.
+        let trusted = TrustStore::restored(self.control_boxes())
             .to_json()
             .map_err(|e| ShipError::Identity(e.to_string()))?;
         let keep = StoredIdentity {
@@ -542,21 +554,28 @@ fn is_link_local(ip: std::net::IpAddr) -> bool {
 
 /// Accept Steuerbox sessions and move datagrams, until the process stops.
 ///
-/// One connection at a time is deliberate: a Controllable System has exactly one
+/// One session at a time is deliberate: a Controllable System has exactly one
 /// Energy Guard (LPC implementation guide § 3.8), and accepting a second while
 /// one is open is how two boxes end up writing limits to the same household.
+/// Handshakes are another matter. A peer nobody has approved may wait half an
+/// hour for a person, so they run beside this loop, and the first approved peer
+/// to finish ends the rest.
 ///
-/// The announcement follows that rule rather than sitting beside it. SHIP asks a
-/// node to **stop announcing while it cannot accept another connection**, so the
-/// record is withdrawn for the length of a session and put back when it ends —
-/// which is also the honest thing to publish, because a second Energy Guard that
-/// found this box and dialled it would be refused.
+/// `devices` are the household's own EEBUS devices, which this box dials. They
+/// share its trust store and are approved for that alone: a heat pump that found
+/// the announcement and dialled back would hold the control box's one session.
+///
+/// The announcement follows the session. SHIP asks a node to **stop announcing
+/// while it cannot accept another connection**, so the record is withdrawn for
+/// the length of a session and put back when it ends.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     node: Arc<Node>,
     listener: tokio::net::TcpListener,
     registry: Shared,
     on: Attached,
     settings: ShipSettings,
+    devices: BTreeSet<Ski>,
     health: ems_service::Health,
     shutdown: Shutdown,
 ) {
@@ -564,70 +583,9 @@ pub async fn run(
     let Attached { driver, asset } = on;
     let port = listener.local_addr().map_or(0, |a| a.port());
     let mut mdns = announce(&settings, &ski, port);
-    loop {
-        // The driver's clock runs between sessions too. A Steuerbox whose
-        // connection has closed is exactly the one whose heartbeat has stopped:
-        // left unticked here, the machine would sit in `Limited` for ever —
-        // never the failsafe of `[LPC-911]`, and never the end of the limit
-        // either.
-        let accepted = loop {
-            let now = time::OffsetDateTime::now_utc;
-            let deadline = registry.lock().await.deadline_of(driver);
-            let wait = deadline.map(|at| {
-                std::time::Duration::try_from(at - now()).unwrap_or(std::time::Duration::ZERO)
-            });
-            tokio::select! {
-                biased;
-                () = shutdown.clone().wait() => {
-                    withdraw(&mut mdns);
-                    return;
-                }
-                accepted = listener.accept() => break accepted,
-                () = sleep_for(wait) => {
-                    registry.lock().await.on_timeout_of(driver, now());
-                }
-            }
-        };
-        let (stream, from) = match accepted {
-            Ok(pair) => pair,
-            Err(error) => {
-                tracing::warn!(%error, "a SHIP connection could not be accepted");
-                continue;
-            }
-        };
-        // The handshake, which is where each end learns the other's SKI and
-        // where an untrusted peer is held short of the data phase.
-        //
-        // `accept_reporting` rather than `accept` so the SKI reaches the log the
-        // moment the peer is held, not only `/v1/pairing`. An installer with a
-        // terminal and no browser is the ordinary case in a cellar, and this is
-        // the number they have to compare with the label on the Steuerbox — the
-        // § 14a commissioning step field reports name as the one that most often
-        // goes wrong. The callback runs on this task, so it does nothing but log.
-        let connection = match node
-            .accept_reporting(
-                stream,
-                Some(Box::new(|peer: eebus::runtime::PendingPeer| {
-                    tracing::warn!(
-                        ski = %peer.ski.to_display_string(),
-                        fingerprint = %peer.fingerprint,
-                        "a peer is waiting to be approved — compare this SKI with the \
-                         label on the device, then POST it to /v1/pairing"
-                    );
-                })),
-            )
-            .await
-        {
-            Ok(connection) => connection,
-            Err(error) => {
-                // Worth a line rather than silence: the ordinary cause is a
-                // Steuerbox whose SKI nobody has approved yet, and that is the
-                // commissioning step this workspace names as the one that most
-                // often goes wrong.
-                tracing::warn!(%from, %error, "the SHIP handshake did not complete");
-                continue;
-            }
-        };
+    while let Some((from, connection)) =
+        next_steuerbox(&node, &listener, &registry, driver, &devices, &shutdown).await
+    {
         // The negotiated version is worth a line, because 1.0 and 1.1 differ in
         // a way that shows up much later: only 1.1 carries `accessMethods.id`,
         // which is what a peer would be dialled back with. An installer reading
@@ -642,15 +600,128 @@ pub async fn run(
         // The one slot is taken, so nothing should be told this box is free.
         withdraw(&mut mdns);
         health.good("grid", time::OffsetDateTime::now_utc());
-        session(connection, &registry, driver, &asset, &shutdown).await;
+        session(connection, &registry, driver, &asset, &shutdown, SHIP).await;
         health.bad("grid", "the Steuerbox disconnected");
         registry
             .lock()
             .await
             .on_link(driver, LinkState::Down, time::OffsetDateTime::now_utc());
         tracing::info!(%from, "the SHIP session ended");
+        if shutdown.is_triggered() {
+            return;
+        }
         mdns = announce(&settings, &ski, port);
     }
+    withdraw(&mut mdns);
+}
+
+/// How many handshakes run at once.
+///
+/// Past it the oldest gives way to the newest: whoever fills the slots with
+/// connections nobody approves must not be able to keep the Steuerbox out.
+const HANDSHAKES: usize = 16;
+
+/// How long to wait after the listener failed, which it does without a pause
+/// when the process has run out of file descriptors.
+const ACCEPT_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Wait for an approved Steuerbox. `None` once the process stops.
+///
+/// The driver's clock runs meanwhile. A Steuerbox whose connection has closed is
+/// exactly the one whose heartbeat has stopped: left unticked here, the machine
+/// would sit in `Limited` for ever, never reaching the failsafe of `[LPC-911]`
+/// or the end of the limit.
+///
+/// Returning drops the handshakes still running, which closes their sockets.
+async fn next_steuerbox(
+    node: &Arc<Node>,
+    listener: &tokio::net::TcpListener,
+    registry: &Shared,
+    driver: DriverId,
+    devices: &BTreeSet<Ski>,
+    shutdown: &Shutdown,
+) -> Option<(std::net::SocketAddr, ShipConnection)> {
+    let now = time::OffsetDateTime::now_utc;
+    let mut handshakes = JoinSet::new();
+    let mut running: VecDeque<AbortHandle> = VecDeque::new();
+    loop {
+        let wait = wake_in(registry.lock().await.deadline_of(driver), now());
+        tokio::select! {
+            () = shutdown.clone().wait() => return None,
+            () = tokio::time::sleep(wait) => registry.lock().await.on_timeout_of(driver, now()),
+            accepted = listener.accept() => match accepted {
+                Ok((stream, from)) => {
+                    running.retain(|handshake| !handshake.is_finished());
+                    if running.len() == HANDSHAKES
+                        && let Some(oldest) = running.pop_front()
+                    {
+                        tracing::warn!("too many EEBUS handshakes at once, the oldest was dropped");
+                        oldest.abort();
+                    }
+                    running.push_back(
+                        handshakes.spawn(handshake(Arc::clone(node), stream, from)),
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "a SHIP connection could not be accepted");
+                    tokio::time::sleep(ACCEPT_AGAIN).await;
+                }
+            },
+            // Without a handshake this branch is off; one dropped above ends
+            // here too, as a cancelled task.
+            Some(finished) = handshakes.join_next() => {
+                let Ok((from, outcome)) = finished else { continue };
+                match outcome {
+                    Ok(connection) if devices.contains(&connection.peer()) => {
+                        tracing::info!(
+                            %from,
+                            peer = %connection.peer(),
+                            "one of the household's own devices dialled this box, which dials it itself"
+                        );
+                        // Off the loop: the peer has two seconds to confirm.
+                        tokio::spawn(connection.close(
+                            eebus::ship::ConnectionCloseReason::Unspecific,
+                            CLOSE_WITHIN,
+                        ));
+                    }
+                    Ok(connection) => return Some((from, connection)),
+                    // Worth a line rather than silence: the ordinary cause is a
+                    // Steuerbox whose SKI nobody has approved yet, and that is
+                    // the commissioning step that most often goes wrong.
+                    Err(error) => {
+                        tracing::warn!(%from, %error, "the SHIP handshake did not complete");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One handshake, which is where each end learns the other's SKI and where an
+/// untrusted peer is held short of the data phase.
+///
+/// The SKI reaches the log the moment the peer is held, and not only
+/// `/v1/pairing`: an installer with a terminal and no browser is the ordinary
+/// case in a cellar, and this is the number they compare with the label on the
+/// Steuerbox.
+async fn handshake(
+    node: Arc<Node>,
+    stream: tokio::net::TcpStream,
+    from: std::net::SocketAddr,
+) -> (
+    std::net::SocketAddr,
+    Result<ShipConnection, ConnectionError>,
+) {
+    let held = |peer: eebus::runtime::PendingPeer| {
+        tracing::warn!(
+            ski = %peer.ski.to_display_string(),
+            fingerprint = %peer.fingerprint,
+            "a peer is waiting to be approved — compare this SKI with the \
+             label on the device, then POST it to /v1/pairing"
+        );
+    };
+    let outcome = node.accept_reporting(stream, Some(Box::new(held))).await;
+    (from, outcome)
 }
 
 /// Stop announcing, and say nothing where there was nothing to stop.
@@ -709,7 +780,7 @@ pub async fn dial(
                     %asset,
                     "dialled an EEBUS device"
                 );
-                session(connection, &registry, driver, &asset, &shutdown).await;
+                session(connection, &registry, driver, &asset, &shutdown, SHIP).await;
                 registry.lock().await.on_link(
                     driver,
                     LinkState::Down,
@@ -747,15 +818,18 @@ const RECONNECT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 /// where the heartbeat timeout lives, and it is the only path to the failsafe of
 /// `[LPC-911]`.
 async fn session(
-    mut connection: eebus::runtime::ShipConnection,
+    mut connection: ShipConnection,
     registry: &Shared,
     driver: DriverId,
     asset: &AssetId,
     shutdown: &Shutdown,
+    alive: KeepAlive,
 ) {
     let now = || time::OffsetDateTime::now_utc();
     registry.lock().await.on_link(driver, LinkState::Up, now());
 
+    let mut pinged = false;
+    let mut ping_at = tokio::time::Instant::now() + alive.interval;
     loop {
         // Everything the driver wants to say goes out first, so a device that
         // has just been woken by its own timer is heard without waiting for the
@@ -770,19 +844,15 @@ async fn session(
                     continue;
                 }
             };
-            if let Err(error) = connection.send(&datagram).await {
+            // Queued, and written by `recv` below: waiting here for a peer that
+            // has stopped reading would stop the driver's clock with it.
+            if let Err(error) = connection.queue(&datagram) {
                 tracing::warn!(%asset, %error, "the SHIP session could not be written to");
                 return;
             }
         }
 
-        let deadline = registry.lock().await.deadline_of(driver);
-        let wait = deadline.map(|at| {
-            // Saturating: a deadline already in the past means "wake now". An
-            // unsigned conversion of a negative duration is a seventy-year
-            // sleep, and here it is a failsafe that never engages.
-            std::time::Duration::try_from(at - now()).unwrap_or(std::time::Duration::ZERO)
-        });
+        let wait = wake_in(registry.lock().await.deadline_of(driver), now());
 
         // `recv` is cancel-safe (eebus 0.13.1): a deadline that fires while it
         // waits loses nothing. Before that it awaited a flush after taking a
@@ -792,8 +862,7 @@ async fn session(
             biased;
             () = shutdown.clone().wait() => {
                 let _ = connection
-                    .close(eebus::ship::ConnectionCloseReason::Unspecific,
-                           std::time::Duration::from_secs(2))
+                    .close(eebus::ship::ConnectionCloseReason::Unspecific, CLOSE_WITHIN)
                     .await;
                 return;
             }
@@ -820,20 +889,48 @@ async fn session(
                     return;
                 }
             },
-            () = sleep_for(wait) => {
+            () = tokio::time::sleep(wait) => {
                 registry.lock().await.on_timeout_of(driver, now());
+            }
+            // SHIP § 10.4. A peer that lost its power closes nothing, and the
+            // socket alone notices only after many minutes. Until then the box
+            // that has started again would find its place taken by itself.
+            () = tokio::time::sleep_until(ping_at) => {
+                if connection.awaiting_pong() {
+                    tracing::warn!(%asset, "the peer no longer answers, the SHIP session is over");
+                    return;
+                }
+                if pinged {
+                    pinged = false;
+                    ping_at += alive.interval.saturating_sub(alive.answer);
+                } else if let Err(error) = connection.queue_ping() {
+                    tracing::warn!(%asset, %error, "the SHIP session could not be written to");
+                    return;
+                } else {
+                    pinged = true;
+                    ping_at += alive.answer;
+                }
             }
         }
     }
 }
 
-/// Sleep for `wait`, or for ever where the driver has no deadline.
-async fn sleep_for(wait: Option<std::time::Duration>) {
-    match wait {
-        Some(d) => tokio::time::sleep(d).await,
-        None => std::future::pending().await,
-    }
+/// How often a peer is asked whether it is still there, and how long it may take
+/// to answer.
+#[derive(Debug, Clone, Copy)]
+struct KeepAlive {
+    interval: std::time::Duration,
+    answer: std::time::Duration,
 }
+
+/// SHIP § 10.4.
+const SHIP: KeepAlive = KeepAlive {
+    interval: KEEPALIVE_INTERVAL,
+    answer: PONG_TIMEOUT,
+};
+
+/// How long a peer has to confirm that a session is over.
+const CLOSE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// An instant in the form `TrustedPeer` records.
 fn rfc3339(at: time::OffsetDateTime) -> String {
@@ -889,5 +986,69 @@ mod announcement_tests {
             toml::from_str("announce = false").expect("a partial section fills its defaults");
         assert!(!off.announce);
         assert_eq!(off.ship_id, ShipSettings::default().ship_id);
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    /// Both ends of an open session: a box, and the Steuerbox it has approved.
+    async fn an_open_session() -> (ShipConnection, ShipConnection) {
+        let node = |name: &str| {
+            let certificate = cert::self_signed(CertParams::new(name)).unwrap();
+            Node::new(name, ShipTls::new(certificate), TrustStore::new())
+        };
+        let (here, there) = (node("hems_keepalive"), node("n:dso_Steuerbox"));
+        here.trust_store().trust(there.ski());
+        there.trust_store().trust(here.ski());
+        let listener = here.listen("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (accepted, dialled) = tokio::join!(
+            async { here.accept(listener.accept().await.unwrap().0).await },
+            there.connect(address)
+        );
+        (accepted.unwrap(), dialled.unwrap())
+    }
+
+    const QUICK: KeepAlive = KeepAlive {
+        interval: std::time::Duration::from_millis(400),
+        answer: std::time::Duration::from_millis(300),
+    };
+
+    /// Whether the session is over within `limit`.
+    async fn ends_within(connection: ShipConnection, limit: std::time::Duration) -> bool {
+        let household = crate::Household::build(&crate::HouseholdConfig::default()).unwrap();
+        let asset = AssetId::new("netzanschluss").unwrap();
+        let mut registry = crate::drivers::Registry::new();
+        let lpc = ems_drv::eebus::Lpc::new(
+            asset.clone(),
+            ems_drv::eebus::Use::Lpc,
+            ems_core::prelude::Power::from_kw(10.5),
+            std::time::Duration::from_hours(2),
+            time::OffsetDateTime::now_utc(),
+        );
+        let driver = registry.register(Box::new(lpc), &household.site).unwrap();
+        let registry = Arc::new(Mutex::new(registry));
+        let (signal, _trigger) = Shutdown::channel();
+        let session = session(connection, &registry, driver, &asset, &signal, QUICK);
+        tokio::time::timeout(limit, session).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_steuerbox_that_lost_its_power_gives_its_place_back() {
+        let (here, _there) = Box::pin(an_open_session()).await;
+        // The other end is still open and nobody reads it, which is what a peer
+        // without power looks like from here.
+        let limit = std::time::Duration::from_secs(10);
+        assert!(Box::pin(ends_within(here, limit)).await);
+    }
+
+    #[tokio::test]
+    async fn a_steuerbox_with_nothing_to_say_keeps_its_session() {
+        let (here, mut there) = Box::pin(an_open_session()).await;
+        let peer = tokio::spawn(async move { while there.recv().await.is_ok() {} });
+        assert!(!Box::pin(ends_within(here, QUICK.interval * 6)).await);
+        peer.abort();
     }
 }

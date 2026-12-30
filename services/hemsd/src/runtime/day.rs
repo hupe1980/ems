@@ -4,6 +4,7 @@ pub mod replay;
 pub mod storage;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use time::Date;
 
@@ -80,6 +81,16 @@ impl Scored {
     }
 }
 
+/// Whether readings that cover `seen` stand for a whole quarter hour.
+///
+/// Ten seconds short still does: a control tick that ran late is not a hole in
+/// the record, and refusing the price of a quarter hour for it left gaps in a
+/// bill whose energy was complete.
+#[must_use]
+pub(crate) fn is_a_quarter(seen: Duration) -> bool {
+    seen + Duration::from_secs(10) >= Duration::from_mins(15)
+}
+
 /// Minutes the arbiter spent on the fallback, accumulated across a day.
 ///
 /// Kept in memory rather than in the store: it is one number a day, and a row
@@ -88,10 +99,8 @@ impl Scored {
 /// see [`Unplanned::minutes`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Unplanned {
-    /// Whole minutes on the fallback since this counter was last rolled.
-    minutes: u32,
-    /// Seconds not yet whole.
-    seconds: u32,
+    /// Time on the fallback since this counter was last rolled.
+    spent: Duration,
     /// Whether the counter has run for the whole of the day it is reporting.
     ///
     /// False after a restart, and it makes the difference between "this box
@@ -105,8 +114,7 @@ impl Unplanned {
     #[must_use]
     pub const fn watching() -> Self {
         Self {
-            minutes: 0,
-            seconds: 0,
+            spent: Duration::ZERO,
             complete: true,
         }
     }
@@ -115,30 +123,24 @@ impl Unplanned {
     #[must_use]
     pub const fn resumed() -> Self {
         Self {
-            minutes: 0,
-            seconds: 0,
+            spent: Duration::ZERO,
             complete: false,
         }
     }
 
-    /// Add one control period, which the arbiter spent with or without a plan.
-    pub const fn tick(&mut self, had_a_plan: bool, period_s: u32) {
+    /// Add the time since the last tick, spent with or without a usable plan.
+    pub fn tick(&mut self, had_a_plan: bool, dt: Duration) {
         if !had_a_plan {
-            self.seconds += period_s;
-            self.minutes += self.seconds / 60;
-            self.seconds %= 60;
+            self.spent += dt;
         }
     }
 
     /// The minutes to report, or `None` where the box was not watching for all
     /// of the day.
     #[must_use]
-    pub const fn minutes(&self) -> Option<u32> {
-        if self.complete {
-            Some(self.minutes)
-        } else {
-            None
-        }
+    pub fn minutes(&self) -> Option<u32> {
+        self.complete
+            .then(|| u32::try_from(self.spent.as_secs() / 60).unwrap_or(u32::MAX))
     }
 
     /// Begin a new day, watching all of it.
@@ -167,10 +169,10 @@ pub struct Clipping {
 
 impl Clipping {
     /// Add one control period.
-    pub fn tick(&mut self, refused: ems_core::units::Power, period_s: u32) {
+    pub fn tick(&mut self, refused: ems_core::units::Power, dt: Duration) {
         if refused > ems_core::units::Power::ZERO {
             self.ticks = self.ticks.saturating_add(1);
-            self.kwh += refused.kw() * f64::from(period_s) / 3600.0;
+            self.kwh += refused.kw() * dt.as_secs_f64() / 3600.0;
         }
     }
 
@@ -485,16 +487,16 @@ mod tests {
         // and a fleet that adds unplanned minutes across a rollout must not read
         // a reboot as a clean day *or* as a fault.
         let mut counter = Unplanned::resumed();
-        counter.tick(false, 60);
-        counter.tick(false, 60);
+        counter.tick(false, Duration::from_secs(60));
+        counter.tick(false, Duration::from_secs(60));
         assert_eq!(counter.minutes(), None, "it did not watch the whole day");
 
         let mut whole = Unplanned::watching();
         for _ in 0..90 {
-            whole.tick(false, 60);
+            whole.tick(false, Duration::from_secs(60));
         }
         for _ in 0..10 {
-            whole.tick(true, 60);
+            whole.tick(true, Duration::from_secs(60));
         }
         assert_eq!(whole.minutes(), Some(90));
 
@@ -571,7 +573,7 @@ mod tests {
         // the obvious `seconds / 60` on each one would floor away most of it.
         let mut counter = Unplanned::watching();
         for _ in 0..150 {
-            counter.tick(false, 1);
+            counter.tick(false, Duration::from_secs(1));
         }
         assert_eq!(counter.minutes(), Some(2), "150 s is two whole minutes");
     }

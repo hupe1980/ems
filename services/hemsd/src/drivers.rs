@@ -92,7 +92,7 @@ pub enum RegistryError {
     CannotCommand(String),
     /// A reversible heat pump whose driver cannot choose the direction.
     #[error(
-        "`{0}` is a reversible heat pump and no driver for it can set a thermal mode,          so the plan's cooling would reach a unit that decides its own direction —          give the driver a mode register, or set `heat_pump_cooling_kw = 0` if the          unit does not actually cool"
+        "`{0}` is a reversible heat pump and no driver for it can set a thermal mode, so the plan's cooling would reach a unit that decides its own direction —          give the driver a mode register, or set `heat_pump_cooling_kw = 0` if the unit does not actually cool"
     )]
     CannotSetThermalMode(String),
     /// The site takes part in § 14a and nothing can hear a reduction.
@@ -188,6 +188,8 @@ struct Entry {
     /// [`Entry::vehicle`] draws. A planner reads it to replace its configured
     /// minimum runtimes with the appliance's own.
     flex: Option<ems_drv::Flexibility>,
+    /// Since when the offered process has been running, or not.
+    flex_since: Option<OffsetDateTime>,
 }
 
 impl Entry {
@@ -386,6 +388,7 @@ impl Registry {
             vehicle: None,
             last_command: None,
             flex: None,
+            flex_since: None,
         });
         Ok(id)
     }
@@ -714,7 +717,12 @@ impl Registry {
                     // rest — are the planner's minimum-runtime constraints, and
                     // a figure the machine states beats the same figure typed
                     // into a configuration file.
-                    DriverEvent::Flexibility(offer) => entry.flex = Some(offer.clone()),
+                    DriverEvent::Flexibility(offer) => {
+                        if entry.flex.as_ref().map(|f| f.running) != Some(offer.running) {
+                            entry.flex_since = Some(offer.at);
+                        }
+                        entry.flex = Some(offer.clone());
+                    }
                     // Not a limit, and kept for one reason: it has to outlive
                     // the process. `[LPC-021]` lets the operator change what
                     // this household falls back to, and a box that held the new
@@ -863,6 +871,8 @@ pub struct Observed {
     pub state: SiteState,
     /// What the network operator is asking for.
     pub limits: GridLimits,
+    /// When each of those limits lapses, where that is known.
+    pub limit_ends: BTreeMap<LimitDirection, OffsetDateTime>,
     /// Last observed measurement time for each metered asset.
     pub last_measured: BTreeMap<AssetId, OffsetDateTime>,
     /// What could not be heard from.
@@ -871,12 +881,16 @@ pub struct Observed {
     pub assumed_available: BTreeSet<AssetId>,
     /// Devices that answered their last setpoint and did not act on it, and why.
     pub disobedient: BTreeMap<AssetId, String>,
+    /// The limit each device last confirmed, and when.
+    pub confirmed: BTreeMap<AssetId, (Power, OffsetDateTime)>,
     /// Devices whose driver cannot express the commands they are given.
     pub uncommandable: BTreeSet<AssetId>,
     /// Charge points that can say whether a car is on them, and what it said.
     pub vehicles: BTreeMap<AssetId, ems_drv::VehiclePresence>,
     /// Appliances that can announce what they could do, and what they announced.
     pub flexibility: BTreeMap<AssetId, ems_drv::Flexibility>,
+    /// Since when each of them has been running, or not running.
+    pub running_since: BTreeMap<AssetId, OffsetDateTime>,
 }
 
 impl Registry {
@@ -905,6 +919,11 @@ impl Registry {
                 .filter_map(|entry| entry.latest.map(|m| (entry.asset.clone(), m.at)))
                 .collect(),
             limits: self.limits(),
+            limit_ends: self
+                .entries
+                .iter()
+                .filter_map(|e| e.driver.limit_ends_at())
+                .collect(),
             silent: self.silent(now).cloned().collect(),
             assumed_available: self.assumed_available_power().cloned().collect(),
             curtailable: self
@@ -923,7 +942,20 @@ impl Registry {
                 .iter()
                 .filter_map(|e| e.flex.clone().map(|f| (e.asset.clone(), f)))
                 .collect(),
+            running_since: self
+                .entries
+                .iter()
+                .filter_map(|e| e.flex_since.map(|at| (e.asset.clone(), at)))
+                .collect(),
             uncommandable: self.uncommandable().cloned().collect(),
+            confirmed: self
+                .entries
+                .iter()
+                .filter_map(|e| {
+                    let outcome = e.last_command.as_ref().filter(|o| o.accepted)?;
+                    Some((e.asset.clone(), (outcome.confirmed?, outcome.at)))
+                })
+                .collect(),
             disobedient: self
                 .disobedient()
                 .map(|(asset, outcome)| {
@@ -1068,6 +1100,7 @@ mod tests {
     #[derive(Debug)]
     struct Announcing {
         asset: AssetId,
+        ends: Option<(LimitDirection, OffsetDateTime)>,
         pending: Vec<DriverEvent>,
     }
 
@@ -1077,6 +1110,9 @@ mod tests {
         }
         fn capabilities(&self) -> DriverCapabilities {
             DriverCapabilities::grid()
+        }
+        fn limit_ends_at(&self) -> Option<(LimitDirection, OffsetDateTime)> {
+            self.ends
         }
         fn on_bytes(&mut self, _: &[u8], _: OffsetDateTime) -> Result<(), DriverError> {
             Ok(())
@@ -1112,6 +1148,7 @@ mod tests {
         r.register(
             Box::new(Announcing {
                 asset: id("netzanschluss"),
+                ends: None,
                 pending: vec![DriverEvent::Link(LinkState::Up)],
             }),
             &s,
@@ -1128,6 +1165,73 @@ mod tests {
     }
 
     #[test]
+    fn a_reduction_that_ends_at_half_past_binds_the_plan_no_longer_than_that() {
+        // Ninety minutes read as "until further notice" is a car planned round a
+        // limit for two days.
+        let s = site();
+        let ceiling = Power::from_kw(4.2);
+        let ends = NOW + Duration::minutes(90);
+        let mut r = Registry::new();
+        r.register(
+            Box::new(Announcing {
+                asset: id("netzanschluss"),
+                ends: Some((LimitDirection::Consumption, ends)),
+                pending: vec![DriverEvent::GridLimit(ems_drv::GridLimit {
+                    direction: LimitDirection::Consumption,
+                    ceiling: Some(ceiling),
+                    duration: None,
+                    at: NOW,
+                    source: LimitSource::Operator,
+                })],
+            }),
+            &s,
+        )
+        .expect("the connection point");
+
+        let observed = r.observe(None, NOW);
+        let limits = crate::site::planning_limits(&observed.limits, &observed.limit_ends, &s, NOW);
+
+        let during = ems_core::prelude::Slot::containing(ends - Duration::seconds(1));
+        let after = ems_core::prelude::Slot::containing(ends + Duration::minutes(15));
+        assert_eq!(limits.steuve_at(during), Some(ceiling));
+        assert_eq!(limits.steuve_at(after), None);
+    }
+
+    #[test]
+    fn a_compressor_keeps_the_time_it_started_while_it_repeats_its_offer() {
+        let s = site();
+        let offer = |minutes, running| {
+            DriverEvent::Flexibility(ems_drv::Flexibility {
+                asset: id("netzanschluss"),
+                power: None,
+                min_run: None,
+                min_rest: None,
+                running,
+                stoppable: true,
+                pausable: true,
+                at: NOW + Duration::minutes(minutes),
+            })
+        };
+        let mut r = Registry::new();
+        r.register(
+            Box::new(Announcing {
+                asset: id("netzanschluss"),
+                ends: None,
+                pending: vec![offer(0, false), offer(10, true), offer(25, true)],
+            }),
+            &s,
+        )
+        .expect("the connection point");
+
+        let observed = r.observe(None, NOW + Duration::minutes(30));
+
+        assert_eq!(
+            observed.running_since.get(&id("netzanschluss")),
+            Some(&(NOW + Duration::minutes(10)))
+        );
+    }
+
+    #[test]
     fn the_curtailment_factor_reaches_the_guard_as_a_fraction() {
         // `[MGCP-011]` crosses the wire as a *percentage* and `ems-grid` reads
         // a *fraction*, because that is what multiplies an inverter rating.
@@ -1139,6 +1243,7 @@ mod tests {
         r.register(
             Box::new(Announcing {
                 asset: id("netzanschluss"),
+                ends: None,
                 pending: vec![DriverEvent::FeedInFactor(ems_drv::FeedInFactor {
                     percent: 70.0,
                     at: NOW,
@@ -1282,8 +1387,7 @@ mod tests {
     fn a_controllable_asset_no_driver_can_command_is_refused() {
         // The check that is worth the most: the arbiter would spend every tick
         // computing a setpoint for this device, the driver would drop it, and
-        // nothing anywhere would say so. It is exactly the shape of the defects
-        // this workspace keeps finding in itself.
+        // nothing anywhere would say so.
         //
         // Asked once the set is complete rather than driver by driver, because
         // the commanding driver may be the second one registered — judging each

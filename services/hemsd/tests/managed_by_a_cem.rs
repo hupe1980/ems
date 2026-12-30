@@ -24,7 +24,8 @@ struct Endpoint {
 
 impl std::fmt::Display for Endpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.addr.fmt(f)
+        // By a name on the certificate: a manager checks it as well as the pin.
+        write!(f, "localhost:{}", self.addr.port())
     }
 }
 
@@ -160,12 +161,21 @@ impl Manager {
         asset: &AssetId,
         token: Option<&str>,
     ) -> Result<Manager, String> {
+        Self::connect_as(address, asset, token, CemConfig::default()).await
+    }
+
+    async fn connect_as(
+        address: &Endpoint,
+        asset: &AssetId,
+        token: Option<&str>,
+        config: CemConfig,
+    ) -> Result<Manager, String> {
         let mut options = WebSocketOptions::default().policy(&address.policy);
         options.bearer = token;
         let socket = WebSocket::open(&format!("wss://{address}/s2/{asset}"), &options)
             .await
             .map_err(|e| e.to_string())?;
-        let mut session = CemSession::new(CemConfig::default());
+        let mut session = CemSession::new(config);
         session.open(Timestamp::now());
         Ok(Manager {
             session,
@@ -181,7 +191,26 @@ impl Manager {
     /// test that spelled it out would be asserting the library's behaviour in
     /// seven places instead of hems's in one.
     async fn ready(address: &Endpoint, asset: &AssetId, control: ControlType) -> Manager {
-        let mut manager = Self::as_the_household(address, asset).await;
+        Self::as_the_household(address, asset)
+            .await
+            .selecting(control)
+            .await
+    }
+
+    /// The same, by a manager that does not check what it sends: the box has to
+    /// refuse a bad instruction itself.
+    async fn careless(address: &Endpoint, asset: &AssetId, control: ControlType) -> Manager {
+        let mut config = CemConfig::default();
+        config.validate_outbound = false;
+        Self::connect_as(address, asset, Some(TOKEN), config)
+            .await
+            .expect("the box to accept a manager")
+            .selecting(control)
+            .await
+    }
+
+    async fn selecting(mut self, control: ControlType) -> Manager {
+        let manager = &mut self;
         manager
             .until("describe itself", |e| {
                 matches!(e, CemEvent::ResourceDescribed(_)).then_some(())
@@ -201,7 +230,7 @@ impl Manager {
                 matches!(e, CemEvent::Ready { .. }).then_some(())
             })
             .await;
-        manager
+        self
     }
 
     /// Step the session until `want` matches, or fail rather than hang.
@@ -215,10 +244,7 @@ impl Manager {
                         return found;
                     }
                 }
-                self.driver
-                    .step(&mut self.session)
-                    .await
-                    .expect("the box to stay on the wire");
+                self.driver.step(&mut self.session).await;
             }
         })
         .await
@@ -241,9 +267,7 @@ impl Manager {
                 while let Some(event) = self.session.poll_event() {
                     self.seen.push(event);
                 }
-                if self.driver.step(&mut self.session).await.is_err() {
-                    return;
-                }
+                self.driver.step(&mut self.session).await;
             }
         })
         .await;
@@ -431,7 +455,8 @@ async fn a_manager_connects_selects_a_control_type_and_instructs_the_battery() {
 async fn an_instruction_for_an_actuator_nobody_described_is_refused_and_counted() {
     let (address, cem, site) = a_box_that_can_be_managed().await;
     let battery = battery(&site);
-    let mut manager = Manager::ready(&address, &battery, ControlType::FillRateBasedControl).await;
+    let mut manager =
+        Manager::careless(&address, &battery, ControlType::FillRateBasedControl).await;
 
     manager
         .session
@@ -707,13 +732,7 @@ async fn a_manager_is_named_and_can_be_withdrawn() {
         .remembering(Some(std::sync::Arc::clone(&store)));
 
     // 1. Nothing is connected until a household connects something.
-    assert!(
-        access
-            .managers()
-            .await
-            .expect("a readable store")
-            .is_empty()
-    );
+    assert!(access.managers().await.is_empty());
 
     // 2. Connecting one hands back a credential, once.
     let issued = access
@@ -721,7 +740,7 @@ async fn a_manager_is_named_and_can_be_withdrawn() {
         .await
         .expect("a manager can be connected");
     assert_ne!(issued, TOKEN, "a manager does not get the household's own");
-    let named = access.managers().await.expect("a readable store");
+    let named = access.managers().await;
     assert_eq!(named.len(), 1);
     assert_eq!(named[0].name, "aggregator-nord");
 
@@ -773,13 +792,7 @@ async fn a_manager_is_named_and_can_be_withdrawn() {
             .is_some(),
         "withdrawing a manager must not lock the household out of its own box"
     );
-    assert!(
-        access
-            .managers()
-            .await
-            .expect("a readable store")
-            .is_empty()
-    );
+    assert!(access.managers().await.is_empty());
 
     drop(store);
     let _ = std::fs::remove_file(&temporary);
@@ -789,9 +802,8 @@ async fn a_manager_is_named_and_can_be_withdrawn() {
 ///
 /// Article 4 of Regulation (EU) 2023/2854 is a right of the *user*, and the
 /// one-second series says when they showered, cooked and went away. It is the
-/// one capability a manager's credential does not carry — and a capability that
-/// is granted and never checked is the defect this workspace keeps finding, so
-/// this is the check.
+/// one capability a manager's credential does not carry, and this checks that
+/// it is enforced.
 #[tokio::test]
 async fn a_manager_may_drive_the_house_and_not_read_its_life() {
     let (address, _cem, site, access) = a_box_with_its_access().await;
@@ -801,8 +813,7 @@ async fn a_manager_may_drive_the_house_and_not_read_its_life() {
         .expect("a manager can be connected");
     let site = site.id.to_string();
 
-    // The capability, and then the route that has to enforce it — a capability
-    // granted and never checked is the defect this workspace keeps finding.
+    // The capability, and then the route that has to enforce it.
     assert!(
         access
             .authority(Some(&format!("Bearer {TOKEN}")))

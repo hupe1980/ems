@@ -253,6 +253,19 @@ enum Command {
         #[arg(long)]
         markdown: bool,
     },
+    /// Score the household load forecast on metered homes.
+    ///
+    /// One CSV per home, with a `time` (RFC 3339) and a `load_w` column of
+    /// quarter hours. Each home is compared with simple baselines, and the last
+    /// column says what a box in it would plan with.
+    ForecastScore {
+        /// The homes' CSV files.
+        #[arg(required = true, value_name = "HOME.csv")]
+        homes: Vec<PathBuf>,
+        /// Report as JSON rather than a table.
+        #[arg(long)]
+        json: bool,
+    },
     /// Replay a SMART-HEMS-Benchmark scenario through the planner.
     ///
     /// Reads the scenario JSON and its load, PV and price CSVs as the benchmark
@@ -299,7 +312,12 @@ enum Command {
         /// Report as JSON rather than a table.
         #[arg(long)]
         json: bool,
+        /// The most the connection point may feed in, kW.
+        #[arg(long, value_name = "KW", value_parser = feed_in_kw)]
+        feed_in_limit: Option<f64>,
         /// Write ems's quarter-hour dispatch here, in the input's own timestamps.
+        /// With `--perfect-foresight` the bound's goes to a second file beside
+        /// it, `DISPATCH.bound.csv`.
         #[arg(long, value_name = "DISPATCH.csv")]
         dispatch: Option<PathBuf>,
     },
@@ -386,10 +404,7 @@ enum Command {
         uniform_weights: bool,
         /// Report the day to an `obsd` at this URL rather than only printing it.
         ///
-        /// The fleet's own view of a household is a `DayKpis` — a dozen numbers
-        /// rather than the whole report — and this is the producer of it. Without
-        /// one, `obsd` is a service with no caller, which is the failure mode
-        /// this workspace keeps finding in itself.
+        /// Sends the day's key figures, a dozen numbers, and not the whole report.
         #[arg(long, env = "EMS_OBSD_URL")]
         report_to: Option<String>,
         /// The secret the box and the fleet share, for the Standard Webhooks
@@ -485,12 +500,8 @@ enum Risk {
     /// One median, and **three futures on the days that need them** — decided by
     /// how much slack the charging session has left.
     ///
-    /// Over twenty seeded weathers on each of two days it comes within €0,04 of
-    /// always planning against three futures on the evening that needs them and
-    /// within €0,11 of the median on the day that does not — level with the
-    /// median in money over the two, and delivering the service the median
-    /// leaves short. Not the default, because it costs four times the solve to
-    /// do it, which is a household's trade rather than an inherited one.
+    /// Leaves less of the charge undelivered than the median and saves about as
+    /// much, for three times the solve.
     Adaptive,
 }
 
@@ -515,8 +526,8 @@ impl Risk {
 enum Day {
     /// A January day with a § 14a reduction from 17:00 to 18:30.
     Winter,
-    /// A June day with more production than the house can use, including four
-    /// quarter hours of negative prices.
+    /// A June day with more production than the house can use, including twelve
+    /// quarter hours of negative prices
     Summer,
     /// A January evening with a § 14a reduction and a car that has to charge
     /// through it.
@@ -529,8 +540,8 @@ enum Day {
     /// A September day with the planner off and broken cloud, where the surplus
     /// spends its time in the band only one conductor can use.
     Autumn,
-    /// The June day with nobody home: the § 9 EEG feed-in cap against a roof the
-    /// house cannot use.
+    /// A clear May day with nobody home: the § 9 EEG feed-in cap against a roof
+    /// the house cannot use
     Capped,
 }
 
@@ -540,16 +551,6 @@ fn clock(minutes: u16) -> String {
     format!("{:02}:{:02}", (minutes / 60) % 24, minutes % 60)
 }
 
-/// The box on the wall: configuration in, sockets open, guard and arbiter
-/// running until somebody stops it.
-///
-/// # What it refuses to start with
-///
-/// Everything the registry can catch is caught before a byte moves, and
-/// `--check` is that half on its own — the command an installer runs before
-/// leaving the cellar. The alternative is a box that comes up, looks healthy and
-/// is never told about a reduction, which is the failure this daemon exists to
-/// make impossible.
 type Installer = std::sync::Arc<hemsd::runtime::installation::Installer>;
 
 async fn device(command: DeviceCommand) -> anyhow::Result<()> {
@@ -607,6 +608,16 @@ fn erase(config: &std::path::Path, yes: bool, discard_owed_evidence: bool) -> an
     Ok(())
 }
 
+/// The box on the wall: configuration in, sockets open, guard and arbiter
+/// running until somebody stops it.
+///
+/// # What it refuses to start with
+///
+/// Everything the registry can catch is caught before a byte moves, and
+/// `--check` is that half on its own — the command an installer runs before
+/// leaving the cellar. The alternative is a box that comes up, looks healthy and
+/// is never told about a reduction, which is the failure this daemon exists to
+/// make impossible.
 async fn manage(
     config: Option<&std::path::Path>,
     check: bool,
@@ -1078,10 +1089,12 @@ async fn execute(command: Command) -> anyhow::Result<()> {
             from,
             days,
             json,
+            feed_in_limit,
             dispatch,
         } => {
             benchmark(
                 &[scenario, load, pv, prices],
+                feed_in_limit,
                 hemsd::benchmark::ReadOptions {
                     unit: match series_unit {
                         SeriesUnit::Auto => None,
@@ -1100,6 +1113,14 @@ async fn execute(command: Command) -> anyhow::Result<()> {
                 json,
                 dispatch.as_deref(),
             )?;
+        }
+        Command::ForecastScore { homes, json } => {
+            let report = hemsd::benchmark::skill::homes(&homes)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{report}");
+            }
         }
         Command::Openapi { markdown } => {
             print!(
@@ -1806,6 +1827,12 @@ fn print_backtest(scenario: &Scenario, s: &hemsd::Spread) {
          there was nothing to forecast and which are therefore not scored.\n"
     );
     println!(
+        "  saved per day: {:.2} € on average, {:.2} € on the worst, {:.2} € on the best\n",
+        s.mean_saving_eur(),
+        s.worst_saving_eur(),
+        s.best_saving_eur()
+    );
+    println!(
         "  {}\n",
         if s.is_well_calibrated() {
             "calibrated — over enough independent days to say so."
@@ -1882,6 +1909,7 @@ fn print_risk(scenario: &Scenario, rows: &[(&str, hemsd::Spread)]) {
 /// `hemsd benchmark`: read, replay, report.
 fn benchmark(
     files: &[PathBuf; 4],
+    feed_in_limit_kw: Option<f64>,
     read: hemsd::benchmark::ReadOptions,
     replay: hemsd::benchmark::ReplayOptions,
     json: bool,
@@ -1889,7 +1917,10 @@ fn benchmark(
 ) -> anyhow::Result<()> {
     use hemsd::benchmark::{Controller, House, read_bounded, read_series, run};
     let [scenario, load, pv, prices] = files;
-    let house = House::from_json(&read_bounded(scenario)?)?;
+    let house = House {
+        feed_in_limit_kw,
+        ..House::from_json(&read_bounded(scenario)?)?
+    };
     let series = read_series(
         &house,
         &read_bounded(load)?,
@@ -1904,13 +1935,15 @@ fn benchmark(
         }
     })?;
     if let Some(path) = dispatch {
-        let steps = runs
-            .iter()
-            .find(|(c, _)| *c == Controller::Ems)
-            .map(|(_, s)| s.as_slice())
-            .unwrap_or_default();
-        std::fs::write(path, hemsd::benchmark::dispatch_csv(&series, steps))
-            .with_context(|| format!("writing {}", path.display()))?;
+        for (controller, steps) in &runs {
+            let path = match controller {
+                Controller::Ems => path.to_path_buf(),
+                Controller::EmsPerfectForesight => path.with_extension("bound.csv"),
+                _ => continue,
+            };
+            std::fs::write(&path, hemsd::benchmark::dispatch_csv(&series, steps))
+                .with_context(|| format!("writing {}", path.display()))?;
+        }
     }
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -1918,6 +1951,14 @@ fn benchmark(
         print!("{}", report.table());
     }
     Ok(())
+}
+
+/// A feed-in limit in kW: a number, and not a negative one.
+fn feed_in_kw(raw: &str) -> Result<f64, String> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|kw| kw.is_finite() && *kw >= 0.0)
+        .ok_or_else(|| format!("{raw:?} is not a power in kW"))
 }
 
 /// `±HH:MM`, as a UTC offset.

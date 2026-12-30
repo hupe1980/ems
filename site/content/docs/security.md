@@ -13,7 +13,7 @@ An ems installation has three identities to check: the gateway serving the house
 
 Sign in to **Setup** with the household credential. Before trusting the gateway's HTTPS certificate, compare its fingerprint with the installer's handover record.
 
-The control box reaches the gateway over SHIP, the EEBUS transport in which each side is identified by the subject key identifier (SKI) of its certificate. Before approving a waiting control box, compare its SKI with the one the metering operator provided. An unknown peer waits for approval and exchanges no control data until then.
+The control box reaches the gateway over SHIP, the EEBUS transport in which each side is identified by the subject key identifier (SKI) of its certificate. Before approving a waiting control box, compare its SKI with the one the metering operator provided. An unknown peer waits for approval and exchanges no control data until then. A waiting peer never holds up an approved control box.
 
 The gateway keeps its SHIP key and trusted peers across restarts. On Unix it restricts its ledger to the account that runs it; protect backups the same way, because whoever holds the private key can impersonate the gateway. Keep Modbus equipment on a restricted network: Modbus TCP reads and writes carry no caller identity. [Device guide](@/docs/devices.md).
 

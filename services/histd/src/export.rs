@@ -19,9 +19,7 @@
 //! privileges (§ 21 EnFG) and its EEG support only if the energy through it is
 //! *separated*: which quantity was green, which grey, quarter hour by quarter
 //! hour, summed over a calendar month. `ems-grid::mispel` is that arithmetic
-//! and this is the document it produces. Until it existed the box wrote the
-//! registers, this service kept them for two years, and **nothing ever settled
-//! them** — the whole formula set was reachable only from a test.
+//! and this is the document it produces.
 //!
 //! # Why both are generated rather than stored
 //!
@@ -193,6 +191,20 @@ pub enum MispelExportError {
         year: i32,
         /// The month given.
         month: u8,
+    },
+    /// Quarter hours of the period are not on record. A gap is substituted
+    /// first, never settled as zero.
+    #[error(
+        "{period} has {present} of {expected} quarter hours on record, and a settlement needs \
+         all of them"
+    )]
+    Incomplete {
+        /// The period, as the caller named it.
+        period: String,
+        /// How many it has.
+        expected: usize,
+        /// How many are on record.
+        present: usize,
     },
     /// The arithmetic refused the values.
     #[error("the settlement refused these registers: {0}")]
@@ -391,6 +403,14 @@ pub async fn mispel(
         present: quarters.len(),
     };
 
+    if !complete.is_complete() {
+        return Err(MispelExportError::Incomplete {
+            period,
+            expected: complete.expected,
+            present: complete.present,
+        });
+    }
+
     let figures = match declared {
         MispelSettings::Abgrenzung { basisfall, .. } => {
             abgrenzung_figures(basisfall, rules, &quarters)?
@@ -455,11 +475,8 @@ pub async fn mispel(
         // registers as they stand", which is what a first settlement is.
         "as_of": SettlementCutoff(as_of),
         "settled": true,
-        // The denominator, on the document: a settlement over part of the
-        // window is not a settlement, and the reader has to see that.
-        "quarter_hours_expected": complete.expected,
-        "quarter_hours_present": complete.present,
-        "complete": complete.is_complete(),
+        // Every one of them is on record, or there is no document.
+        "quarter_hours": complete.expected,
         "figures": figures,
     }))
 }

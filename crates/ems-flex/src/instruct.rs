@@ -418,9 +418,8 @@ mod tests {
     /// A tank is one-way, and naming its non-existent discharge is the same
     /// error as naming somebody else's actuator.
     ///
-    /// `dhw_power` had no caller and no test — the session decodes through
-    /// `actuator_factor` directly — so the half of the pair that a household's
-    /// *tank* depends on was the untested half.
+    /// The session decodes through `actuator_factor` directly, so this is where
+    /// the tank's half of the pair is held.
     #[test]
     fn a_tank_takes_its_heaters_share_and_refuses_a_mode_it_has_not_got() {
         let t = tank();

@@ -90,9 +90,7 @@ pub struct Settings {
     pub operators: Vec<ems_service::OperatorCredential>,
     /// The Model Context Protocol surface, off by default.
     ///
-    /// It speaks about households, so a token is **required** when it is
-    /// switched on and every call is authorised as whatever that token already
-    /// carries here.
+    /// Each call is authorised by the caller's own credential from `operators`.
     #[serde(default)]
     pub mcp: ems_service::McpSettings,
 }

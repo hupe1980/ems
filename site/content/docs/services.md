@@ -40,7 +40,7 @@ Run `tariffd check --config tariffd.toml` to query every configured source once 
 | `GET /v1/sites/{site}/mispel` | Settlement over a billing period under the site's declared method |
 | `POST /v1/sites/{site}/erasure` | Erase the household's record |
 
-Settlement needs the site's declared method, complete quantities and the applicable prices. Measured energy is kept when price data is missing, so an incomplete financial result can still be investigated. [Grid rules](@/docs/grid-rules.md).
+Settlement needs the site's declared method, complete quantities and the applicable prices. Measured energy is kept when price data is missing. A MiSpeL settlement with missing quarter hours is refused with HTTP 422. [Grid rules](@/docs/grid-rules.md).
 
 ### Late corrections and reproducible settlements
 
@@ -68,7 +68,7 @@ Sign in with your organisation account (see [Household portal](#household-portal
 
 ### Investigate meter history
 
-Open **Metered energy**, choose the date the period ends and select 7, 30 or 90 days. Each bar is one quarter hour of grid exchange: import above zero, export below. Drag across a week to zoom, or use **Peak import** and **Zoom to day**. The cursor reads both directions in kWh.
+Open **Metered energy**, choose the date the period ends and select 1, 7, 30 or 90 days. Each bar is one quarter hour of grid exchange: import above zero, export below. Drag across a week to zoom, or use **Peak import** and **Zoom to day**. The cursor reads both directions in kWh.
 
 <a href="../../screens/meter-history.png"><img src="../../screens/meter-history.png" width="800" style="max-width:100%;height:auto" loading="lazy" alt="Thirty days of grid exchange with gaps in the final week and the exact reading at the highest import"></a>
 

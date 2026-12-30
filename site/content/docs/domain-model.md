@@ -50,7 +50,7 @@ An `Asset` is a thing behind the connection point with an identity, a rating and
 | `PvArray` | Its § 9 EEG status is a **declaration** about the installation, not an inference from its nameplate. |
 | `FlexibleLoad` | `LoadKind::Shiftable` **carries** the `Programme` it will run, quarter hour by quarter hour. |
 
-The shiftable load shows a fact the type system makes mandatory. A dishwasher's programme has a shape: two kilowatts to heat, two hundred watts to wash, two kilowatts again to dry. An appliance that offers flexibility without its shape gives a manager nothing to act on, so the shape is not optional.
+A shiftable load must state its programme's shape, for example two kilowatts to heat, two hundred watts to wash and two kilowatts to dry.
 
 ### Wiring and mode are different questions
 
@@ -72,7 +72,7 @@ flowchart TD
   R --> PV["Roof 9.8 kWp"]
 </pre>
 
-`Circuits` form a tree rooted at the grid connection. The guard narrows every asset's interval by every limit on its path to the root. The § 14a and § 9 EEG limits use the same mechanism: they are limits at the root. Load management that only knows the main fuse either trips a sub-board or leaves capacity unused.
+`Circuits` form a tree rooted at the grid connection. The guard narrows every asset's interval by every limit on its path to the root. The § 14a and § 9 EEG limits use the same mechanism: they are limits at the root.
 
 ## Envelopes: every layer narrows, nobody widens
 
@@ -86,9 +86,9 @@ flowchart LR
   D --> E["Device: what it will<br/>actually accept"]
 </pre>
 
-The idea follows OpenEMS, whose scheduler hands each controller an interval that later controllers can only shrink. An `Envelope` has a `floor` and a `ceiling`, either of which may be negative. An **empty** interval is a valid outcome, not a bug: it means two rules cannot both be satisfied. `Envelope::resolve` then keeps the ceiling, because exceeding a grid limit is worse than falling short of a floor.
+An `Envelope` has a `floor` and a `ceiling`, either of which may be negative. An **empty** interval is a valid outcome, not a bug: it means two rules cannot both be satisfied. `Envelope::resolve` then keeps the ceiling, because exceeding a grid limit is worse than falling short of a floor.
 
-Respecting the grid limit is therefore an intersection of intervals, not a code path someone has to remember. [The guard](@/docs/architecture.md#the-guard)
+[The guard](@/docs/architecture.md#the-guard)
 
 ## A command cannot exist without a reason
 
@@ -113,7 +113,7 @@ Unit constructors are infallible and cheap, and only `debug_assert!` finiteness.
 
 `ems-core::thermal` models the house as a two-mass RC network: an air node with a time constant of about thirteen minutes, and a fabric node with one measured in days. The fabric usually stores several times what the household battery does, at no cost.
 
-The model is stepped by an **exact zero-order hold**, with coefficients from a matrix exponential, not by explicit Euler. At a quarter-hour step, explicit Euler gets the sign of the fast eigenvalue wrong, makes the input gain 64 % too large, and is only conditionally stable. The exact step is stable at any step size, adds no discretisation error under the assumptions a quarter-hour plan already makes, and stays linear in the heat input, which keeps the planner a linear program. [Planner thermal model](@/docs/optimizer.md#the-building-is-discretised-exactly-not-by-explicit-euler)
+The model is stepped by an **exact zero-order hold**, with coefficients from a matrix exponential. The step is stable at any size and stays linear in the heat input, so the planner can use it directly. [Planner thermal model](@/docs/optimizer.md#the-building-is-discretised-exactly)
 
 The same `Rc2Discrete` serves the planner, the rule-based baseline it is compared against and the simulator. With one model, the plan and the simulated house cannot disagree about physics for numerical reasons.
 
@@ -121,9 +121,7 @@ The same `Rc2Discrete` serves the planner, the rule-based baseline it is compare
 
 The model has two more parameters, both identified from the household's own record together with the fabric: an effective **solar aperture** (sun through the glazing) and a constant **internal gain** (people, cooking and every electrical load that ends up as heat).
 
-They are first-order effects. The average German single-family archetype loses `(21 − T_out) / 6` kW, which is 2.7 kW at 5 °C outdoors. A clear March noon puts about 550 W/m² on a vertical south-facing plane; through 4.5 m² of aperture that is 2.5 kW, with internal gains adding another 0.45 kW. **On the days a heating plan is most worth making, free heat exceeds the demand**, and in January it covers about half of it. A plan that ignored it would heat a room the sun is already warming and pay the comfort penalty for the overshoot.
-
-Including it costs the linear program nothing: free heat is a known constant per slot, not a decision, so it is an offset on the right-hand side of the state equation.
+On a clear March noon, sun and internal gains can exceed the heat an average house loses, and in January they cover about half of it, so the plan counts them before it heats.
 
 ## Everything takes time as a parameter
 

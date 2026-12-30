@@ -87,10 +87,9 @@ impl Decision {
 /// one for 3,7 kW on three conductors is asking for 5,3 A, and it answers by
 /// charging nothing at all.
 ///
-/// Every layer above has to know that, and until this existed none of them did:
-/// the arbiter commanded the value, the energy tracker counted it as delivered,
-/// the plan fell behind by exactly that much and compensated in the next slot,
-/// and the only place the truth appeared was the meter.
+/// Every layer above has to know that. Otherwise the arbiter commands the value,
+/// the energy tracker counts it as delivered, the plan falls behind by exactly
+/// that much, and the only place the truth appears is the meter.
 ///
 /// A request below the minimum therefore resolves to **zero**, not up to the
 /// minimum. Up would be the tempting choice — a semi-continuous device can
@@ -187,11 +186,9 @@ pub fn single_speed(asset: &Asset) -> Option<Power> {
 
 /// Whether a hot-water tank's relay should be closed for `wanted`.
 ///
-/// The single definition of the threshold, because [`realisable`] and
-/// [`commands_for`] have to agree about it exactly: one decides what the arbiter
-/// records as commanded and the other decides what the driver is sent, and a box
-/// whose two answers differ is one that under-delivers hot water and reports
-/// that it did not.
+/// `wanted` has been through [`realisable`], which answers with the rating or
+/// with nothing, so this asks which of the two it was. A power in between never
+/// went through it, and closes no relay.
 fn dhw_is_on(tank: &ems_core::asset::DhwTank, wanted: Power) -> bool {
     tank.heater > Power::ZERO && wanted >= tank.heater - EPS
 }
@@ -214,8 +211,6 @@ pub fn commands_for(asset: &Asset, decision: Decision) -> Vec<Command> {
         Asset::Relay(_) => vec![Command::OnOff(decision.power > Power::ZERO)],
         Asset::Dhw(tank) => {
             // An immersion heater or a small hot-water heat pump: on, or off.
-            // The same predicate `realisable` uses, so what the arbiter believes
-            // it commanded and what the driver is sent cannot disagree.
             vec![Command::OnOff(dhw_is_on(tank, decision.power))]
         }
         // An appliance running a programme is started, never turned down: S2
@@ -290,11 +285,7 @@ fn heat_pump_power(hp: &HeatPump, decision: Decision) -> Vec<Command> {
                 // into anything else loses the only thing the contact means.
                 SgReadyState::Limited
             } else {
-                state_for(
-                    decision.power,
-                    hp.electrical_nominal,
-                    hp.meta.connection_power,
-                )
+                state_for(decision.power, hp.electrical_nominal)
             };
             vec![Command::OperationMode(state.number())]
         }
@@ -314,11 +305,7 @@ fn heat_pump_power(hp: &HeatPump, decision: Decision) -> Vec<Command> {
             // A digital interface with named modes, ordered by how much the unit
             // is being asked to do. Without a device profile this is the same
             // three-way split SG Ready makes, which is the safe default.
-            let state = state_for(
-                decision.power,
-                hp.electrical_nominal,
-                hp.meta.connection_power,
-            );
+            let state = state_for(decision.power, hp.electrical_nominal);
             vec![Command::OperationMode(state.number())]
         }
     }

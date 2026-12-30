@@ -5,6 +5,7 @@ use ems_core::asset::{
     LegacyStatus, LoadKind, Programme, PvArray, SteuVeExemption,
 };
 use ems_core::prelude::*;
+use ems_drv::LimitDirection;
 use ems_optimizer::model::{PlanningLimits, SteuVeDevices, TimedLimit};
 use ems_optimizer::solve::AssetNames;
 use ems_realtime::guard::GridLimits;
@@ -193,7 +194,7 @@ pub const REFERENCE_COMMISSIONING: time::Date = time::macros::date!(2025 - 03 - 
 /// named at start-up — see `crate::runtime::check_the_declarations` — because an
 /// installer standing in a cellar is the only person who can correct them and
 /// the last person who will ever be asked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Declared {
     /// The date of technical commissioning.
     ///
@@ -207,6 +208,9 @@ pub struct Declared {
     /// Whether the operator moved it into the netzorientierte Steuerung
     /// voluntarily, `[A1 10.4]` — irreversible, and the operator may not refuse.
     pub switched_voluntarily: bool,
+    /// Who operates it, if not the household: a landlord or a contractor. Heat
+    /// pumps and cooling are summed per operator, `[A1 2.4.2]`.
+    pub operated_by: Option<String>,
     /// Why it is not a steuerbare Verbrauchseinrichtung at all, `[A1 3.1.b]`.
     pub exemption: Option<SteuVeExemption>,
 }
@@ -281,8 +285,7 @@ pub struct HouseholdConfig {
     ///
     /// The dishwasher is the cheapest flexibility a house owns: nothing is
     /// stored, nothing degrades, and the only cost of moving it is that somebody
-    /// unloads it later. `None` leaves the household without one, which is what
-    /// every reference day was until it existed.
+    /// unloads it later. `None` leaves the household without one.
     pub dishwasher: Option<Programme>,
 }
 
@@ -425,7 +428,7 @@ impl HouseholdConfig {
     /// What was declared about `asset`, or the conservative reading of silence.
     #[must_use]
     pub fn declared_for(&self, asset: &str) -> Declared {
-        self.declared.get(asset).copied().unwrap_or_default()
+        self.declared.get(asset).cloned().unwrap_or_default()
     }
 }
 
@@ -562,6 +565,7 @@ fn declare(meta: AssetMeta, declared: Declared) -> AssetMeta {
     meta.commissioned_at = declared.commissioned_at;
     meta.legacy_status = declared.legacy_status;
     meta.switched_voluntarily = declared.switched_voluntarily;
+    meta.operated_by = declared.operated_by;
     meta.steuve_exemption = declared.exemption;
     meta
 }
@@ -778,6 +782,16 @@ fn shiftable_appliance(programme: Programme, circuit: &CircuitId) -> Asset {
     })
 }
 
+/// The first slot that starts at or after `instant`.
+fn slot_from(instant: OffsetDateTime) -> Slot {
+    let slot = Slot::containing(instant);
+    if slot.start() < instant {
+        slot.next()
+    } else {
+        slot
+    }
+}
+
 /// What the planner is allowed to do, slot by slot.
 ///
 /// The § 14a ceiling carries the **window it applies in**. A reduction has a
@@ -788,16 +802,16 @@ fn shiftable_appliance(programme: Programme, circuit: &CircuitId) -> Asset {
 /// at three in the morning as if the network operator were still asking for
 /// something, and it never sees the reduction coming when one is announced ahead.
 ///
-/// The feed-in ceiling has no such window: § 9 EEG applies until an intelligent
-/// metering system with a control device is in operation, which is a change of
-/// installation rather than a change of hour.
+/// An operator's feed-in limit is timed the same way. The ceiling of § 9 EEG is
+/// not: it applies until an intelligent metering system with a control device is
+/// in operation, which is a change of installation rather than a change of hour.
 ///
 /// Shared by the simulated day and the running box, because they are the same
 /// translation and a second copy of it would be a second place for a § 14a
 /// ceiling to be read one slot short.
 pub fn planning_limits(
     limits: &GridLimits,
-    ends_at: Option<OffsetDateTime>,
+    ends: &BTreeMap<LimitDirection, OffsetDateTime>,
     site: &Site,
     now: OffsetDateTime,
 ) -> PlanningLimits {
@@ -817,24 +831,29 @@ pub fn planning_limits(
         // `[A1 4.5.1]`. The plan is unaffected — this bounds the comparison, not
         // the optimisation.
         .with_direct_control_ceiling(ems_grid::para14a::MINDESTLEISTUNG);
+    // The quarter hour a limit ends in still belongs to it: the guard holds the
+    // limit to the second, and a plan that forgot the last minutes would be cut
+    // by it.
+    let timed = |ceiling, direction| match ends.get(&direction) {
+        Some(end) => TimedLimit::until(ceiling, slot_from(*end)),
+        None => TimedLimit::always(ceiling),
+    };
     if let Some(ceiling) = limits.steuve_ceiling {
-        planning = planning.with_steuve(match ends_at {
-            Some(end) => TimedLimit::until(ceiling, Slot::containing(end)),
-            None => TimedLimit::always(ceiling),
-        });
+        planning = planning.with_steuve(timed(ceiling, LimitDirection::Consumption));
     }
     // Derived from the site, exactly as the guard derives it — § 9 EEG applies
     // to the plant by force of law and not because an operator sent something,
     // so a planner that only knew about a reported ceiling would plan a roof at
     // its full rating and then watch the guard curtail it every sunny midday.
-    // `site_feed_in_ceiling` folds the reported limit in and returns the
-    // strictest, so an operator asking for less is still what binds.
-    let feed_in =
-        ems_grid::para9::site_feed_in_ceiling(site, limits.mgcp_factor, limits.feed_in_ceiling)
-            .map(|(p, _)| p)
-            .or(limits.feed_in_ceiling);
-    if let Some(ceiling) = feed_in {
+    // It stays for the whole horizon when a stricter operator limit lapses; the
+    // planner takes the tighter of the two in each quarter hour.
+    if let Some((ceiling, _)) =
+        ems_grid::para9::site_feed_in_ceiling(site, limits.mgcp_factor, None)
+    {
         planning = planning.with_feed_in(TimedLimit::always(ceiling));
+    }
+    if let Some(ceiling) = limits.feed_in_ceiling {
+        planning = planning.with_feed_in(timed(ceiling, LimitDirection::Production));
     }
     planning
 }
@@ -986,9 +1005,7 @@ pub fn para51_missing(site: &Site) -> Option<String> {
 /// flat annual figure — and a **carbon price then does exactly what an autarky
 /// premium does**, because a constant intensity times a price is a constant
 /// adder on every imported kilowatt-hour. Two dials, one behaviour, and no way
-/// to tell whether either works. That was the state of this workspace for four
-/// versions: `ems-tariff::source::energy_charts_co2` parsed this series,
-/// nothing consumed it, and `SlotPrice::co2_g_per_kwh` was hard-coded `None`.
+/// to tell whether either works.
 ///
 /// # The shape, and why it is not the price curve
 ///

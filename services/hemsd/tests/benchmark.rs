@@ -523,3 +523,104 @@ fn a_scenario_name_cannot_write_control_codes_to_the_terminal() {
     );
     assert!(house.name.starts_with("house"));
 }
+
+/// Two months of a home whose evenings differ by day type, as the command reads
+/// it.
+fn home_csv(gap: bool) -> String {
+    let start = time::macros::datetime!(2026-02-02 00:00 +1);
+    let mut csv = String::from("time,load_w\n");
+    let mut seed = 7_u32;
+    for i in 0..60 * 96_i32 {
+        let at = start + time::Duration::minutes(15 * i64::from(i));
+        let evening = if (72..84).contains(&(i % 96)) {
+            900
+        } else {
+            200
+        };
+        let weekend = if i / 96 % 7 >= 5 { 500 } else { 0 };
+        // Nobody's kettle keeps a timetable: a repeatable scatter.
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let scatter = (seed >> 16) & 511;
+        let watts = evening + weekend + scatter;
+        let at = at
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        if gap && (2_000..2_010).contains(&i) {
+            csv.push_str(&format!("{at},\n"));
+        } else {
+            csv.push_str(&format!("{at},{watts}\n"));
+        }
+    }
+    csv
+}
+
+#[test]
+fn metered_homes_are_scored_beside_the_baselines_one_row_each() {
+    use hemsd::benchmark::skill;
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let whole = write("whole.csv", &home_csv(false));
+    let gappy = write("gappy.csv", &home_csv(true));
+    let report = skill::homes(&[&whole, &gappy]).unwrap();
+    let names: Vec<_> = report.homes.iter().map(|h| h.home.as_str()).collect();
+    assert_eq!(names, ["whole", "gappy"]);
+    assert_eq!(report.won, 2, "{report}");
+    assert!(report.ratio < 1.0);
+    assert!(report.homes.iter().all(|h| h.own_profile));
+    assert!(
+        report.homes[1].days < report.homes[0].days,
+        "a day with a gap"
+    );
+    assert_eq!(report.chosen.as_ref().unwrap().model, "ems");
+    assert!(report.to_string().contains("2 of 2 homes"));
+
+    let refused = |text: &str, why: &str| {
+        let error = skill::homes(&[write("bad.csv", text)])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(why), "{error}");
+    };
+    refused("time,load_w\n", "no rows");
+    refused("time,watts\n", "load_w");
+    refused("time,load_w\n2026-02-02T00:00:00+01:00,5\n", "too short");
+    refused("time,load_w\n2026-02-02 00:00,5\n", "RFC 3339");
+    refused("time,load_w\n2026-02-02T00:00:00Z,-5\n", "household load");
+    refused(
+        "time,load_w\n2026-02-02T00:00:00Z,5\n2026-02-02T00:30:00Z,5\n",
+        "next quarter hour",
+    );
+    assert!(
+        skill::homes(&[&whole, &whole]).is_err(),
+        "two rows nobody can tell apart"
+    );
+}
+
+#[test]
+fn a_feed_in_limit_holds_for_every_controller_and_costs_the_planner_least() {
+    let series = series();
+    let open = house();
+    let capped = House {
+        feed_in_limit_kw: Some(4.0),
+        ..house()
+    };
+    let (_, free) = run(&open, &series, hourly(), &mut |_, _| {}).unwrap();
+    let (report, runs) = run(&capped, &series, hourly(), &mut |_, _| {}).unwrap();
+    let peak = |steps: &[Step]| steps.iter().map(|s| s.export_w).fold(0.0_f64, f64::max);
+    assert!(
+        free.iter().any(|(_, s)| peak(s) > 4000.0),
+        "the limit never binds"
+    );
+    for (controller, steps) in &runs {
+        assert!(
+            peak(steps) <= 4000.0 + 1e-6,
+            "{controller:?} fed in {} W",
+            peak(steps)
+        );
+    }
+    let cost = |c: Controller| report.rows.iter().find(|r| r.controller == c).unwrap().cost;
+    assert!(cost(Controller::Ems) < cost(Controller::SelfConsumption));
+}

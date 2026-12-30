@@ -206,6 +206,7 @@ pub struct Household {
     cap: Option<Power>,
     breaches: Vec<Breach>,
     breach_steps: u64,
+    silent: Vec<u8>,
 }
 
 impl Household {
@@ -259,6 +260,7 @@ impl Household {
             cap: None,
             breaches: Vec::new(),
             breach_steps: 0,
+            silent: Vec::new(),
         };
         // A zero-length step publishes the starting state, so the first read
         // a gateway makes already shows the load and the state of charge.
@@ -468,7 +470,19 @@ impl Household {
         }
     }
 
+    /// Whether `unit` answers. A silent one is a device behind a gateway whose
+    /// line is cut: the connection stays up, and every request to it fails.
+    pub fn set_silent(&mut self, unit: u8, silent: bool) {
+        self.silent.retain(|u| *u != unit);
+        if silent {
+            self.silent.push(unit);
+        }
+    }
+
     fn unit(&mut self, unit: u8) -> Result<&mut Unit, Outcome> {
+        if self.silent.contains(&unit) {
+            return Err(Outcome::NoSuchUnit);
+        }
         match unit {
             UNIT_INVERTER => Ok(&mut self.inverter),
             UNIT_METER => Ok(&mut self.meter),

@@ -50,7 +50,9 @@ pub mod skill;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use ems_core::prelude::{AssetId, Energy, GeoPoint, Horizon, Power, Slot, Soc};
+use ems_core::prelude::{
+    AssetId, Energy, GeoPoint, Horizon, Power, SLOT, SLOTS_PER_DAY, Slot, Soc,
+};
 use ems_forecast::{Band, Forecast, LoadProfile, PvPlant, ResidualModel};
 use ems_optimizer::model::{BatteryModel, Problem, TimedLimit};
 use ems_optimizer::solve::AssetNames;
@@ -74,9 +76,6 @@ const AMBIENT_C: f64 = 15.0;
 
 /// How far a stated UTC offset may sit from the one the sun implies.
 const OFFSET_TOLERANCE_MIN: i64 = 90;
-
-const SLOT: Duration = Duration::minutes(15);
-const SLOTS_PER_DAY: usize = 96;
 
 /// Why a benchmark could not be replayed.
 #[derive(Debug, thiserror::Error)]
@@ -150,6 +149,9 @@ pub struct House {
     pub battery: Battery,
     /// Allowed energy paths.
     pub topology: Topology,
+    /// The most the connection point may feed in, kW, such as the 60 % of
+    /// § 9 (2) EEG. The benchmark's scenarios have no field for it.
+    pub feed_in_limit_kw: Option<f64>,
 }
 
 impl House {
@@ -229,11 +231,22 @@ impl House {
                 pv_to_grid: flag("topology.pv.pv2grid")?,
                 battery_to_grid: flag("topology.ess.ess2grid")?,
             },
+            feed_in_limit_kw: None,
         };
         house
             .plant()
             .map_err(|e| refuse(format!("the scenario's pv cannot be modelled: {e}")))?;
         Ok(house)
+    }
+
+    /// The most that may leave, W: nothing where neither PV nor the battery may
+    /// feed in, and otherwise the connection's limit.
+    fn feed_in_limit_w(&self) -> Option<f64> {
+        if self.topology.pv_to_grid || self.topology.battery_to_grid {
+            self.feed_in_limit_kw.map(|kw| kw * 1000.0)
+        } else {
+            Some(0.0)
+        }
     }
 
     fn plant(&self) -> Result<PvPlant, ems_forecast::PlantError> {
@@ -927,7 +940,7 @@ pub struct Step {
     pub export_w: f64,
     /// State of charge at the end of the quarter hour.
     pub soc: f64,
-    /// Whether the topology cut what the controller asked for.
+    /// Whether the topology or the feed-in limit cut what the controller asked for.
     pub cut: bool,
 }
 
@@ -969,12 +982,19 @@ fn execute(house: &House, battery: &mut BatterySim, load_w: f64, pv_w: f64, aske
             cut = true;
         }
     }
+    let may_leave = house.feed_in_limit_w().unwrap_or(f64::INFINITY);
+    let room = (load_w - pv_w + may_leave).max(0.0);
+    if command < 0.0 && -command > room + 1.0 {
+        command = -room;
+        cut = true;
+    }
     let actual = battery.step(Power::new(command), SLOT).get();
     let mut pv_used = pv_w;
     let mut grid = load_w - pv_used + actual;
-    if grid < 0.0 && !t.pv_to_grid {
-        // Nothing may leave: the inverter holds the roof back instead.
-        pv_used = (pv_used + grid).max(0.0);
+    let roof_may_leave = if t.pv_to_grid { may_leave } else { 0.0 };
+    if -grid > roof_may_leave {
+        // The inverter holds the roof back.
+        pv_used = (pv_used + grid + roof_may_leave).max(0.0);
         grid = load_w - pv_used + actual;
         cut = true;
     }
@@ -1018,18 +1038,7 @@ pub fn replay(
                 } else {
                     0.0
                 };
-                if controller == Controller::SelfConsumption {
-                    steps.push(execute(house, &mut battery, load, pv, asked));
-                } else {
-                    steps.push(Step {
-                        battery_w: 0.0,
-                        pv_w: pv,
-                        import_w: (load - pv).max(0.0),
-                        export_w: (pv - load).max(0.0),
-                        soc: battery.soc().fraction(),
-                        cut: false,
-                    });
-                }
+                steps.push(execute(house, &mut battery, load, pv, asked));
             }
         }
         Controller::Ems | Controller::EmsPerfectForesight => {
@@ -1168,9 +1177,12 @@ impl<'a> Planner<'a> {
             degradation_eur_per_kwh: 0.0,
             grid_charging_allowed: self.house.topology.grid_to_battery,
         });
-        if !self.house.topology.pv_to_grid && !self.house.topology.battery_to_grid {
-            problem.limits.feed_in = vec![TimedLimit::always(Power::ZERO)];
-        }
+        problem.limits.feed_in = self
+            .house
+            .feed_in_limit_w()
+            .map(|w| TimedLimit::always(Power::new(w)))
+            .into_iter()
+            .collect();
         // A replay has to come out the same on every machine: no wall-clock
         // budget, and no marginal values, which only the real-time allocator reads.
         problem.solve_budget_s = 0.0;
@@ -1241,7 +1253,7 @@ pub struct Row {
     pub saving_vs_self_consumption: Decimal,
     /// State of charge at the end, for a controller with a battery.
     pub closing_soc: Option<f64>,
-    /// Quarter hours in which the topology cut the controller.
+    /// Quarter hours in which the topology or the feed-in limit cut the controller.
     pub cut_quarter_hours: usize,
 }
 
@@ -1448,8 +1460,8 @@ impl Report {
         if cuts > 0 {
             let _ = writeln!(
                 out,
-                "\n  The topology cut a controller in {cuts} quarter hours (no grid charging or \
-                 no export)."
+                "\n  The house cut a controller in {cuts} quarter hours (no grid charging, or \
+                 the feed-in limit)."
             );
         }
         let _ = writeln!(

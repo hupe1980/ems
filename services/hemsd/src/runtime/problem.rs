@@ -1,18 +1,15 @@
 //! One shape for every refusal: RFC 9457 problem documents.
 //!
 //! The API is published as a contract (`openapi.json`), so the way it says
-//! *no* is part of the contract too. Before this module it said it four ways —
-//! a sentence as `text/plain`, a bare status, axum's own rejection text, and
-//! the sign-in layer's empty 401 — and a client had to know which route spoke
-//! which.
+//! *no* is part of the contract too: a client must not have to know which route
+//! speaks which dialect.
 //!
-//! The fix is one layer rather than sixty edits: every response on `/v1/*`
-//! with a status of 400 or above that is not already a problem document
-//! becomes one. The handler's sentence, where it wrote one, is the `detail`;
-//! the status decides the `type`, a stable anchor on the API page a client can
-//! branch on without parsing English. It also catches what no handler writes —
-//! an extractor refusing malformed JSON, the access layer's 401 — which is why
-//! it is a layer and not a helper.
+//! One layer does it: every response on `/v1/*` with a status of 400 or above
+//! that is not already a problem document becomes one. The handler's sentence,
+//! where it wrote one, is the `detail`; the status decides the `type`, a stable
+//! anchor on the API page a client can branch on without parsing English. It
+//! also catches what no handler writes — an extractor refusing malformed JSON,
+//! the access layer's 401 — which is why it is a layer and not a helper.
 
 use axum::extract::Request;
 use axum::http::{HeaderValue, StatusCode, header};

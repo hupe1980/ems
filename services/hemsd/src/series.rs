@@ -48,8 +48,10 @@
 //! back. A series that flipped the convention per point would be a series
 //! nobody can sum.
 
+pub mod import;
+
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chronix::chronix_query;
 use chronix::prelude::{
@@ -123,6 +125,10 @@ pub enum SeriesError {
     /// The store itself.
     #[error("the measurement series failed: {0}")]
     Store(String),
+    /// Another process has the directory open, which is what a second `hemsd`
+    /// on the same box looks like.
+    #[error("the measurement series is in use: {0}")]
+    InUse(String),
     /// A tag or field name the store will not accept.
     ///
     /// An asset identifier is already narrower than `chronix`'s own rule, so
@@ -182,6 +188,8 @@ pub struct Window {
 /// The box's measurement series.
 pub struct Series {
     db: Chronix,
+    /// Where it lives. What an earlier hemsd kept waits beside it.
+    path: PathBuf,
     /// How long the raw tier is kept, so a read knows which tier can answer.
     raw_keeps: time::Duration,
 }
@@ -200,9 +208,12 @@ impl Series {
     /// cores. The preset already says so; it is set here as well, so the
     /// property is this daemon's statement rather than a default it inherits.
     ///
+    /// A directory an earlier hemsd wrote is moved aside and the series starts
+    /// empty; [`import::run`] then fills in what was kept.
+    ///
     /// # Errors
-    /// [`SeriesError::Store`] where the directory cannot be opened or locked —
-    /// which is what a second `hemsd` on the same box looks like.
+    /// [`SeriesError::InUse`] where another process has the directory, and
+    /// [`SeriesError::Store`] where it cannot be opened.
     pub fn open(path: &Path, keep_days: u16) -> Result<Self, SeriesError> {
         let mut config = ChronixConfig::small(path);
         // Every field stays overridable after `small()`, which is what its own
@@ -212,9 +223,19 @@ impl Series {
             u64::from(keep_days.max(1)) * 24 * 3_600,
         ));
         config.parallelism = Parallelism::Serial;
-        let db = Chronix::open(config).map_err(|e| SeriesError::Store(e.to_string()))?;
+        let db = match Chronix::open(config.clone()) {
+            Err(held @ chronix::DbError::LockFailed { .. }) => {
+                return Err(SeriesError::InUse(held.to_string()));
+            }
+            Err(error) if !import::set_aside(path)? => {
+                return Err(SeriesError::Store(error.to_string()));
+            }
+            Err(_) => Chronix::open(config).map_err(|e| SeriesError::Store(e.to_string()))?,
+            Ok(db) => db,
+        };
         let series = Self {
             db,
+            path: path.to_owned(),
             raw_keeps: time::Duration::days(i64::from(keep_days.max(1))),
         };
         series.declare_quarter_hours()?;
@@ -480,19 +501,22 @@ impl Series {
             .db
             .cardinality(LISTED, None)
             .map_err(|e| SeriesError::Store(e.to_string()))?;
-        Ok(stats
-            .series_by_measurement
-            .into_iter()
-            .map(|held| (held.name, held.value))
-            .collect())
+        let mut contents = import::contents(&self.path)?;
+        for held in stats.series_by_measurement {
+            let count = contents.entry(held.name).or_default();
+            *count = held.value.max(*count);
+        }
+        Ok(contents)
     }
 
-    /// Remove everything the store holds: both tiers, its catalogue and its log.
+    /// Remove everything the store holds: both tiers, its catalogue and its log,
+    /// and what waits to be imported.
     ///
     /// # Errors
     /// [`SeriesError::Store`] where something is left on the disk. Running it
     /// again continues, and so does opening the store.
     pub fn erase(self) -> Result<(), SeriesError> {
+        import::finish(&self.path)?;
         self.db
             .erase()
             .map_err(|e| SeriesError::Store(e.to_string()))

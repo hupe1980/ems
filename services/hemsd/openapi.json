@@ -585,7 +585,7 @@
         "type": "object"
       },
       "CostBreakdown": {
-        "description": "What following a plan costs, term by term.\n\nThe objective the planner minimises prices battery wear, curtailed\nproduction, time outside the comfort band and **service it decided not to\ndeliver** alongside the energy bill, all in euros, so that the terms can\nhonestly be added up. Reporting only the energy bill would put the saving\nback exactly where § 9.2 of the concept says it must not be: a number that\ncredits the optimiser for a cycle it paid for in battery life.\n\nSo the same terms are reported for the plan **and** for the baseline it is\nmeasured against. A baseline with no battery pays no wear, which is\nprecisely the point — the comparison is only fair once both sides carry\nevery cost they incur.\n\n# Every term of the objective is a term of the report\n\nThe invariant this type exists to hold. A term the plan may *spend* and is\nnot *charged* for is a discount the optimiser helps itself to: leave the car\ntwo kilowatt-hours short, let the tank run cold before the morning shower,\nand the electricity bill falls while nothing else on the report moves.",
+        "description": "What following a plan costs, term by term.\n\nThe objective the planner minimises prices battery wear, curtailed\nproduction, time outside the comfort band and **service it decided not to\ndeliver** alongside the energy bill, all in euros, so that the terms can\nhonestly be added up. Reporting only the energy bill would put the saving\nback exactly where § 9.2 of the concept says it must not be: a number that\ncredits the optimiser for a cycle it paid for in battery life.\n\nSo the same terms are reported for the plan **and** for the baseline it is\nmeasured against, which owns the same battery on plain self-consumption: the\ncomparison is only fair once both sides carry every cost they incur.\n\n# Every term of the objective is a term of the report\n\nThe invariant this type exists to hold. A term the plan may *spend* and is\nnot *charged* for is a discount the optimiser helps itself to: leave the car\ntwo kilowatt-hours short, let the tank run cold before the morning shower,\nand the electricity bill falls while nothing else on the report moves.",
         "properties": {
           "curtailment_eur": {
             "description": "Production that could be neither used nor exported.",
@@ -610,7 +610,7 @@
           },
           "stored_eur": {
             "default": 0.0,
-            "description": "Energy the period **borrowed** from the stores, valued at what it would\ncost to put back.\n\nA plan that starts the day with a full battery and ends with an empty one\nhas not saved what the meter says it saved; it has spent something it\nstarted with, and a comparison over one day would otherwise credit it for\nexactly that. The objective already values what it leaves behind\n(`terminal_value_factor`), so this is the same number on the other side\nof the ledger and the plan and the period that judges it agree.\n\n**Never negative, on purpose.** The mirror case — ending with *more* in\nthe stores than the period began with — is a real credit and it is\ndeliberately not taken, because the baseline the saving is measured\nagainst has no battery to store anything in and so can never earn it. The\nasymmetry runs the safe way: a saving figure may understate itself, and it\nmay not flatter itself. Over a period that starts and ends in the same\nstate, which is what a week or a month does, it is zero either way.",
+            "description": "What the period took out of the stores, or left in them as a credit\nbelow zero: the battery, the tank and the walls ([`Inventory`]).\n\nWithout it a household that lets its house cool and its battery run empty\nlooks cheap on the day it does so, and one that ends the day warm and\ncharged looks expensive.\n\nPriced at the **cheapest** import price of the period, for both\nhouseholds. No kilowatt-hour from the grid was bought for less, so a\ncredit cannot be earned by filling a store and calling it a saving.",
             "format": "double",
             "type": "number"
           },
@@ -622,7 +622,7 @@
           },
           "vehicle_eur": {
             "default": 0.0,
-            "description": "Charge put into the car **beyond what the household asked for**, valued\nat what it would cost to buy — a credit, and zero on any period that\ndelivered exactly the service it was asked to.\n\n# Why the excess and not the whole charge\n\nEnergy delivered *up to* the target is the service the household bought;\nit is already in the bill, and crediting it again would report a day with\na €21 electricity bill as costing €12. Energy delivered *past* it is\nsomething nobody asked for, and that is the case this entry exists for.\n\n# Why it is not [`CostBreakdown::stored_eur`]\n\n`stored_eur` is deliberately one-sided: the credit for ending fuller than\nyou started is refused on **both** sides, so neither household can earn\nit and a saving cannot flatter itself with it. **Both households have the same car.** A\nkilowatt-hour a controller pushed into it past the target is a\nkilowatt-hour nobody buys later, and refusing to credit it measures a\nmanager that absorbed a sunny afternoon into the car against one that\nexported the same energy at the feed-in tariff — and loses. That is not a\nmodelling nicety: it is how a switchable wallbox came to *appear* to be\nrewarded for charging past the household's own Ladelimit.\n\nThe other direction — a car left short — is\n[`CostBreakdown::unserved_eur`]'s, at the household's own price for it.",
+            "description": "Charge put into the car **beyond what the household asked for**, valued\nat what it would cost to buy — a credit, and zero on any period that\ndelivered exactly the service it was asked to.\n\n# Why the excess and not the whole charge\n\nEnergy delivered *up to* the target is the service the household bought;\nit is already in the bill, and crediting it again would report a day with\na €21 electricity bill as costing €12. Energy delivered *past* it is\nsomething nobody asked for, and that is the case this entry exists for.\n\n# Why it is not [`CostBreakdown::stored_eur`]\n\n**Both households have the same car.** A\nkilowatt-hour a controller pushed into it past the target is a\nkilowatt-hour nobody buys later, and refusing to credit it measures a\nmanager that absorbed a sunny afternoon into the car against one that\nexported the same energy at the feed-in tariff — and loses. That is not a\nmodelling nicety: it is how a switchable wallbox came to *appear* to be\nrewarded for charging past the household's own Ladelimit.\n\nThe other direction — a car left short — is\n[`CostBreakdown::unserved_eur`]'s, at the household's own price for it.",
             "format": "double",
             "type": "number"
           },
@@ -799,7 +799,7 @@
           },
           "worst_feed_in_overshoot_w": {
             "default": 0.0,
-            "description": "The furthest the Einspeiseleistung ever went over the § 9 EEG ceiling,\nwatts. Zero on a compliant day.\n\n§ 14a has had a compliance answer since the first day this type existed\nand § 9 EEG had none, which is a strange asymmetry to keep: both are\nstatutory limits on the same connection point, both are enforced by the\nsame guard on the same tick, and only one of them was ever checked. A\nfleet could not tell that a roof was feeding in over its cap.\n\nMeasured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG\nsays Leistung. The quarter-hour register a settlement is built from is a\ndifferent and coarser question, and a roof can sit above the statutory\nlimit for minutes inside a slot whose average is under it.\n\nThere is no companion boolean, deliberately:\n[`DayKpis::respected_the_feed_in_ceiling`] derives from this number, so\nthe two cannot disagree. Its § 14a neighbour has one because\n[`DayKpis::respected_the_grid`] is *not* derivable — a `[A1 7.2]` record\ncan be non-compliant for reasons an overshoot in watts does not capture.",
+            "description": "The furthest the Einspeiseleistung ever went over the § 9 EEG ceiling,\nwatts. Zero on a compliant day.\n\nBoth § 14a and § 9 EEG are statutory limits on the same connection\npoint, enforced by the same guard on the same tick, so both get a\ncompliance answer.\n\nMeasured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG\nsays Leistung. The quarter-hour register a settlement is built from is a\ndifferent and coarser question, and a roof can sit above the statutory\nlimit for minutes inside a slot whose average is under it.\n\nThere is no companion boolean, deliberately:\n[`DayKpis::respected_the_feed_in_ceiling`] derives from this number, so\nthe two cannot disagree. Its § 14a neighbour has one because\n[`DayKpis::respected_the_grid`] is *not* derivable — a `[A1 7.2]` record\ncan be non-compliant for reasons an overshoot in watts does not capture.",
             "format": "double",
             "type": "number"
           },
@@ -1319,7 +1319,7 @@
       },
       "Economics": {
         "additionalProperties": false,
-        "description": "What a day cost, and what it would have cost with no energy manager.\n\n**Both or neither.** A cost with no baseline is a number with nothing to\ncompare it against, and a baseline is only comparable to a cost the same\nmodel produced. Keeping them together makes the third state — a cost that\nlooks complete beside a missing counterfactual — unrepresentable.\n\nOnly a **simulator** has these. Five of `CostBreakdown`'s six terms are\nmodelled rather than metered — battery wear, curtailment, discomfort, energy\nborrowed from the stores, charge delivered past what was asked for — and the\nbaseline is a counterfactual that has to be re-run. A box on a wall meters\nits energies and its compliance and reports those; it does not publish a\nfigure about its own product that no meter saw.",
+        "description": "What a day cost, and what it would have cost with no energy manager.\n\n**Both or neither.** A cost with no baseline is a number with nothing to\ncompare it against, and a baseline is only comparable to a cost the same\nmodel produced. Keeping them together makes the third state — a cost that\nlooks complete beside a missing counterfactual — unrepresentable.\n\nOnly a **simulator** has these. All but one of `CostBreakdown`'s terms are\nmodelled rather than metered — battery wear, curtailment, discomfort, energy\nborrowed from the stores, charge delivered past what was asked for — and the\nbaseline is a counterfactual that has to be re-run. A box on a wall meters\nits energies and its compliance and reports those; it does not publish a\nfigure about its own product that no meter saw.",
         "properties": {
           "baseline": {
             "$ref": "#/components/schemas/CostBreakdown",
@@ -1886,6 +1886,13 @@
             "description": "When the sheet was made, RFC 3339.",
             "type": "string"
           },
+          "heat_pumps": {
+            "description": "How each heat pump is reached, and what crosses that connection. The\nESanMV asks a subsidised one for an interface that carries the § 14a\nlimit and its status and feedback `[ESanMV Anlage 6 Nr. 6.3]`.",
+            "items": {
+              "$ref": "#/components/schemas/HeatPumpLink"
+            },
+            "type": "array"
+          },
           "https_fingerprint": {
             "description": "The SHA-256 fingerprint of the certificate the page is served with —\nwhat a browser's warning shows on first visit.",
             "type": [
@@ -1929,9 +1936,73 @@
           "generated_at",
           "control",
           "minimum_w",
-          "devices"
+          "devices",
+          "heat_pumps"
         ],
         "type": "object"
+      },
+      "HeatPumpLink": {
+        "description": "A heat pump's connection to this box.",
+        "properties": {
+          "asset": {
+            "description": "The asset.",
+            "type": "string"
+          },
+          "confirmed_at": {
+            "description": "When, RFC 3339.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confirmed_w": {
+            "description": "The limit it last confirmed, watts.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "label": {
+            "description": "What the household calls it.",
+            "type": "string"
+          },
+          "path": {
+            "$ref": "#/components/schemas/HeatPumpPath",
+            "description": "What the connection carries."
+          }
+        },
+        "required": [
+          "asset",
+          "label",
+          "path"
+        ],
+        "type": "object"
+      },
+      "HeatPumpPath": {
+        "description": "What crosses a heat pump's connection.",
+        "oneOf": [
+          {
+            "const": "eebus_limit",
+            "description": "EEBUS LPC: a limit in watts, its status and its confirmation.",
+            "type": "string"
+          },
+          {
+            "const": "eebus_process",
+            "description": "EEBUS OHPCF: the compressor is started and stopped, no limit in watts.",
+            "type": "string"
+          },
+          {
+            "const": "modbus",
+            "description": "Modbus registers: operating modes, no limit in watts.",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "No driver speaks for it.",
+            "type": "string"
+          }
+        ]
       },
       "HistoryState": {
         "description": "Read-only status of stored household quarter-hour summaries.",
@@ -2616,6 +2687,14 @@
               "null"
             ]
           },
+          "others_kwp": {
+            "description": "kWp of the solar plants others run on the building, commissioned within\nthe same twelve months (§ 9 Abs. 3 S. 1 EEG). A roof only; 0 is \"none\".",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "port": {
             "description": "Modbus port, 502 or 1502. Found where absent.",
             "format": "uint16",
@@ -2753,7 +2832,7 @@
             "type": "array"
           },
           "waiting": {
-            "description": "The peers whose handshake is **waiting on a decision right now**.\n\nThe third side of the commissioning exchange and the one that used to be\nmissing. An unapproved peer completes TLS — so its SKI is *proved* rather\nthan claimed — and SHIP holds it pending precisely so a person can compare\nit with the label on the device in front of them. Without it the SKI had\nto be read off the Steuerbox instead, which is the step field reports name\nas the most common § 14a commissioning failure.",
+            "description": "The peers whose handshake is **waiting on a decision right now**.\n\nAn unapproved peer completes TLS — so its SKI is *proved* rather\nthan claimed — and SHIP holds it pending precisely so a person can compare\nit with the label on the device in front of them. Reading the SKI off the\nSteuerbox and typing it in is the step field reports name as the most\ncommon § 14a commissioning failure.",
             "items": {
               "$ref": "#/components/schemas/Waiting"
             },
@@ -3436,7 +3515,7 @@
         "type": "object"
       },
       "Reserved": {
-        "description": "The reserved levy in a price from `now` on. A signed price sheet brings its\nown figures, so what it prices uses none.\nThe two figures a price can carry under a reservation.",
+        "description": "The two figures a price can carry under a reservation.",
         "oneOf": [
           {
             "const": "stromsteuer",
@@ -4491,7 +4570,7 @@
   "info": {
     "description": "The local API of a hems box. A request authenticated by the session cookie that changes anything must carry `Content-Type: application/json`.",
     "title": "hemsd",
-    "version": "0.22.0"
+    "version": "0.23.0"
   },
   "openapi": "3.1.0",
   "paths": {

@@ -14,11 +14,10 @@
 //!
 //! A key-value store with ordered ranges, which is what this record always was:
 //! it has **no joins**, its only aggregates are the backlog's counts, and every
-//! ordering is on the natural key. What SQL bought it was a way to lose a
-//! field — `Z3V¼`/`Z3E¼` existed in `QuarterHour`, had no column, and were
-//! dropped through four layers while everything compiled. A
-//! `TableDefinition` over a serde document cannot do that: the value *is* the
-//! type, and adding a field to it cannot lose one.
+//! ordering is on the natural key. With a column per field a new one can be
+//! dropped while everything compiles. A `TableDefinition` over a serde document
+//! cannot do that: the value *is* the type, and adding a field to it cannot
+//! lose one.
 //!
 //! What `redb` does not give is a schema, so the refusal has to be explicit —
 //! [`StoreError::NotReadable`] where a stored document is not one this build can
@@ -1720,8 +1719,8 @@ impl Store {
         }
     }
 
-    /// Delete every event whose two years are up, and the registers older than
-    /// the same window.
+    /// Delete every event whose two years are up, the registers older than the
+    /// same window, and the messages the fleet answered a month ago.
     ///
     /// Returns how many events went. Their traces go with them explicitly:
     /// `redb` has no cascade, and a trace whose event has been deleted is a set
@@ -1763,6 +1762,27 @@ impl Store {
                 sql!(by_received.remove((*received_at, *id)))?;
                 sql!(owed.remove(*id))?;
                 sql!(samples.retain_in((*id, i64::MIN)..(*id, i64::MAX), |_, _| false))?;
+            }
+        }
+        {
+            // A message the fleet has answered is kept a month, so somebody
+            // asking what became of a day's report still finds the answer.
+            let answered = (now - time::Duration::days(30)).unix_timestamp();
+            let mut outbound = sql!(write.open_table(OUTBOUND))?;
+            let mut by_event = sql!(write.open_table(OUTBOUND_BY_EVENT))?;
+            let mut done = Vec::new();
+            for entry in sql!(outbound.iter())? {
+                let (id, bytes) = sql!(entry)?;
+                let id = id.value();
+                let row: OutboundRow =
+                    decode(i64::try_from(id).unwrap_or(i64::MAX), bytes.value())?;
+                if row.forwarded_at.is_some_and(|at| at < answered) {
+                    done.push((id, row.event_id));
+                }
+            }
+            for (id, event) in done {
+                sql!(outbound.remove(id))?;
+                sql!(by_event.remove(event.as_str()))?;
             }
         }
         sql!(write.commit())?;

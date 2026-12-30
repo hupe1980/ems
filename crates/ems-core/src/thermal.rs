@@ -390,6 +390,21 @@ impl Rc2 {
         (indoor_c - outdoor_c) / self.r_air_out_k_per_kw
     }
 
+    /// Whether warmth kept in the walls saves heating later.
+    ///
+    /// `outdoor_c` and `irradiance_w_per_m2` are means over the period. A house
+    /// whose windows and occupants alone hold it at `comfort_min_c` has no use
+    /// for banked heat: in July a warm wall is worth nothing.
+    #[must_use]
+    pub fn needs_heating(
+        &self,
+        outdoor_c: f64,
+        irradiance_w_per_m2: f64,
+        comfort_min_c: f64,
+    ) -> bool {
+        outdoor_c + self.r_air_out_k_per_kw * self.free_heat_kw(irradiance_w_per_m2) < comfort_min_c
+    }
+
     /// The energy stored in both masses relative to `reference_c`, kWh.
     ///
     /// What the planner is allowed to bank when electricity is cheap, and what

@@ -199,3 +199,17 @@ def test_the_offset_lookup_names_what_it_cannot_find():
     assert at(203, "W") >= 0
     with pytest.raises(ValueError, match="no point"):
         at(203, "Wats")
+
+
+def test_a_silent_device_answers_nobody_and_the_household_runs_on(modbus):
+    with et.House(clock="manual", sun_kw=5, load_kw=1) as house:
+        client = modbus(house.address)
+        house.silence("meter")
+        assert client.read(house.units["meter"], 40_000, 2) == 0x0B
+        assert client.read(house.units["inverter"], 40_000, 2) == [0x5375, 0x6E53]
+        house.wait(5)
+        assert house.reading.load_kw == 1
+        house.answer("meter")
+        assert client.read(house.units["meter"], 40_000, 2) == [0x5375, 0x6E53]
+        with pytest.raises(ValueError, match="no device 'wallbox'"):
+            house.silence("wallbox")

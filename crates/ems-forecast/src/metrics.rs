@@ -60,6 +60,18 @@ pub fn pinball(quantile: f64, forecast: f64, actual: f64) -> f64 {
     }
 }
 
+/// The weighted interval score of a 10–90 band and its median, in the units of
+/// the forecast (Bracher et al. 2021, doi:10.1371/journal.pcbi.1008618, eq. 1,
+/// with one interval). Lower is better.
+#[must_use]
+pub fn weighted_interval(band: Band, actual: f64) -> f64 {
+    const ALPHA: f64 = 0.2;
+    let interval = band.width()
+        + 2.0 / ALPHA * (band.p10 - actual).max(0.0)
+        + 2.0 / ALPHA * (actual - band.p90).max(0.0);
+    (0.5 * (actual - band.p50).abs() + ALPHA / 2.0 * interval) / 1.5
+}
+
 /// The mean pinball loss of a band, averaged over its three quantiles.
 #[must_use]
 pub fn band_pinball(band: Band, actual: f64) -> f64 {
@@ -72,16 +84,15 @@ pub fn band_pinball(band: Band, actual: f64) -> f64 {
 /// The continuous ranked probability score of a band against one outcome.
 ///
 /// `CRPS = 2 ∫₀¹ QL_q dq`, approximated by the mean of the quantile losses
-/// actually held. Two of the three things that used to be claimed here are
-/// true and the third was not.
+/// actually held.
 ///
-/// **True**: it is in the unit of the quantity, and a deterministic forecast's
+/// It is in the unit of the quantity, and a deterministic forecast's
 /// CRPS is exactly its absolute error — because the three levels average to
 /// 0,5, so a band collapsed to a point gives `2 · |e| · 0,5`. That is the
 /// property that makes it the right score to put a band beside a point
 /// forecast, and it holds under any symmetric weighting of the three.
 ///
-/// **Not true**: that it is therefore comparable with a published CRPS. A
+/// It is **not** comparable with a published CRPS. A
 /// published one is computed analytically or over a dense grid — the energy
 /// competitions use ninety-nine levels — and three equally weighted nodes at
 /// 0,1, 0,5 and 0,9 are a *coarse quadrature that under-states the integral*.

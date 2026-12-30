@@ -9,11 +9,7 @@ max_backoff_s = 3600
 # itself ready.
 ready_slots = 96
 
-# Where to fetch from. `timeformat=unixtime` is not a convenience: Open-Meteo's
-# default is a local wall-clock string with no offset, and reading one of those
-# without knowing which timezone was asked for is an hour wrong twice a year.
-# The parser refuses that format rather than guessing, so the query has to ask
-# for this one.
+# Open-Meteo must be asked for unixtime; other time formats are refused.
 endpoint = "https://api.open-meteo.com/v1/forecast?timeformat=unixtime"
 
 # ── The shell ────────────────────────────────────────────────────────────────
@@ -27,13 +23,8 @@ shutdown_grace_s = 20
 
 # ── The places to forecast for ───────────────────────────────────────────────
 #
-# Empty by default, and a `forecastd` with no locations never becomes ready —
-# the same honesty as a `tariffd` with no sources.
-#
-# A box names one of these rather than sending its own coordinates: the sun
-# position a production figure is computed from has to be the one the irradiance
-# was fetched at, so a box that could name its own latitude would be given
-# somebody else's sky.
+# At least one location is needed to become ready. A gateway names a location by
+# its id.
 [[locations]]
 id        = "berlin"
 latitude  = 52.52

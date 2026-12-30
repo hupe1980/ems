@@ -392,11 +392,10 @@ async fn the_offered_release_verifies_against_the_key_the_box_was_built_with() {
 
 #[tokio::test]
 async fn a_restart_does_not_orphan_the_fleet() {
-    // The registry used to be entirely in memory, seeded from TOML. Restarting
-    // the daemon threw away every credential it had ever issued — and the box
-    // holding the other copy could not enrol again, because its single-use
-    // secret was spent. This is that property, and it is the reason `fleetd`
-    // has a database at all.
+    // A registry held only in memory would throw away every credential it had
+    // issued on a restart — and the box holding the other copy could not enrol
+    // again, because its single-use secret is spent. This is the reason
+    // `fleetd` has a database at all.
     let fixture = ems_service::testdb::Postgres::start(fleetd::store::MIGRATIONS).await;
 
     let (address, trigger) = start_on(sites(), fixture.db.clone()).await;

@@ -12,7 +12,7 @@ The ems gateway forecasts each quarter hour of rooftop solar production, househo
 | Input | How the gateway estimates it |
 |---|---|
 | Rooftop PV | Solar geometry, irradiance, panel orientation and temperature, inverter conversion and clipping, then a correction learned from the local roof |
-| Household load | Quarter-hour history grouped by day type, with a prior for sparse observations |
+| Household load | The last eight weeks of quarter hours, by recency and by day type, with a prior for sparse observations |
 | Car availability | Arrival, departure and charge from weekday session history, superseded by fresh device observations |
 | Building temperature | A thermal model fitted to informative periods with indoor and outdoor temperature and heating data |
 
@@ -34,7 +34,7 @@ Tilt is 0° for flat and 90° for vertical; azimuth runs clockwise from north (9
 The model, from the [renewables](https://crates.io/crates/renewables) crate, chains:
 
 - NREL's solar position algorithm with refraction, averaged over each quarter hour;
-- the Erbs split of irradiance into beam and diffuse light;
+- the DIRINT split of irradiance into beam and diffuse light;
 - Perez transposition onto each plane;
 - Faiman cell temperature;
 - the PVWatts losses and inverter curve.
@@ -53,6 +53,19 @@ The learned correction describes the average day; on an overcast morning it stil
 ### Detecting a loss in roof performance
 
 A slower monitor compares recent roof performance with a longer baseline, which can reveal a persistent loss, such as soiling or a failed string, that the adaptive correction has already absorbed. Its irradiance is modelled, not measured, so treat a change as a reason to inspect the installation. An instrumented performance assessment needs an independent irradiance sensor and meter.
+
+## Household demand
+
+The gateway keeps the household's last eight weeks of quarter hours and forecasts from two views of them, averaged:
+
+- every day of the last four weeks, which has many samples and follows the season;
+- days of the same type (workday, Saturday, Sunday or public holiday) from all eight weeks, which knows that a Sunday lunch is not a Tuesday's.
+
+Each view pools the two quarter hours before and after, because nobody boils a kettle at the same minute every day.
+
+Some changes are faster than that: a family returns from holiday, or a dryer runs for weeks. The gateway scores its forecast on every finished day against a second one built from the last four days alone, and plans with whichever was better over the last two weeks.
+
+On 61 metered home-years from Lower Saxony, this beat the best simple baseline of each home in 55. [How it was measured](@/docs/simulation.md#score-the-forecast-on-metered-homes).
 
 ## The first evening
 
@@ -88,4 +101,4 @@ cargo run -p hemsd -- backtest --day summer --days 20
 
 The first two runs use the same simulated weather and household; `--perfect-foresight` hands the planner the realised inputs. The cost difference is what forecast error costs, and the unmanaged baseline must be identical in both. `backtest` scores the forecast band across 20 independent weather realisations. [Simulation and evaluation](@/docs/simulation.md#one-day-cannot-answer-some-questions).
 
-To score the household load forecast on metered data, beside simple baselines, use `hemsd benchmark`. [Household forecast score](@/docs/simulation.md#household-forecast-score).
+To score the household load forecast on your own meter's record, beside simple baselines, use `hemsd forecast-score`. [Score the forecast on metered homes](@/docs/simulation.md#score-the-forecast-on-metered-homes).

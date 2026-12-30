@@ -7,6 +7,57 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-30
+
+### Added
+
+- `operated_by` under `[site.declared.*]` and on `AssetMeta`: a heat pump or cooling unit that a landlord or contractor operates.
+- § 14a over EEBUS reaches the heat pump: hemsd sends it the limit and the failsafe value as an LPC Energy Guard. The household page shows the limit and whether the heat pump confirmed it, and gives no tax advice.
+- `others_kwp` under `[site.para9]`: plants of others on the same building or plot, which § 9 Abs. 3 EEG counts together. Setup asks for it, and the household page says when a cap rests on your own plants alone.
+- The household load forecast weighs the last four weeks against days of the same type, and falls back to the last four days wherever those did better over two weeks. On 61 metered home-years it beats the best simple baseline of each home in 55.
+- `hemsd forecast-score`: the load forecast against simple baselines on your own meter files.
+- `[control] risk = "adaptive"`: plans against three weathers only while the car is short of time.
+- `hemsd benchmark --feed-in-limit`, and `hemsd backtest` prints the mean, worst and best saving.
+- `tools/flexmeasures/compare.py`: ems and FlexMeasures 1.2.2 on the same days. The interoperability guide shows three of them.
+- emstest: `Steuerbox(feed_in=True)` for peers that need LPP beside LPC, `House.silence` and `House.answer` for a meter that stops answering. jEEBus 1.1.0 now gets a session; its row records that it falls back to the wrong failsafe value.
+
+### Changed
+
+- `ems-realtime`: `Tick` carries each heat pump's last direction (`thermal`), and `tick_with_refresh` takes the set of devices to tell again.
+- **A day's saving settles every store on both sides**: battery, tank and the warmth in the walls, at the day's cheapest import price. Savings of earlier versions do not compare with these. `stored_eur` is negative where a household ends with more than it started with.
+- § 14a groups heat pumps, and cooling units, per operator, as the Bundesnetzagentur reads Anlage 1 Ziff. 2.4.2. Two operators' 8 kW heat pumps keep 7.56 kW under one energy manager instead of 6.4 kW; two of 3 kW each are no controllable device. A site that names no operator is unchanged.
+- `eebus` 0.22, `flexibility` 0.12, `chronix` 0.15, `openadr` 0.16, `modbus-kit` 0.4, `sunspec-kit` 0.5, `s2-kit` 0.9, `ocpp-kit` 0.14, `matter-kit` 0.6, `renewables` 0.5, `metering` 0.42, `eeg` 0.7, `abgaben` 0.5.
+- hemsd copies a chronix 0.13 series store into the 0.15 format at its first start and loses no reading. An interrupted copy starts over.
+- The weather forecast splits sunlight with DIRINT, and the roof and the windows share one sky.
+- histd refuses a MiSpeL export with missing quarter hours (422) instead of settling an incomplete year.
+- `hemsd risk` and `hemsd backtest` run their days in parallel.
+- An override for an unknown device is 404, and a tariffd window out of range is 400.
+
+### Fixed
+
+- The planner no longer pays for heat in the walls in a season that needs no heating.
+- The planner skips deciding between charging and discharging where wear already rules out doing both.
+- A battery below its reserve gets a plan, and that plan brings it back.
+- A grid limit that ends inside the horizon ends in the plan too, and the timed limits of a control box are recorded with their end.
+- A § 14a limit reaches the charge point while the grid meter is silent.
+- S2: an envelope without its mandatory range is refused, and sessions close when their manager's access is withdrawn or replaced.
+- The EV driver reports a departure when a new device list no longer names the car.
+- hemsd closes the days it missed while it was off, and counts energy by measured time rather than by ticks.
+- One refused record no longer blocks the outbox, and one unreachable webhook no longer delays the others.
+- histd: a control event sent twice is stored once, and an erasure notice that one subscriber cannot take does not hold up the rest.
+- A simulated heat pump keeps cooling until told otherwise; it fell back to heating whenever no new command went out.
+- A heat pump that turns between heating and cooling at the same power is told at once, and it keeps its direction through a pause.
+- A device is told its setpoint again when its connection comes back.
+- A device waiting for approval no longer keeps the control box out, nor holds up its timeouts or a shutdown. A control box that lost power frees its connection within a minute.
+- A heat pump that hemsd connects to is no longer listed, or signed into the commissioning record, as a control box.
+- Pairing errors show on the household page.
+
+### Security
+
+- A certificate that states the control box's SKI over another key is refused (`eebus` 0.22). Update before connecting a control box.
+- A withdrawn or rotated access token stops working at once, open S2 sessions included.
+- hemsd and the services drop TLS clients that connect and stay silent for 20 seconds.
+
 ## [0.22.0] — 2026-12-24
 
 ### Added
@@ -640,7 +691,8 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
-[Unreleased]: https://github.com/hupe1980/ems/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/hupe1980/ems/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/hupe1980/ems/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/hupe1980/ems/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/hupe1980/ems/compare/v0.19.0...v0.20.0

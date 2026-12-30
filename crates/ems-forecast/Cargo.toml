@@ -14,7 +14,7 @@ rust-version.workspace = true
 
 [dependencies]
 ems-core = { workspace = true }
-# The PV physics: NREL SPA, Erbs, Perez, Faiman, PVWatts. Sans-I/O, no dependencies.
+# The PV physics: NREL SPA, DIRINT, Perez, Faiman, PVWatts. Sans-I/O, no dependencies.
 renewables = { workspace = true }
 serde     = { workspace = true, optional = true }
 # Reading somebody else's weather model. A pure parser — a `&str` in, a series

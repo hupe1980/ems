@@ -601,3 +601,49 @@ async fn only_the_affected_asset_gets_its_goal_or_deviation() {
     assert_eq!(deviation["data"]["commanded_w"], 3400.0);
     assert_eq!(deviation["data"]["measured_w"], 0.0);
 }
+
+#[tokio::test]
+async fn a_receiver_that_never_answers_does_not_hold_up_the_next_one() {
+    let app = axum::Router::new().route(
+        "/stalled",
+        axum::routing::post(|| async { std::future::pending::<axum::http::StatusCode>().await }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled = format!("http://{}/stalled", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (answers, seen) = receiver().await;
+    let hooks = Webhooks::new("haus-1", None).allowing_loopback_for_testing();
+    let now = time::OffsetDateTime::now_utc();
+    for (name, url) in [("stalled", stalled), ("answers", answers)] {
+        hooks
+            .subscribe(
+                Asked {
+                    name: name.into(),
+                    url,
+                    filters: serde_json::json!([{"prefix": {"type": "de.ems.grid."}}]),
+                    public: false,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+    }
+    hooks
+        .emit(
+            &[(Event::ReductionBegan.into(), None)],
+            &reduced_home(),
+            now,
+        )
+        .await;
+
+    let pass = tokio::spawn(async move { hooks.deliver_due(now).await });
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while seen.lock().await.bodies.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the second receiver waited for the first one's timeout");
+    pass.abort();
+}

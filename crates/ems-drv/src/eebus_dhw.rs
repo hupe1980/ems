@@ -193,12 +193,7 @@ impl DhwTank {
                 // holding its temperature notifies nothing for hours, so the
                 // read is what makes the driver useful in its first minute.
                 //
-                // By the actor rather than by hand so that a descriptor which
-                // gains a feature is followed here without anybody noticing it
-                // had to be: `MonitoringApplianceActor` was missing the
-                // `ElectricalConnection` subscription until `eebus` 0.9, and a
-                // driver that had written its own list would still be missing
-                // it.
+                // Through the actor, so its subscriptions follow the crate.
                 self.monitor.attach(&mut self.engine, tank, elapsed);
             }
             // `resolved`, not `data`: a notification may be partial, and a
@@ -220,13 +215,17 @@ impl DhwTank {
                     self.function.learn(resolved);
                     return;
                 }
-                let Some(MonitoringEvent::Measured { unit, .. }) = self.monitor.handle_event(event)
-                else {
+                let measured = self
+                    .monitor
+                    .handle_event(&mut self.engine, event, elapsed)
+                    .into_iter()
+                    .any(|event| {
+                        matches!(event, MonitoringEvent::Measured { unit, .. }
+                            if self.circuit.as_ref() == Some(&unit))
+                    });
+                let Some(unit) = self.circuit.clone().filter(|_| measured) else {
                     return;
                 };
-                if self.circuit.as_ref() != Some(&unit) {
-                    return;
-                }
                 // `read_at` withholds a reading the circuit flagged `outOfRange`
                 // or `error`, which [MDT-005] says an appliance SHALL ignore —
                 // so a failed sensor reaches the planner as an absent tank

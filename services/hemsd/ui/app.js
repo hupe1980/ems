@@ -73,6 +73,13 @@ const T = {
     month: "Monat", savedOver: "gespart an {n} Tagen", monthCost: "Kosten {c} · ohne hems {w}", csv: "Tage als CSV laden", latestDay: "Zum letzten Tag", earlier: "Früher", later: "Später",
     sheet: "Übergabeblatt", sheetFor: "Für Messstellenbetreiber, Netzbetreiber und Haushalt", shipId: "SHIP-ID", print: "Drucken", sca: "Steuerbare Verbrauchseinrichtungen · § 14a EnWG",
     fg_ladepunkt: "Ladepunkt", fg_waermepumpe: "Wärmepumpe", fg_raumkuehlung: "Raumkühlung", fg_stromspeicher: "Stromspeicher", thDevice: "Einrichtung", thPower: "Leistung", thMin: "Mindestens", thSince: "In Betrieb",
+    hpTitle: "Wärmepumpe · digitale Schnittstelle",
+    hp_eebus_limit: "Über EEBUS (VDE-AR-E 2829-6): Die Box schickt der Wärmepumpe den Grenzwert in Watt. Die Wärmepumpe meldet Status und Bestätigung zurück.",
+    hp_eebus_process: "Über EEBUS startet und stoppt die Box den Verdichter. So schickt sie keinen Grenzwert in Watt und bekommt keinen bestätigt.",
+    hp_modbus: "Über Modbus-Register, auch für SG Ready, schaltet die Box Betriebsarten. So schickt sie keinen Grenzwert in Watt und bekommt keinen bestätigt.",
+    hp_none: "Keine Verbindung: Die Box steuert diese Wärmepumpe nicht.",
+    hpConfirmed: "Zuletzt bestätigt: {kw} am {at}.", hpWaiting: "Noch kein Grenzwert bestätigt.",
+    hpLaw: "Die Steuerermäßigung nach § 35c EStG verlangt für Maßnahmen ab 2027 eine digitale Schnittstelle, die den Grenzwert nach § 14a EnWG mit Status und Rückmeldung überträgt, ab 2028 zum Beispiel EEBUS (ESanMV Anlage 6 Nr. 6.3). Von den Wegen dieser Box leistet das nur der Grenzwert über EEBUS. Ob Ihr Gerät die Vorgaben erfüllt, bescheinigt das Fachunternehmen. Dies ist keine Steuerberatung.",
     sheetSum: "Steuerung über das Energiemanagementsystem · garantierte Mindestleistung {min} kW{mod}", sheetModule: " · Modul {m}",
     sheetSignin: "Anmelden", sheetSigninHelp: "Mit dem Telefon scannen, dann zum Home-Bildschirm hinzufügen. Dieses Blatt ist ein Schlüssel — bitte so aufbewahren.",
     record: "Abschluss-Code", recordHelp: "Für das Auftragssystem des Installateurs: die Box bestätigt mit ihrer Signatur, was gekoppelt und eingerichtet ist. Auftragsnummer eintragen, dann scannen.", orderNo: "Auftragsnummer", recordFile: "Als Datei laden", recordOpen: "Abschluss-Code für den Auftrag", recordNone: "Ohne Auftragsnummer nennt der Code keinen Auftrag.", recordBig: "Für einen Code ist dieser Nachweis zu groß — bitte die Datei laden.", householdOnly: "Nur für den Haushalt — nicht fotografieren",
@@ -97,6 +104,7 @@ const T = {
       "guard.lpc": "Gedimmt: Ihr Netzbetreiber begrenzt den Anschluss.",
       "guard.lpp": "Einspeisung begrenzt: Ihr Netzbetreiber hat eine Grenze gesetzt.",
       "guard.para9_cap": "Einspeisung auf {share} % der Modulleistung begrenzt, bis Ihr Netzbetreiber die Steuerung getestet hat.",
+      "guard.para9_cap_own_plants": "Einspeisung auf {share} % der Modulleistung begrenzt, bis Ihr Netzbetreiber die Steuerung getestet hat. Gerechnet ist nur Ihr eigenes Dach. Betreibt jemand anderes Solaranlagen auf dem Gebäude, kann ein anderer Anteil gelten: Ihr Installateur trägt sie ein.",
       "guard.para9_permanent": "Einspeisung dauerhaft auf {share} % der Modulleistung begrenzt: So will es das Gesetz für diese Dachgröße.",
       "guard.zero_feed_in": "Nulleinspeisung: Der Strom vom Dach bleibt im Haus, wie beim Netzbetreiber erklärt.",
       "guard.failsafe": "Failsafe: Die Steuerbox schweigt, der hinterlegte Wert gilt.",
@@ -196,6 +204,13 @@ const T = {
     month: "Month", savedOver: "saved over {n} days", monthCost: "Cost {c} · without hems {w}", csv: "Download the days as CSV", latestDay: "Back to the latest day", earlier: "Earlier", later: "Later",
     sheet: "Handover sheet", sheetFor: "For the metering point operator, the network operator and the household", shipId: "SHIP ID", print: "Print", sca: "Controllable devices · § 14a EnWG",
     fg_ladepunkt: "Charge point", fg_waermepumpe: "Heat pump", fg_raumkuehlung: "Room cooling", fg_stromspeicher: "Battery", thDevice: "Device", thPower: "Power", thMin: "At least", thSince: "In service",
+    hpTitle: "Heat pump · digital interface",
+    hp_eebus_limit: "Over EEBUS (VDE-AR-E 2829-6): the box sends the heat pump its limit in watts. The heat pump reports status and confirmation back.",
+    hp_eebus_process: "Over EEBUS the box starts and stops the compressor. This way it sends no limit in watts and gets none confirmed.",
+    hp_modbus: "Over Modbus registers, SG Ready included, the box switches operating modes. This way it sends no limit in watts and gets none confirmed.",
+    hp_none: "No connection: the box does not control this heat pump.",
+    hpConfirmed: "Last confirmed: {kw} on {at}.", hpWaiting: "No limit confirmed yet.",
+    hpLaw: "The German tax credit under § 35c EStG asks, for work begun from 2027, for a digital interface that carries the § 14a limit with status and feedback, from 2028 for example EEBUS (ESanMV Annex 6 No. 6.3). Of this box's connections, only the limit over EEBUS does that. The specialist company certifies whether your unit meets the requirements. This is not tax advice.",
     sheetSum: "Controlled through the energy management system · guaranteed minimum {min} kW{mod}", sheetModule: " · module {m}",
     sheetSignin: "Sign in", sheetSigninHelp: "Scan with a phone, then add the page to the home screen. This sheet is a key — keep it like one.",
     record: "Completion code", recordHelp: "For the installer's order system: the box confirms, under its signature, what is paired and set up. Enter the order number, then scan.", orderNo: "Order number", recordFile: "Download as a file", recordOpen: "Completion code for the order", recordNone: "Without an order number the code names no order.", recordBig: "This record is too large for a code — download the file.", householdOnly: "For the household only — do not photograph",
@@ -220,6 +235,7 @@ const T = {
       "guard.lpc": "Reduced: your network operator is limiting the connection.",
       "guard.lpp": "Feed-in limited: your network operator has set a ceiling.",
       "guard.para9_cap": "Feed-in capped at {share} % of the modules' power until your network operator has tested the control.",
+      "guard.para9_cap_own_plants": "Feed-in capped at {share} % of the modules' power until your network operator has tested the control. This counts your own roof alone. If somebody else runs solar plants on the building, a different share can apply: your installer enters them.",
       "guard.para9_permanent": "Feed-in capped at {share} % of the modules' power for good: the law sets this for a roof of this size.",
       "guard.zero_feed_in": "Zero feed-in: what the roof makes stays in the house, as declared to the network operator.",
       "guard.failsafe": "Failsafe: the control box is silent, so the stored value applies.",
@@ -765,6 +781,7 @@ function viewHandover(h) {
   ${s.devices.length ? `<h3>${t("sca")}</h3><table><thead><tr><th>${t("thDevice")}</th><th>${t("thPower")}</th><th>${t("thMin")}</th><th>${t("thSince")}</th></tr></thead><tbody>
   ${s.devices.map((d) => `<tr><td><b>${esc(d.labels.map(pretty).join(", "))}</b><small>${t("fg_" + d.fallgruppe)} (${d.letter})</small></td><td class="num">${kw(d.power_w)}</td><td class="num">${kw(d.minimum_direct_w)}</td><td class="num">${date(d.commissioned)}</td></tr>`).join("")}</tbody></table>
   <p class="cap">${t("sheetSum", { min: num(s.minimum_w / 1000), mod: s.module ? t("sheetModule", { m: esc(String(s.module).replace(/\D/g, "") || s.module) }) : "" })}</p>` : ""}
+  ${s.heat_pumps?.length ? `<h3>${t("hpTitle")}</h3>${s.heat_pumps.map((p) => `<p><b>${esc(pretty(p.label))}</b><br>${t("hp_" + p.path)}${p.path === "eebus_limit" ? ` ${p.confirmed_w != null ? t("hpConfirmed", { kw: kw(p.confirmed_w), at: new Date(p.confirmed_at).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }) }) : t("hpWaiting")}` : ""}</p>`).join("")}<p class="cap">${t("hpLaw")}</p>` : ""}
   ${signinQr ? `<section class="pair key"><img src="${signinQr}" alt="" width="132" height="132"><div><b>${t("sheetSignin")}</b><p class="cap">${t("sheetSigninHelp")}</p><p class="only">${t("householdOnly")}</p></div></section>`
     : `<form class="noprint again" id="again"><p class="cap">${t("needCode")}</p><input id="tok2" autocomplete="off" spellcheck="false" aria-label="${t("tokenLabel")}" required><button class="primary" type="submit">${t("ok")}</button></form>`}
   <button class="primary noprint" id="print" type="button">${t("print")}</button></article>`;
@@ -1177,8 +1194,8 @@ function wire() {
       try { await api(path, { method: "DELETE" }); await load(); } catch (error) { toast(error.message); }
     };
   });
-  document.querySelectorAll("[data-approve]").forEach((b) => (b.onclick = async () => { pairing = await api("/v1/pairing", { method: "POST", body: JSON.stringify({ ski: b.dataset.approve }) }); toast(t("approved")); render(); }));
-  document.querySelectorAll("[data-refuse]").forEach((b) => (b.onclick = async () => { pairing = await api(`/v1/pairing/${encodeURIComponent(b.dataset.refuse)}/refuse`, { method: "POST" }); toast(t("refused")); render(); }));
+  document.querySelectorAll("[data-approve]").forEach((b) => (b.onclick = async () => { try { pairing = await api("/v1/pairing", { method: "POST", body: JSON.stringify({ ski: b.dataset.approve }) }); toast(t("approved")); render(); } catch (e) { toast(e.message); } }));
+  document.querySelectorAll("[data-refuse]").forEach((b) => (b.onclick = async () => { try { pairing = await api(`/v1/pairing/${encodeURIComponent(b.dataset.refuse)}/refuse`, { method: "POST" }); toast(t("refused")); render(); } catch (e) { toast(e.message); } }));
   const lg = $("#lang"); if (lg) lg.onclick = () => { lang = lang === "de" ? "en" : "de"; try { localStorage.setItem("hems.lang", lang); } catch {} render(); if (mine()) savePush({ lang }).catch(() => {}); };
   const po = $("#pushOn"); if (po) po.onclick = pushOn;
   const pf = $("#pushOff"); if (pf) pf.onclick = pushOff;

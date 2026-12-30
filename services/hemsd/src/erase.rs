@@ -17,7 +17,7 @@ use time::OffsetDateTime;
 
 use crate::Settings;
 use crate::runtime::installation;
-use crate::series::Series;
+use crate::series::{Series, import};
 use crate::store::Store;
 
 /// What an erasure removed. Counts and paths, and nothing about the household.
@@ -79,7 +79,7 @@ impl Household {
         let series = settings
             .series
             .as_ref()
-            .filter(|series| series.path.exists())
+            .filter(|series| import::exists(&series.path))
             .map(|series| Series::open(&series.path, series.keep_days))
             .transpose()
             .context(held)?;

@@ -340,11 +340,7 @@ pub struct Tariff {
     ///
     /// Empty on most tariffs, and then the planner falls back to a flat annual
     /// average — which makes a carbon price algebraically identical to an
-    /// autarky premium, because every hour is equally dirty. That was the state
-    /// of this workspace until this field existed: `ems-tariff::source` has
-    /// parsed Energy-Charts' intensity series for four versions,
-    /// `SlotPrice::co2_g_per_kwh` was hard-coded `None`, and the objective term
-    /// that reads it could only ever see the constant.
+    /// autarky premium, because every hour is equally dirty.
     ///
     /// It is worth having because the intensity and the price **disagree**. A
     /// still winter evening is dear *and* dirty and both signals point the same

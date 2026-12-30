@@ -11,7 +11,7 @@ use eebus::model::{DeviceType, EntityType, FeatureType, Function, Role};
 use eebus::spine::{Engine, LocalDevice, LocalEntity, SpineEvent};
 use eebus::usecases::emobility::{evcc, evsoc};
 use eebus::usecases::limitation;
-use eebus::usecases::monitoring::Readings;
+use eebus::usecases::monitoring::{Measurand, Quantity, Readings};
 use ems_core::prelude::AssetId;
 use time::OffsetDateTime;
 
@@ -32,21 +32,9 @@ const CLIENT_FEATURE: u32 = 1;
 /// two SPINE reads less per interval on a device that may be a wallbox with a
 /// small processor. Half a minute means a car that arrives is in the next plan.
 ///
-/// # A departure is harder to see than an arrival, and that is the protocol
-///
-/// SPINE keeps a peer's discovery as a **merged document** — §7.1.5 allows a
-/// re-send to be partial, so every consumer would otherwise reimplement the
-/// merge. The consequence is that a shorter reply cannot remove what an earlier
-/// one added: an `EV` entity that has gone away is still in the merged tree, and
-/// re-reading discovery does not take it out. Removing it needs a datagram with
-/// `cmdClassifier: delete`, which a charge point has to *choose* to send.
-///
-/// So an arrival is visible on every peer and a departure only on one that
-/// deletes. This driver acts on a delete where it gets one and treats a quiet
-/// re-answer as no news, which is why both are tests. The **plan's** deadline is
-/// the household's own departure time either way: a car that published one would
-/// be publishing a guess about its driver, and a charge point that never deletes
-/// would otherwise leave a session open for ever.
+/// It is also how a departure is seen on a charge point that does not announce
+/// one: a complete answer without the `EV` entity means the car has gone. The
+/// plan's deadline is the household's own departure time either way.
 const DISCOVERY_PERIOD: time::Duration = time::Duration::seconds(30);
 
 /// A charge point and whatever is plugged into it, read over EVCC and EVSOC.
@@ -62,6 +50,8 @@ pub struct EvCharger {
     electrical: Option<eebus::model::FeatureAddress>,
     /// The descriptions the measurements are resolved against.
     readings: Readings,
+    /// The usable capacity, which is a characteristic and no measurement.
+    capacity: Option<f64>,
     /// What the car has said about its battery.
     battery: evsoc::Battery,
     /// What was last reported upwards, so an unchanged session is not re-emitted.
@@ -122,7 +112,8 @@ impl EvCharger {
             measurement: None,
             electrical: None,
             readings: Readings::new(),
-            battery: evsoc::Battery::new(),
+            capacity: None,
+            battery: evsoc::Battery::default(),
             last: None,
             soc_seen: None,
             next_discovery: None,
@@ -232,23 +223,34 @@ impl EvCharger {
                 // state of charge rather than a state of health or a travel
                 // range in metres — three unphased percentages and a distance on
                 // one feature, and only the description tells them apart.
-                if self.readings.describe(resolved) {
-                    return;
+                if !self.readings.describe(resolved) {
+                    self.readings.apply(resolved);
                 }
+                self.capacity = evsoc::read_nominal_capacity(resolved).or(self.capacity);
+                let battery = evsoc::Battery::of(&self.readings, self.capacity);
                 // A cached SoC in a merged capacity or health reply cannot
-                // renew a request to charge now. Only an actual SoC sample can.
-                let mut received = evsoc::Battery::new();
-                received.apply(data, &self.readings);
-                let fresh = received.state_of_charge.is_some();
+                // renew a request to charge now. Only an actual SoC sample can,
+                // or the description that makes the first one readable.
+                let fresh = battery.state_of_charge.is_some()
+                    && (self.battery.state_of_charge.is_none() || self.samples_soc(data));
                 if fresh {
                     self.soc_seen = Some(now);
                 }
-                if self.battery.apply(resolved, &self.readings) || fresh {
+                if battery != self.battery || fresh {
+                    self.battery = battery;
                     self.report(true, now);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Whether what the car sent, before merging, holds a state of charge.
+    fn samples_soc(&self, data: &eebus::model::CmdData) -> bool {
+        self.readings.clone().apply(data).iter().any(|reading| {
+            reading.measurand == Measurand::unphased(Quantity::StateOfCharge)
+                && reading.usable().is_some()
+        })
     }
 
     /// Everything that was true of the car that has just left.
@@ -257,7 +259,8 @@ impl EvCharger {
         self.measurement = None;
         self.electrical = None;
         self.readings = Readings::new();
-        self.battery = evsoc::Battery::new();
+        self.capacity = None;
+        self.battery = evsoc::Battery::default();
     }
 
     /// Say what the session is, where it has changed.
@@ -318,11 +321,11 @@ impl Driver for EvCharger {
         // envelope the arbiter shares out, and two drivers claiming one
         // contactor is one wallbox nobody can predict.
         //
-        // And it does not **measure**, which it used to claim. What it reports
+        // And it does not **measure**. What it reports
         // is a session fact — a car is on the cable, and this full — never a
         // quantity; the wallbox's own driver reports the watts. `measures` is
-        // what silence is judged by, so claiming it had this driver counted as a
-        // device nobody could hear for the whole of every day the car was away.
+        // what silence is judged by, so claiming it would count this driver as a
+        // device nobody can hear for as long as the car is away.
         DriverCapabilities::observing()
     }
 

@@ -960,7 +960,21 @@ impl Webhooks {
         let Ok(all) = self.all().await else {
             return;
         };
+        // One task per subscription: a receiver that is gone costs its own events
+        // the wait and nobody else's.
+        let mut passes = tokio::task::JoinSet::new();
         for kept in all {
+            let hooks = self.clone();
+            passes.spawn(async move { hooks.deliver_to(kept, now).await });
+        }
+        while passes.join_next().await.is_some() {}
+    }
+
+    /// One pass over what one subscription is owed.
+    async fn deliver_to(&self, kept: Kept, began: OffsetDateTime) {
+        let clock = std::time::Instant::now();
+        {
+            let now = began;
             let due: Vec<Owed> = kept
                 .owed
                 .iter()
@@ -968,6 +982,9 @@ impl Webhooks {
                 .cloned()
                 .collect();
             for owed in due {
+                // Read again for each one: a signature carries its instant, and
+                // a receiver refuses one that is minutes old.
+                let now = began + clock.elapsed();
                 // The attempt runs with no lock held: a receiver that takes ten
                 // seconds must not hold up a household revoking it.
                 let first = OffsetDateTime::from_unix_timestamp(owed.first).unwrap_or(now);
@@ -978,6 +995,7 @@ impl Webhooks {
                     attempt(&kept, &owed.id, owed.body.as_bytes(), now, self.loopback).await
                 };
                 let delivered = status.is_some_and(|s| (200..300).contains(&s));
+                let unreachable = status.is_none() && !expired;
                 let gap = BACKOFF_S[usize::try_from(owed.attempts)
                     .unwrap_or(usize::MAX)
                     .min(BACKOFF_S.len() - 1)];
@@ -1021,6 +1039,11 @@ impl Webhooks {
                     Err(error) => {
                         tracing::warn!(%error, "a webhook delivery could not be recorded");
                     }
+                }
+                // Nobody answered, so nobody will answer the next one either;
+                // the rest waits for the next pass instead of for its timeout.
+                if unreachable {
+                    break;
                 }
             }
         }

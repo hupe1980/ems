@@ -96,7 +96,9 @@ box.events  # what the box saw
 ```
 
 The box trusts only the SKI it is given. `accept_first=True` takes the first
-peer instead, and is allowed only on loopback.
+peer instead, and is allowed only on loopback. `feed_in=True` makes the box the
+Energy Guard of LPP (§ 9 EEG) as well as LPC; some devices take no limit from a
+box that speaks LPC alone.
 
 ## The household
 
@@ -127,6 +129,8 @@ house.breaches  # each run of steps past the cap, with its worst export
 house.assert_feed_in_cap_held()
 house.limit_import(4.2)  # a § 14a limit on import, judged after 15 s
 house.assert_limits_taken()  # LostLimit: a limit no device took
+house.silence("meter")  # its line is cut: is the limit still kept?
+house.answer("meter")
 ```
 
 A household with a feed-in cap fails its test on any step past it: a
