@@ -1,6 +1,6 @@
 [package]
 name        = "ems-drv"
-description = "Protocol adapters for energy devices and grid controls"
+description = "Sans-I/O drivers for energy devices and § 14a grid control: EEBUS LPC, SunSpec Modbus, OCPP and M-Bus"
 keywords    = ["energy", "hems", "eebus", "sunspec", "modbus"]
 categories  = ["science", "hardware-support"]
 readme      = "README.md"

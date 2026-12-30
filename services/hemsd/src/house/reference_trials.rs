@@ -73,10 +73,11 @@ impl Participant {
             let mut slow = settings.clone();
             slow.control.tick_period_s = 30;
             assert!(
-                matches!(crate::runtime::assemble(&slow, None, s.start()), Err(crate::runtime::StartError::Build(e)) if e.contains("tick_period_s"))
+                matches!(crate::runtime::assemble(&slow, None, ems_drv::Now::simulated(s.start())), Err(crate::runtime::StartError::Build(e)) if e.contains("tick_period_s"))
             );
         }
-        let running = crate::runtime::assemble(&settings, None, s.start()).unwrap();
+        let running =
+            crate::runtime::assemble(&settings, None, ems_drv::Now::simulated(s.start())).unwrap();
         for (id, driver) in running.drivers.iter().zip(&settings.drivers) {
             if !matches!(
                 driver,
@@ -85,11 +86,11 @@ impl Participant {
             ) {
                 continue;
             }
-            running
-                .registry
-                .lock()
-                .await
-                .on_link(*id, ems_drv::LinkState::Up, s.start());
+            running.registry.lock().await.on_link(
+                *id,
+                ems_drv::LinkState::Up,
+                ems_drv::Now::simulated(s.start()),
+            );
         }
         let mut arm = Self {
             physics,
@@ -104,7 +105,7 @@ impl Participant {
 
     async fn exchange(&mut self, now: OffsetDateTime) {
         let mut registry = self.running.registry.lock().await;
-        registry.on_timeout(now);
+        registry.on_timeout(ems_drv::Now::simulated(now));
         while let Some((id, request)) = registry.poll_transmit() {
             self.socket.write_all(&request).await.unwrap();
             let mut header = [0; 6];
@@ -113,7 +114,9 @@ impl Participant {
             let mut reply = header.to_vec();
             reply.resize(6 + size, 0);
             self.socket.read_exact(&mut reply[6..]).await.unwrap();
-            registry.on_bytes(id, &reply, now).unwrap();
+            registry
+                .on_bytes(id, &reply, ems_drv::Now::simulated(now))
+                .unwrap();
         }
     }
 
@@ -122,12 +125,10 @@ impl Participant {
         slot: Slot,
         now: OffsetDateTime,
     ) -> (crate::drivers::Observed, ems_grid::mispel::QuarterHour) {
-        let observed = self
-            .running
-            .registry
-            .lock()
-            .await
-            .observe(Some(&self.running.household.grid_meter), now);
+        let observed = self.running.registry.lock().await.observe(
+            Some(&self.running.household.grid_meter),
+            ems_drv::Now::simulated(now),
+        );
         let meter = observed.state.grid.unwrap();
         let counters = [meter.energy_in.unwrap(), meter.energy_out.unwrap()]
             .map(|q| Decimal::from_f64(q.kwh()).unwrap().round_dp(3));
@@ -239,7 +240,7 @@ async fn compare(scenario: &Scenario) -> bool {
                     .registry
                     .lock()
                     .await
-                    .command(sp, now)
+                    .command(sp, ems_drv::Now::simulated(now))
                     .is_err()
             );
             driven
@@ -247,7 +248,7 @@ async fn compare(scenario: &Scenario) -> bool {
                 .registry
                 .lock()
                 .await
-                .command(sp, now)
+                .command(sp, ems_drv::Now::simulated(now))
                 .unwrap();
         }
         // Complete command acknowledgments before advancing the independent driven point.
@@ -713,12 +714,10 @@ async fn signed_battery_power_reverts_on_the_wire() {
         now += Duration::SECOND;
         assert!((reading.battery_w + f64::from(watts)).abs() < 0.01);
         wire.exchange(now).await;
-        let observed = wire
-            .running
-            .registry
-            .lock()
-            .await
-            .observe(Some(&wire.running.household.grid_meter), now);
+        let observed = wire.running.registry.lock().await.observe(
+            Some(&wire.running.household.grid_meter),
+            ems_drv::Now::simulated(now),
+        );
         let grid = observed.state.grid.unwrap().power.unwrap().get();
         assert!((grid - (reading.load_w - reading.pv_w - f64::from(watts))).abs() <= 0.5);
         let words = controller
@@ -806,17 +805,32 @@ async fn gateway_storage_trial_renews_only_on_fresh_decisions() {
         wire.exchange(at).await;
         let wanted = if second < 2 { -1500.0 } else { 2000.0 };
         if second <= 66 {
-            let observed = wire.running.registry.lock().await.observe(Some(&grid), at);
+            let observed = wire
+                .running
+                .registry
+                .lock()
+                .await
+                .observe(Some(&grid), ems_drv::Now::simulated(at));
             let decision = storage_decision(&wire.running, &observed, &arbiter, at, wanted);
             let sp = decision
                 .setpoints
                 .iter()
                 .find(|sp| sp.asset == battery)
                 .unwrap();
-            wire.running.registry.lock().await.command(sp, at).unwrap();
+            wire.running
+                .registry
+                .lock()
+                .await
+                .command(sp, ems_drv::Now::simulated(at))
+                .unwrap();
             wire.exchange(at).await;
         }
-        let observed = wire.running.registry.lock().await.observe(Some(&grid), at);
+        let observed = wire
+            .running
+            .registry
+            .lock()
+            .await
+            .observe(Some(&grid), ems_drv::Now::simulated(at));
         let (_, receipt) = observed.storage_feedback.unwrap();
         if second <= 66 {
             assert_eq!(
@@ -904,7 +918,7 @@ async fn verify_reserve_and_release(wire: &mut Participant, at: OffsetDateTime) 
         .registry
         .lock()
         .await
-        .command(&discharge, at)
+        .command(&discharge, ems_drv::Now::simulated(at))
         .unwrap();
     wire.exchange(at).await;
     {
@@ -915,7 +929,12 @@ async fn verify_reserve_and_release(wire: &mut Participant, at: OffsetDateTime) 
     }
     let at = at + Duration::SECOND;
     wire.exchange(at).await;
-    let observed = wire.running.registry.lock().await.observe(Some(&grid), at);
+    let observed = wire
+        .running
+        .registry
+        .lock()
+        .await
+        .observe(Some(&grid), ems_drv::Now::simulated(at));
     assert_eq!(
         observed
             .storage_feedback
@@ -950,7 +969,7 @@ async fn verify_reserve_and_release(wire: &mut Participant, at: OffsetDateTime) 
             .registry
             .lock()
             .await
-            .command(release, at)
+            .command(release, ems_drv::Now::simulated(at))
             .unwrap();
     }
     wire.exchange(at).await;
@@ -959,7 +978,7 @@ async fn verify_reserve_and_release(wire: &mut Participant, at: OffsetDateTime) 
             .registry
             .lock()
             .await
-            .observe(Some(&grid), at)
+            .observe(Some(&grid), ems_drv::Now::simulated(at))
             .storage_feedback
             .unwrap()
             .1
@@ -1027,7 +1046,7 @@ async fn occupied_day(scenario: &Scenario, start_minute: i64) -> OccupiedDay {
                         at,
                         reason: Reason::User(UserOverride::Boost),
                     },
-                    at,
+                    ems_drv::Now::simulated(at),
                 )
                 .unwrap();
             wire.exchange(at).await;

@@ -29,7 +29,7 @@ use std::sync::Arc;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse as _, Response};
-use ems_core::prelude::{Asset, AssetId, Envelope, Site};
+use ems_core::prelude::{Asset, AssetId, Envelope, Now, Power, Site, Steady};
 use ems_realtime::CemRequest;
 use time::OffsetDateTime;
 use tokio::sync::RwLock;
@@ -98,11 +98,10 @@ struct Outstanding {
     /// The instruction's own identifier, which is what an `InstructionStatusUpdate`
     /// is about.
     id: s2_kit::types::Id,
-    /// What was asked, and until when it may be believed: the lease.
-    request: CemRequest,
-    /// A `PEBC` envelope's steps, each in force for its own interval and never
-    /// past the lease. Empty for a power.
-    steps: Vec<ems_flex::EnvelopeStep>,
+    /// What was asked.
+    asked: Asked,
+    /// Until when it may be believed. A clock that is set does not change it.
+    lease: Steady,
     aborted_by: Option<String>,
     /// Whether the manager has already been told this one was overridden.
     ///
@@ -111,22 +110,33 @@ struct Outstanding {
     told: bool,
 }
 
+/// What a manager asked for.
+#[derive(Debug, Clone)]
+enum Asked {
+    Power(Power),
+    /// A `PEBC` envelope's steps, each in force between its own clock times.
+    Envelope(Vec<ems_flex::EnvelopeStep>),
+}
+
 impl Outstanding {
     /// What this instruction asks of the household at `now`, if anything.
     ///
     /// An envelope is a timeline: the step in force now, bounded by the lease.
     /// After its last step it bounds nothing, and the entry goes.
-    fn current(&self, now: OffsetDateTime) -> Option<CemRequest> {
-        let request = if self.steps.is_empty() {
-            self.request
-        } else {
-            let step = self
-                .steps
-                .iter()
-                .find(|step| step.from <= now && now < step.until)?;
-            CemRequest::envelope(step.envelope, step.until.min(self.request.until))
-        };
-        request.is_live(now).then_some(request)
+    fn current(&self, now: Now) -> Option<CemRequest> {
+        if self.lease <= now.steady {
+            return None;
+        }
+        let until = now.at(self.lease).wall;
+        match &self.asked {
+            Asked::Power(power) => Some(CemRequest::power(*power, until)),
+            Asked::Envelope(steps) => {
+                let step = steps
+                    .iter()
+                    .find(|step| step.from <= now.wall && now.wall < step.until)?;
+                Some(CemRequest::envelope(step.envelope, step.until.min(until)))
+            }
+        }
     }
 }
 
@@ -173,7 +183,7 @@ impl Cem {
     /// of their own — the same rule [`crate::runtime::overrides::Overrides`]
     /// follows, and for the same reason: a sweep is a second place for the two
     /// to disagree about what *now* is.
-    pub async fn active(&self, now: OffsetDateTime) -> BTreeMap<AssetId, CemRequest> {
+    pub async fn active(&self, now: Now) -> BTreeMap<AssetId, CemRequest> {
         self.instructions(now)
             .await
             .into_iter()
@@ -183,7 +193,7 @@ impl Cem {
 
     pub(super) async fn instructions(
         &self,
-        now: OffsetDateTime,
+        now: Now,
     ) -> BTreeMap<AssetId, (s2_kit::types::Id, CemRequest)> {
         let mut held = self.held.write().await;
         held.outstanding
@@ -196,7 +206,7 @@ impl Cem {
     }
 
     /// What the surface should say about itself.
-    pub async fn status(&self, now: OffsetDateTime) -> CemStatus {
+    pub async fn status(&self, now: Now) -> CemStatus {
         let mut held = self.held.write().await;
         held.outstanding
             .retain(|_, entry| entry.current(now).is_some());
@@ -229,8 +239,8 @@ impl Cem {
         &self,
         asset: AssetId,
         by: u64,
-        request: CemRequest,
-        steps: Vec<ems_flex::EnvelopeStep>,
+        asked: Asked,
+        lease: Steady,
         id: s2_kit::types::Id,
     ) {
         let mut held = self.held.write().await;
@@ -241,8 +251,8 @@ impl Cem {
             asset,
             Outstanding {
                 id,
-                request,
-                steps,
+                asked,
+                lease,
                 aborted_by: None,
                 told: false,
             },
@@ -494,7 +504,7 @@ async fn serve(
                     break;
                 }
                 let now = OffsetDateTime::now_utc();
-                let report = report_of(&surface, &asset, now).await;
+                let report = report_of(&surface, &asset).await;
                 session.report(&report, now);
                 // …and the answer to the question an `Accepted` leaves open.
                 // S2 answers an instruction twice on purpose — "I read it" is
@@ -522,7 +532,7 @@ async fn serve(
             &asset,
             number,
             session.drain(),
-            OffsetDateTime::now_utc(),
+            crate::clock::now(),
         )
         .await
         {
@@ -552,10 +562,10 @@ fn session_for(site: &Site, asset: &AssetId, now: OffsetDateTime) -> Option<ems_
 }
 
 /// What the household knows about one resource.
-async fn report_of(surface: &Surface, asset: &AssetId, now: OffsetDateTime) -> ems_flex::Report {
+async fn report_of(surface: &Surface, asset: &AssetId) -> ems_flex::Report {
     let observed = {
         let mut registry = surface.registry.lock().await;
-        registry.observe(None, now)
+        registry.observe(None, crate::clock::now())
     };
     let Some(measurement) = observed.state.asset(asset) else {
         // A resource nobody metered reports nothing rather than reporting zero —
@@ -594,10 +604,10 @@ async fn apply(
     asset: &AssetId,
     number: u64,
     events: Vec<ems_flex::SessionEvent>,
-    now: OffsetDateTime,
+    now: Now,
 ) -> bool {
     use ems_flex::{Instructed, SessionEvent};
-    let until = now + surface.settings.instruction_for();
+    let lease = now.steady + surface.settings.instruction_for();
     let mut closed = false;
     for event in events {
         match event {
@@ -617,14 +627,14 @@ async fn apply(
                         .instruct(
                             asset.clone(),
                             number,
-                            CemRequest::power(power, until),
-                            Vec::new(),
+                            Asked::Power(power),
+                            lease,
                             instruction,
                         )
                         .await;
                 }
                 Instructed::Envelope(envelope_instruction) => {
-                    match envelope_of(&surface.site, asset, &envelope_instruction, now) {
+                    match envelope_of(&surface.site, asset, &envelope_instruction, now.wall) {
                         Some((first, steps)) => {
                             tracing::info!(%asset, envelope = ?first, steps = steps.len(), "the manager sent an envelope");
                             surface
@@ -632,8 +642,8 @@ async fn apply(
                                 .instruct(
                                     asset.clone(),
                                     number,
-                                    CemRequest::envelope(first, until),
-                                    steps,
+                                    Asked::Envelope(steps),
+                                    lease,
                                     instruction,
                                 )
                                 .await;
@@ -700,10 +710,9 @@ fn envelope_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ems_core::prelude::{Envelope, Power};
     use time::macros::datetime;
 
-    const T0: OffsetDateTime = datetime!(2026-06-01 12:00 UTC);
+    const T0: Now = Now::simulated(datetime!(2026-06-01 12:00 UTC));
 
     fn ceiling(kw: f64) -> Envelope {
         Envelope::new(Power::ZERO, Power::from_kw(kw))
@@ -712,14 +721,14 @@ mod tests {
     /// Two quarter hours of envelope, held under a lease of `lease` minutes.
     fn held(lease: i64) -> Outstanding {
         let step = |from: i64, kw| ems_flex::EnvelopeStep {
-            from: T0 + time::Duration::minutes(from),
-            until: T0 + time::Duration::minutes(from + 15),
+            from: T0.wall + time::Duration::minutes(from),
+            until: T0.wall + time::Duration::minutes(from + 15),
             envelope: ceiling(kw),
         };
         Outstanding {
             id: s2_kit::types::Id::generate(),
-            request: CemRequest::envelope(ceiling(4.2), T0 + time::Duration::minutes(lease)),
-            steps: vec![step(0, 4.2), step(15, 1.4)],
+            asked: Asked::Envelope(vec![step(0, 4.2), step(15, 1.4)]),
+            lease: T0.steady + time::Duration::minutes(lease),
             aborted_by: None,
             told: false,
         }
@@ -729,13 +738,13 @@ mod tests {
     async fn a_dead_socket_does_not_take_the_managers_new_session_with_it() {
         let cem = Cem::new();
         let car = AssetId::new("car").expect("valid");
-        let now = OffsetDateTime::now_utc();
+        let now = crate::clock::now();
         let ask = |by| {
             cem.instruct(
                 car.clone(),
                 by,
-                CemRequest::power(Power::from_kw(4.0), now + time::Duration::minutes(15)),
-                Vec::new(),
+                Asked::Power(Power::from_kw(4.0)),
+                now.steady + time::Duration::minutes(15),
                 s2_kit::types::Id::generate(),
             )
         };
@@ -759,6 +768,32 @@ mod tests {
         assert_eq!(cem.instructions(now).await.len(), 1);
         cem.closed(&car, new).await;
         assert!(cem.instructions(now).await.is_empty());
+    }
+
+    #[test]
+    fn a_clock_that_was_set_leaves_the_lease_and_moves_the_steps() {
+        let minute = time::Duration::MINUTE;
+        let set = |mut at: Now, by: time::Duration| {
+            at.wall += by;
+            at
+        };
+        let power = Outstanding {
+            asked: Asked::Power(Power::from_kw(4.0)),
+            ..held(15)
+        };
+        for hours in [-3, 3] {
+            let by = time::Duration::hours(hours);
+            let now = set(T0 + minute * 14, by);
+            assert_eq!(power.current(now).map(|r| r.until), Some(now.wall + minute));
+            assert_eq!(power.current(set(T0 + minute * 15, by)), None);
+        }
+
+        let now = set(T0 + minute, minute * 15);
+        assert_eq!(
+            held(60).current(now).map(|r| r.envelope),
+            Some(Some(ceiling(1.4))),
+            "a step names clock times, so it follows the corrected clock"
+        );
     }
 
     #[test]

@@ -5,10 +5,10 @@ use ems_drv::modbus::map::{Answers, Order, Read};
 use ems_drv::modbus::profile::{Evidence, Profile, Recording, Values};
 use ems_drv::modbus::{Cadence, Kind, registers::Registers};
 use ems_drv::testing::FakeRegisters;
-use ems_drv::{AssetId, Driver, DriverEvent, LinkState};
+use ems_drv::{AssetId, Driver, DriverEvent, LinkState, Now};
 use time::{Duration, OffsetDateTime};
 
-const T: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
+const T: Now = Now::simulated(OffsetDateTime::UNIX_EPOCH);
 
 fn driver(profile: &str, kind: Kind) -> Registers {
     let profile = Profile::find(profile).expect("a profile");
@@ -239,7 +239,7 @@ fn a_recording_replays_and_holds_no_serial_number() {
         let who = profile.recognise(&answers).expect("recognised");
         assert_eq!(who.serial, serial);
         let mut recording =
-            Recording::take(profile, &who.model, T.date(), &answers).expect("a recording");
+            Recording::take(profile, &who.model, T.wall.date(), &answers).expect("a recording");
         assert_eq!(recording.readings.len(), 3);
         recording.replay().expect("it reads the same again");
 

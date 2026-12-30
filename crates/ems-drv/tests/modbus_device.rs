@@ -14,13 +14,13 @@ use ems_core::setpoint::Command;
 use ems_drv::modbus::frame::{self, ResponseBody};
 use ems_drv::modbus::{Cadence, Kind, SunSpec};
 use ems_drv::testing::{FakeSunSpec, offset, zeroed};
-use ems_drv::{Driver, DriverError, DriverEvent, LinkState};
+use ems_drv::{Driver, DriverError, DriverEvent, LinkState, Now};
+use time::Duration;
 use time::macros::datetime;
-use time::{Duration, OffsetDateTime};
 
 /// The length of model 203, a three-phase meter.
 const METER: u16 = 105;
-const T0: OffsetDateTime = datetime!(2026-05-15 12:00:00 UTC);
+const T0: Now = Now::simulated(datetime!(2026-05-15 12:00:00 UTC));
 
 /// A SunSpec inverter that answers on base 40 000.
 ///
@@ -131,7 +131,7 @@ impl Inverter {
 }
 
 /// Run the driver against the device until it stops asking, or `limit` rounds.
-fn exchange(driver: &mut impl Driver, device: &mut Inverter, now: OffsetDateTime, limit: usize) {
+fn exchange(driver: &mut impl Driver, device: &mut Inverter, now: Now, limit: usize) {
     for _ in 0..limit {
         let Some(out) = driver.poll_transmit() else {
             return;
@@ -464,8 +464,8 @@ fn a_busy_device_is_walked_again_and_not_taken_for_a_shorter_one() {
     }
     assert!(refused, "the walk reached the second header");
     assert_eq!(d.kind(), None, "nothing is known yet");
-    let next = d.poll_deadline().expect("it will try again");
-    assert!(next > T0, "after a pause, not at once");
+    let next = T0.at(d.poll_deadline().expect("it will try again"));
+    assert!(next.steady > T0.steady, "after a pause, not at once");
 
     d.on_timeout(next);
     exchange(&mut d, &mut device, next, 60);
@@ -493,7 +493,7 @@ fn a_device_that_ends_its_chain_with_another_refusal_is_found() {
             d.on_bytes(&reply, now).expect("well formed");
         }
         assert_eq!(d.kind().is_some(), walk == 3, "walk {walk}");
-        now = d.poll_deadline().expect("it goes on");
+        now = now.at(d.poll_deadline().expect("it goes on"));
     }
     assert!(d.models().has(103) && d.models().has(123));
 }
@@ -610,7 +610,7 @@ fn a_setpoint_stored_but_never_switched_on_is_not_an_accepted_command() {
 #[test]
 fn a_delayed_write_is_confirmed_after_the_device_applies_it() {
     let cadence = Cadence::default();
-    let applied = T0 + cadence.timeout - Duration::milliseconds(1);
+    let applied = T0 + (cadence.timeout - Duration::milliseconds(1));
     let mut driver = SunSpec::new(AssetId::new("inverter").unwrap(), 1, cadence)
         .with_rating(Power::from_kw(10.0));
     let mut inverter = Inverter::new();
@@ -630,7 +630,7 @@ fn a_delayed_write_is_confirmed_after_the_device_applies_it() {
     let outcome = command_outcome(&mut driver).expect("readback");
     assert!(outcome.accepted);
     assert_eq!(outcome.confirmed, Some(requested));
-    assert_eq!(outcome.at, applied);
+    assert_eq!(outcome.at, applied.wall);
 }
 
 #[test]
@@ -655,7 +655,7 @@ fn a_command_the_device_never_answers_is_reported_as_a_failure() {
     let _ = d.poll_transmit().expect("a write went out");
     // …and nothing comes back.
     let deadline = d.poll_deadline().expect("a deadline");
-    d.on_timeout(deadline);
+    d.on_timeout(T0.at(deadline));
 
     let outcome = command_outcome(&mut d).expect("the command is reported");
     assert!(!outcome.accepted);

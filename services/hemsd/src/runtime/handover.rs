@@ -800,7 +800,7 @@ impl InverterReview {
         let refusal = match addition {
             Ok(addition) => {
                 candidate.drivers.extend(addition.drivers);
-                super::assemble(&candidate, None, OffsetDateTime::now_utc()).err().map(|error| match error {
+                super::assemble(&candidate, None, crate::clock::now()).err().map(|error| match error {
                     super::StartError::Drivers(reason) => reason.to_string(),
                     _ => "The gateway refused the site configuration. Check it with hemsd run --check.".into(),
                 })

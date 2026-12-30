@@ -594,7 +594,7 @@ async fn attempt(
     // ── What the house will use, and what it has ────────────────────────────
     let observed = {
         let mut guard = registry.lock().await;
-        guard.observe(Some(&planner.household.grid_meter), now)
+        guard.observe(Some(&planner.household.grid_meter), crate::clock::now())
     };
     let held = learned.lock().await;
     let pv = corrected(
@@ -1461,9 +1461,8 @@ mod tests {
     fn an_unmeasured_tank_is_absent_from_the_plan_rather_than_assumed() {
         let household = crate::site::Household::build(&crate::HouseholdConfig::default())
             .expect("the reference household");
-        let now = time::OffsetDateTime::now_utc();
         let mut registry = crate::drivers::Registry::new();
-        let observed = registry.observe(None, now);
+        let observed = registry.observe(None, crate::clock::now());
 
         assert!(
             dhw_model(&household.site, &observed, &household).is_none(),

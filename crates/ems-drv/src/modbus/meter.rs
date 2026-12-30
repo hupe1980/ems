@@ -1,11 +1,10 @@
 //! Commissioned SunSpec three-phase meter, model 203 or its float form 213. A device qualifies after its common
 //! identity, model chain and first complete measurement have been read.
 
-use crate::{Driver, DriverCapabilities, DriverError, DriverEvent, LinkState};
+use crate::{Driver, DriverCapabilities, DriverError, DriverEvent, LinkState, Now, Steady};
 use ems_core::prelude::{AssetId, Measurement};
 use ems_core::setpoint::Command;
 use std::collections::VecDeque;
-use time::OffsetDateTime;
 
 use super::frame::{self, Request, ResponseBody, Space};
 use super::probe::{Identity, Probe};
@@ -22,9 +21,7 @@ pub struct Meter {
     pending: Option<Request>,
     outbox: Option<Vec<u8>>,
     wire: frame::Wire,
-    due: Option<OffsetDateTime>,
-    /// The request in flight already got a fresh deadline after a clock step.
-    rebased: bool,
+    due: Option<Steady>,
     events: VecDeque<DriverEvent>,
 }
 
@@ -42,7 +39,6 @@ impl Meter {
             outbox: None,
             wire: frame::Wire::default(),
             due: None,
-            rebased: false,
             events: VecDeque::new(),
         }
     }
@@ -54,7 +50,7 @@ impl Meter {
         }
     }
 
-    fn next_read(&mut self, now: OffsetDateTime) {
+    fn next_read(&mut self, now: Now) {
         // Skips zero, as the live driver does: some gateways treat a zero
         // transaction as uncorrelated.
         self.transaction = self.transaction.wrapping_add(1).max(1);
@@ -66,14 +62,13 @@ impl Meter {
         if let Some(request) = request {
             self.outbox = Some(self.wire.send(request.clone()));
             self.pending = Some(request);
-            self.due = Some(now + self.cadence.timeout);
-            self.rebased = false;
+            self.due = Some(now.steady + self.cadence.timeout);
         } else {
             self.on_link(LinkState::Stale, now);
         }
     }
 
-    fn receive(&mut self, reply: &frame::Response, now: OffsetDateTime) -> Result<(), DriverError> {
+    fn receive(&mut self, reply: &frame::Response, now: Now) -> Result<(), DriverError> {
         let Some(request) = &self.pending else {
             return Ok(());
         };
@@ -89,7 +84,7 @@ impl Meter {
         }
         self.pending = None;
         if let Some((model, ..)) = self.probe.meter_block() {
-            let mut reading = Measurement::at(now);
+            let mut reading = Measurement::at(now.wall);
             if let ResponseBody::Registers(words) = &reply.body {
                 decode::fold(model, words, &mut reading);
             }
@@ -103,7 +98,7 @@ impl Meter {
             }
             self.set_link(LinkState::Up);
             self.events.push_back(DriverEvent::Measured(reading));
-            self.due = Some(now + self.cadence.poll);
+            self.due = Some(now.steady + self.cadence.poll);
         } else {
             self.probe.answer(&reply.body);
             self.next_read(now);
@@ -127,7 +122,7 @@ impl Driver for Meter {
         DriverCapabilities::meter()
     }
 
-    fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
+    fn on_link(&mut self, state: LinkState, now: Now) {
         self.pending = None;
         self.outbox = None;
         self.wire.reset();
@@ -139,12 +134,12 @@ impl Driver for Meter {
             }
             LinkState::Down | LinkState::Stale => {
                 self.set_link(state);
-                self.due = (state == LinkState::Stale).then(|| now + self.cadence.poll);
+                self.due = (state == LinkState::Stale).then(|| now.steady + self.cadence.poll);
             }
         }
     }
 
-    fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
+    fn on_bytes(&mut self, bytes: &[u8], now: Now) -> Result<(), DriverError> {
         // Only one read is in flight. The wire holds at most one unfinished
         // frame (260 bytes) and drops whole frames that are not the answer.
         let result = match self.wire.receive(bytes) {
@@ -159,26 +154,8 @@ impl Driver for Meter {
         result
     }
 
-    fn on_timeout(&mut self, now: OffsetDateTime) {
-        // See `stepped_back`: after a step back the deadline is rebased, so a
-        // request in flight is declared stale and a poll is due at once.
-        let interval = self.cadence.poll.max(self.cadence.timeout);
-        if self
-            .due
-            .is_some_and(|at| super::stepped_back(at, now, interval))
-        {
-            self.due = Some(now);
-        }
-        if self.pending.is_some()
-            && !self.rebased
-            && self.due.is_some_and(|due| {
-                super::leapt_forward(due - self.cadence.timeout, now, self.cadence.timeout)
-            })
-        {
-            self.due = Some(now + self.cadence.timeout);
-            self.rebased = true;
-        }
-        if self.due.is_some_and(|at| at <= now) {
+    fn on_timeout(&mut self, now: Now) {
+        if self.due.is_some_and(|at| at <= now.steady) {
             if self.pending.is_some() {
                 self.on_link(LinkState::Stale, now);
             } else {
@@ -187,7 +164,7 @@ impl Driver for Meter {
         }
     }
 
-    fn command(&mut self, _: &Command, _: OffsetDateTime) -> Result<(), DriverError> {
+    fn command(&mut self, _: &Command, _: Now) -> Result<(), DriverError> {
         Err(DriverError::Unsupported(
             "the grid meter is read-only".into(),
         ))
@@ -199,7 +176,7 @@ impl Driver for Meter {
     fn poll_transmit(&mut self) -> Option<Vec<u8>> {
         self.outbox.take()
     }
-    fn poll_deadline(&self) -> Option<OffsetDateTime> {
+    fn poll_deadline(&self) -> Option<Steady> {
         self.due
     }
 }

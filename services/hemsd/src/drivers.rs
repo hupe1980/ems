@@ -23,6 +23,7 @@ use ems_core::setpoint::Setpoint;
 use ems_drv::{
     CommandOutcome, Driver, DriverError, DriverEvent, LimitDirection, LimitSource, LinkState,
 };
+use ems_drv::{Now, Steady};
 use ems_realtime::guard::{GridLimits, SiteState};
 use time::{Duration, OffsetDateTime};
 
@@ -105,6 +106,8 @@ pub struct Registry {
     entries: Vec<Entry>,
     /// The limits the grid drivers have reported, as the guard wants them.
     limits: GridLimits,
+    /// When the § 14a ceiling among them began.
+    steuve_since: Option<Now>,
     /// The failsafe values the network operator has written, per direction.
     ///
     /// Kept apart from [`Registry::limits`] because it is not a limit: it is
@@ -132,7 +135,8 @@ struct Entry {
     link: LinkState,
     /// The last measurement this driver produced, if any.
     latest: Option<Measurement>,
-    last_read_at: Option<OffsetDateTime>,
+    /// When that measurement was taken, kept after the link has gone.
+    last_read_at: Option<Now>,
     /// Events this driver has produced and no caller has taken yet.
     ///
     /// Separate from the fold above, and the separation is the point: what a
@@ -152,7 +156,7 @@ struct Entry {
     /// the cable. Absence is therefore "nobody knows" and not "no car", and the
     /// planner has to treat the two differently: an unknown session is one to
     /// leave out, and an empty one is a socket to stop reserving energy for.
-    vehicle: Option<ems_drv::VehiclePresence>,
+    vehicle: Option<(ems_drv::VehiclePresence, Now)>,
     /// How the last command to this device turned out.
     ///
     /// A device that answered a setpoint and did not act on it is the one
@@ -161,7 +165,7 @@ struct Entry {
     /// the plan — hours later, on a household nobody is watching. It is kept
     /// per asset rather than folded into one flag because *which* device
     /// stopped obeying is the whole of the diagnosis.
-    last_command: Option<CommandOutcome>,
+    last_command: Option<(CommandOutcome, Now)>,
     /// What this appliance last said it could do, where it can say so.
     ///
     /// `None` on every driver that has no such use case, and absence means
@@ -170,10 +174,19 @@ struct Entry {
     /// minimum runtimes with the appliance's own.
     flex: Option<ems_drv::Flexibility>,
     /// Since when the offered process has been running, or not.
-    flex_since: Option<OffsetDateTime>,
+    flex_since: Option<Now>,
 }
 
 impl Entry {
+    /// The last measurement, stamped on the clock as it is set now, so that the
+    /// guard sees its real age.
+    fn latest(&self, now: Now) -> Option<Measurement> {
+        Some(Measurement {
+            at: now.recall(self.last_read_at?),
+            ..self.latest?
+        })
+    }
+
     /// Whether this driver is in contact **and** has said something recently.
     ///
     /// Both halves are needed and neither implies the other. A driver reports
@@ -182,7 +195,7 @@ impl Entry {
     /// rather than left to age out, because the driver knows something the
     /// timestamp does not. But a device can also stop updating a register while
     /// its socket stays open, and only the age says so.
-    fn is_heard(&self, now: OffsetDateTime) -> bool {
+    fn is_heard(&self, now: Now) -> bool {
         if !self.link.is_usable() {
             return false;
         }
@@ -207,7 +220,10 @@ impl Entry {
         if caps.reports_on_change {
             return self.latest.is_some();
         }
-        self.latest.is_some_and(|m| now - m.at <= SILENCE)
+        self.latest.is_some()
+            && self
+                .last_read_at
+                .is_some_and(|at| now.steady - at.steady <= SILENCE)
     }
 }
 
@@ -218,6 +234,7 @@ impl std::fmt::Debug for Registry {
             .field("vehicle_changed", &self.vehicle_changed)
             .field("drivers", &self.entries.len())
             .field("limits", &self.limits)
+            .field("steuve_since", &self.steuve_since)
             .field("failsafe", &self.failsafe)
             .field("refused", &self.refused)
             .field("taken", &self.taken)
@@ -237,13 +254,15 @@ impl Registry {
         asset: &AssetId,
         bus: &str,
         unit: u8,
-        now: OffsetDateTime,
+        now: Now,
     ) -> crate::doctor::SerialReading {
         let entry = self
             .entries
             .iter()
             .find(|e| &e.asset == asset && e.driver.capabilities().measures);
-        let sample = entry.filter(|e| e.is_heard(now)).and_then(|e| e.latest);
+        let sample = entry
+            .filter(|e| e.is_heard(now))
+            .and_then(|e| e.latest(now));
         crate::doctor::SerialReading {
             asset: asset.to_string(),
             bus: bus.into(),
@@ -251,7 +270,7 @@ impl Registry {
             fresh: sample.is_some(),
             last_read_at: entry
                 .and_then(|e| e.last_read_at)
-                .map(OffsetDateTime::unix_timestamp),
+                .map(|at| now.recall(at).unix_timestamp()),
             identity: entry
                 .and_then(|e| e.driver.meter_identity())
                 .map(|id| format!("{} {} · {}", id.manufacturer, id.model, id.serial)),
@@ -277,6 +296,7 @@ impl Registry {
             vehicle_changed: std::sync::Arc::default(),
             entries: Vec::new(),
             limits: GridLimits::default(),
+            steuve_since: None,
             failsafe: BTreeMap::new(),
             refused: BTreeSet::new(),
             taken: BTreeSet::new(),
@@ -446,7 +466,7 @@ impl Registry {
     /// `None` only where nothing is registered: a driver that offered no
     /// deadline could never notice its own silence.
     #[must_use]
-    pub fn poll_deadline(&self) -> Option<OffsetDateTime> {
+    pub fn poll_deadline(&self) -> Option<Steady> {
         self.entries
             .iter()
             .filter_map(|e| e.driver.poll_deadline())
@@ -463,12 +483,14 @@ impl Registry {
         &mut self,
         driver: DriverId,
         bytes: &[u8],
-        now: OffsetDateTime,
+        now: Now,
     ) -> Result<(), DriverError> {
         let Some(entry) = self.entry_mut(driver) else {
             return Ok(());
         };
-        entry.driver.on_bytes(bytes, now)
+        let taken = entry.driver.on_bytes(bytes, now);
+        self.absorb(now);
+        taken
     }
 
     /// The transport under one driver opened or closed.
@@ -477,11 +499,15 @@ impl Registry {
     /// of bytes cannot carry: a reconnect invalidates a half-frame, a request
     /// waiting for its answer and a discovered peer, and the first bytes of the
     /// new socket look exactly like the continuation of the old one.
-    pub fn on_link(&mut self, driver: DriverId, state: LinkState, now: OffsetDateTime) {
+    pub fn on_link(&mut self, driver: DriverId, state: LinkState, now: Now) {
         let Some(entry) = self.entry_mut(driver) else {
             return;
         };
         entry.driver.on_link(state, now);
+        self.absorb(now);
+        let Some(entry) = self.entry_mut(driver) else {
+            return;
+        };
         entry.link = state;
         if !state.is_usable() {
             // A reading whose session has gone is not a reading. Leaving it in
@@ -495,10 +521,11 @@ impl Registry {
 
     /// Time passed. Every driver is told, because each decides for itself
     /// whether its own deadline has gone by.
-    pub fn on_timeout(&mut self, now: OffsetDateTime) {
+    pub fn on_timeout(&mut self, now: Now) {
         for entry in &mut self.entries {
             entry.driver.on_timeout(now);
         }
+        self.absorb(now);
     }
 
     /// Time passed for one driver.
@@ -506,10 +533,11 @@ impl Registry {
     /// What a per-driver transport task calls: each socket has its own deadline,
     /// and waking every driver because one of them had a timeout would make a
     /// slow inverter's cadence the cadence of the Steuerbox.
-    pub fn on_timeout_of(&mut self, driver: DriverId, now: OffsetDateTime) {
+    pub fn on_timeout_of(&mut self, driver: DriverId, now: Now) {
         if let Some(entry) = self.entry_mut(driver) {
             entry.driver.on_timeout(now);
         }
+        self.absorb(now);
     }
 
     /// The next bytes to put on a wire, and which driver's wire it is.
@@ -534,7 +562,7 @@ impl Registry {
 
     /// When one driver wants waking.
     #[must_use]
-    pub fn deadline_of(&self, driver: DriverId) -> Option<OffsetDateTime> {
+    pub fn deadline_of(&self, driver: DriverId) -> Option<Steady> {
         self.entries
             .iter()
             .find(|e| e.id == driver)?
@@ -548,7 +576,7 @@ impl Registry {
     /// [`DriverError::NoDriver`] where nothing speaks for the asset — which is a
     /// command that would otherwise be dropped in silence, and the difference
     /// between a device that is idle and one that is unreachable.
-    pub fn command(&mut self, setpoint: &Setpoint, now: OffsetDateTime) -> Result<(), DriverError> {
+    pub fn command(&mut self, setpoint: &Setpoint, now: Now) -> Result<(), DriverError> {
         if self.shadow {
             return Err(DriverError::Refused("gateway is observing".into()));
         }
@@ -600,8 +628,8 @@ impl Registry {
     /// on every call that could have produced an event, [`Registry::observe`]
     /// included — so a caller that never drains still reads a current view, and
     /// one that drains twice does not lose a limit.
-    pub fn drain(&mut self) -> Vec<(AssetId, DriverEvent)> {
-        self.absorb();
+    pub fn drain(&mut self, now: Now) -> Vec<(AssetId, DriverEvent)> {
+        self.absorb(now);
         let mut out = Vec::new();
         for entry in &mut self.entries {
             out.extend(
@@ -619,13 +647,16 @@ impl Registry {
     /// Called by every method that could have made a driver say something, and
     /// by [`Registry::observe`] — so the view is never behind the drivers, and
     /// no consumer has to know that another one was supposed to run first.
-    fn absorb(&mut self) {
+    fn absorb(&mut self, now: Now) {
+        // When a value was taken, on both clocks. A device that states a time
+        // states an earlier one.
+        let taken = |at: OffsetDateTime| now + (at - now.wall).min(Duration::ZERO);
         for entry in &mut self.entries {
             while let Some(event) = entry.driver.poll_event() {
                 match &event {
                     DriverEvent::Measured(m) => {
                         entry.latest = Some(*m);
-                        entry.last_read_at = Some(m.at);
+                        entry.last_read_at = Some(taken(m.at));
                     }
                     DriverEvent::Link(l) => {
                         entry.link = *l;
@@ -637,14 +668,16 @@ impl Registry {
                     DriverEvent::GridLimit(limit) => match limit.direction {
                         LimitDirection::Consumption => {
                             self.limits.steuve_ceiling = limit.ceiling;
-                            self.limits.steuve_since = limit.ceiling.map(|_| limit.at);
+                            self.steuve_since = limit.ceiling.map(|_| taken(limit.at));
                             self.limits.in_failsafe = limit.source == LimitSource::Failsafe;
                         }
                         LimitDirection::Production => {
                             self.limits.feed_in_ceiling = limit.ceiling;
                         }
                     },
-                    DriverEvent::Command(outcome) => entry.last_command = Some(outcome.clone()),
+                    DriverEvent::Command(outcome) => {
+                        entry.last_command = Some((outcome.clone(), taken(outcome.at)));
+                    }
                     // `[MGCP-011]`, and it is a *factor* rather than a ceiling:
                     // the watts it means depend on the roof, which the guard
                     // knows and the driver does not.
@@ -660,14 +693,14 @@ impl Registry {
                             car.current_soc(presence.at).is_some()
                                 && car.capacity_wh.is_some_and(|wh| wh.is_finite() && wh > 0.0)
                         };
-                        if entry.vehicle.is_some_and(usable) != usable(*presence)
+                        if entry.vehicle.is_some_and(|(last, _)| usable(last)) != usable(*presence)
                             || entry
                                 .vehicle
-                                .is_some_and(|last| last.connected != presence.connected)
+                                .is_some_and(|(last, _)| last.connected != presence.connected)
                         {
                             self.vehicle_changed.notify_one();
                         }
-                        entry.vehicle = Some(*presence);
+                        entry.vehicle = Some((*presence, taken(presence.at)));
                     }
                     // What the appliance says it *could* do, which is the one
                     // thing a ceiling can never carry. Kept rather than only
@@ -678,7 +711,7 @@ impl Registry {
                     // into a configuration file.
                     DriverEvent::Flexibility(offer) => {
                         if entry.flex.as_ref().map(|f| f.running) != Some(offer.running) {
-                            entry.flex_since = Some(offer.at);
+                            entry.flex_since = Some(taken(offer.at));
                         }
                         entry.flex = Some(offer.clone());
                     }
@@ -698,8 +731,11 @@ impl Registry {
 
     /// What the network operator is asking for.
     #[must_use]
-    pub fn limits(&self) -> GridLimits {
-        self.limits.clone()
+    pub fn limits(&self, now: Now) -> GridLimits {
+        GridLimits {
+            steuve_since: self.steuve_since.map(|at| now.recall(at)),
+            ..self.limits.clone()
+        }
     }
 
     /// What the network operator has said this household falls back to.
@@ -721,10 +757,10 @@ impl Registry {
     /// The guard's response to an absent measurement is the safe one: a controllable
     /// device nobody can hear is assumed to be running flat out.
     #[must_use]
-    pub fn state(&self, grid_meter: Option<&AssetId>, now: OffsetDateTime) -> SiteState {
+    pub fn state(&self, grid_meter: Option<&AssetId>, now: Now) -> SiteState {
         let mut state = SiteState::default();
         for entry in &self.entries {
-            let Some(measurement) = entry.latest else {
+            let Some(measurement) = entry.latest(now) else {
                 continue;
             };
             if !entry.is_heard(now) {
@@ -767,7 +803,7 @@ impl Registry {
     /// **Age counts as well as link state.** A device can stop updating a register
     /// without dropping its socket: its link stays `Up` while the guard drops the
     /// reading at `max_measurement_age`. See [`SILENCE`].
-    pub fn silent(&self, now: OffsetDateTime) -> impl Iterator<Item = &AssetId> {
+    pub fn silent(&self, now: Now) -> impl Iterator<Item = &AssetId> {
         self.entries
             .iter()
             .filter(move |e| !e.is_heard(now))
@@ -786,6 +822,7 @@ impl Registry {
         self.entries.iter().filter_map(|e| {
             e.last_command
                 .as_ref()
+                .map(|(outcome, _)| outcome)
                 .filter(|o| !o.accepted)
                 .map(|o| (&e.asset, o))
         })
@@ -844,8 +881,8 @@ impl Registry {
     /// signature for the same reason: an `observe` that could only be current if
     /// somebody else had drained first is an ordering nothing declares and
     /// nothing checks.
-    pub fn observe(&mut self, grid_meter: Option<&AssetId>, now: OffsetDateTime) -> Observed {
-        self.absorb();
+    pub fn observe(&mut self, grid_meter: Option<&AssetId>, now: Now) -> Observed {
+        self.absorb(now);
         Observed {
             storage_feedback: self
                 .entries
@@ -855,9 +892,9 @@ impl Registry {
             last_measured: self
                 .entries
                 .iter()
-                .filter_map(|entry| entry.latest.map(|m| (entry.asset.clone(), m.at)))
+                .filter_map(|entry| entry.latest(now).map(|m| (entry.asset.clone(), m.at)))
                 .collect(),
-            limits: self.limits(),
+            limits: self.limits(now),
             limit_ends: self
                 .entries
                 .iter()
@@ -874,7 +911,11 @@ impl Registry {
             vehicles: self
                 .entries
                 .iter()
-                .filter_map(|e| e.vehicle.map(|v| (e.asset.clone(), v)))
+                .filter_map(|e| {
+                    let (mut vehicle, at) = e.vehicle?;
+                    vehicle.at = now.recall(at);
+                    Some((e.asset.clone(), vehicle))
+                })
                 .collect(),
             flexibility: self
                 .entries
@@ -884,15 +925,15 @@ impl Registry {
             running_since: self
                 .entries
                 .iter()
-                .filter_map(|e| e.flex_since.map(|at| (e.asset.clone(), at)))
+                .filter_map(|e| e.flex_since.map(|at| (e.asset.clone(), now.recall(at))))
                 .collect(),
             uncommandable: self.uncommandable().cloned().collect(),
             confirmed: self
                 .entries
                 .iter()
                 .filter_map(|e| {
-                    let outcome = e.last_command.as_ref().filter(|o| o.accepted)?;
-                    Some((e.asset.clone(), (outcome.confirmed?, outcome.at)))
+                    let (outcome, at) = e.last_command.as_ref().filter(|(o, _)| o.accepted)?;
+                    Some((e.asset.clone(), (outcome.confirmed?, now.recall(*at))))
                 })
                 .collect(),
             disobedient: self
@@ -936,7 +977,7 @@ mod tests {
     use ems_drv::modbus::{Cadence, SunSpec};
     use time::macros::datetime;
 
-    const NOW: OffsetDateTime = datetime!(2026-01-15 12:00:00 UTC);
+    const NOW: Now = Now::simulated(datetime!(2026-01-15 12:00:00 UTC));
 
     fn id(s: &str) -> AssetId {
         AssetId::new(s).expect("a valid identifier")
@@ -965,15 +1006,11 @@ mod tests {
         fn capabilities(&self) -> DriverCapabilities {
             self.caps
         }
-        fn on_bytes(&mut self, _: &[u8], _: OffsetDateTime) -> Result<(), DriverError> {
+        fn on_bytes(&mut self, _: &[u8], _: Now) -> Result<(), DriverError> {
             Ok(())
         }
-        fn on_timeout(&mut self, _: OffsetDateTime) {}
-        fn command(
-            &mut self,
-            _: &ems_core::setpoint::Command,
-            _: OffsetDateTime,
-        ) -> Result<(), DriverError> {
+        fn on_timeout(&mut self, _: Now) {}
+        fn command(&mut self, _: &ems_core::setpoint::Command, _: Now) -> Result<(), DriverError> {
             Ok(())
         }
         fn poll_event(&mut self) -> Option<DriverEvent> {
@@ -982,7 +1019,7 @@ mod tests {
         fn poll_transmit(&mut self) -> Option<Vec<u8>> {
             None
         }
-        fn poll_deadline(&self) -> Option<OffsetDateTime> {
+        fn poll_deadline(&self) -> Option<Steady> {
             None
         }
     }
@@ -1004,19 +1041,15 @@ mod tests {
         fn capabilities(&self) -> DriverCapabilities {
             DriverCapabilities::device()
         }
-        fn on_bytes(&mut self, _: &[u8], _: OffsetDateTime) -> Result<(), DriverError> {
+        fn on_bytes(&mut self, _: &[u8], _: Now) -> Result<(), DriverError> {
             Ok(())
         }
-        fn on_timeout(&mut self, _: OffsetDateTime) {}
-        fn command(
-            &mut self,
-            _: &ems_core::setpoint::Command,
-            at: OffsetDateTime,
-        ) -> Result<(), DriverError> {
+        fn on_timeout(&mut self, _: Now) {}
+        fn command(&mut self, _: &ems_core::setpoint::Command, at: Now) -> Result<(), DriverError> {
             self.pending = Some(ems_drv::CommandOutcome {
                 accepted: false,
                 confirmed: None,
-                at,
+                at: at.wall,
                 detail: Some("the setpoint was stored and never switched on".into()),
             });
             Ok(())
@@ -1027,7 +1060,7 @@ mod tests {
         fn poll_transmit(&mut self) -> Option<Vec<u8>> {
             None
         }
-        fn poll_deadline(&self) -> Option<OffsetDateTime> {
+        fn poll_deadline(&self) -> Option<Steady> {
             None
         }
     }
@@ -1050,15 +1083,11 @@ mod tests {
         fn limit_ends_at(&self) -> Option<(LimitDirection, OffsetDateTime)> {
             self.ends
         }
-        fn on_bytes(&mut self, _: &[u8], _: OffsetDateTime) -> Result<(), DriverError> {
+        fn on_bytes(&mut self, _: &[u8], _: Now) -> Result<(), DriverError> {
             Ok(())
         }
-        fn on_timeout(&mut self, _: OffsetDateTime) {}
-        fn command(
-            &mut self,
-            c: &ems_core::setpoint::Command,
-            _: OffsetDateTime,
-        ) -> Result<(), DriverError> {
+        fn on_timeout(&mut self, _: Now) {}
+        fn command(&mut self, c: &ems_core::setpoint::Command, _: Now) -> Result<(), DriverError> {
             Err(DriverError::Unsupported(format!("{c:?}")))
         }
         fn poll_event(&mut self) -> Option<DriverEvent> {
@@ -1067,7 +1096,7 @@ mod tests {
         fn poll_transmit(&mut self) -> Option<Vec<u8>> {
             None
         }
-        fn poll_deadline(&self) -> Option<OffsetDateTime> {
+        fn poll_deadline(&self) -> Option<Steady> {
             None
         }
     }
@@ -1111,12 +1140,12 @@ mod tests {
         r.register(
             Box::new(Announcing {
                 asset: id("netzanschluss"),
-                ends: Some((LimitDirection::Consumption, ends)),
+                ends: Some((LimitDirection::Consumption, ends.wall)),
                 pending: vec![DriverEvent::GridLimit(ems_drv::GridLimit {
                     direction: LimitDirection::Consumption,
                     ceiling: Some(ceiling),
                     duration: None,
-                    at: NOW,
+                    at: NOW.wall,
                     source: LimitSource::Operator,
                 })],
             }),
@@ -1125,10 +1154,11 @@ mod tests {
         .expect("the connection point");
 
         let observed = r.observe(None, NOW);
-        let limits = crate::site::planning_limits(&observed.limits, &observed.limit_ends, &s, NOW);
+        let limits =
+            crate::site::planning_limits(&observed.limits, &observed.limit_ends, &s, NOW.wall);
 
-        let during = ems_core::prelude::Slot::containing(ends - Duration::seconds(1));
-        let after = ems_core::prelude::Slot::containing(ends + Duration::minutes(15));
+        let during = ems_core::prelude::Slot::containing(ends.wall - Duration::seconds(1));
+        let after = ems_core::prelude::Slot::containing((ends + Duration::minutes(15)).wall);
         assert_eq!(limits.steuve_at(during), Some(ceiling));
         assert_eq!(limits.steuve_at(after), None);
     }
@@ -1145,7 +1175,7 @@ mod tests {
                 running,
                 stoppable: true,
                 pausable: true,
-                at: NOW + Duration::minutes(minutes),
+                at: (NOW + Duration::minutes(minutes)).wall,
             })
         };
         let mut r = Registry::new();
@@ -1163,7 +1193,7 @@ mod tests {
 
         assert_eq!(
             observed.running_since.get(&id("netzanschluss")),
-            Some(&(NOW + Duration::minutes(10)))
+            Some(&(NOW + Duration::minutes(10)).wall)
         );
     }
 
@@ -1182,7 +1212,7 @@ mod tests {
                 ends: None,
                 pending: vec![DriverEvent::FeedInFactor(ems_drv::FeedInFactor {
                     percent: 70.0,
-                    at: NOW,
+                    at: NOW.wall,
                 })],
             }),
             &s,
@@ -1226,7 +1256,7 @@ mod tests {
                 reason: ems_core::setpoint::Reason::Fallback(
                     ems_core::setpoint::FallbackCause::NoPlan,
                 ),
-                at: NOW,
+                at: NOW.wall,
             },
             NOW,
         )
@@ -1314,7 +1344,7 @@ mod tests {
             .expect("and the one that watches it");
         r.register(mute("netzanschluss", DriverCapabilities::grid()), &s)
             .expect("a § 14a household needs something that hears the operator");
-        r.validate(&s, NOW)
+        r.validate(&s, NOW.wall)
             .expect("a commanded and watched wallbox is a well-driven wallbox");
         assert_eq!(r.len(), 3, "and both of its drivers are kept, not merged");
     }
@@ -1336,7 +1366,7 @@ mod tests {
         r.register(mute("netzanschluss", DriverCapabilities::grid()), &s)
             .expect("and something hears the operator");
         let err = r
-            .validate(&s, NOW)
+            .validate(&s, NOW.wall)
             .expect_err("nothing can drive the wallbox");
         assert!(matches!(err, RegistryError::CannotCommand(_)), "{err}");
     }
@@ -1350,7 +1380,9 @@ mod tests {
         let mut r = Registry::new();
         r.register(mute("wallbox", DriverCapabilities::device()), &s)
             .expect("a device driver");
-        let err = r.validate(&s, NOW).expect_err("nothing hears the operator");
+        let err = r
+            .validate(&s, NOW.wall)
+            .expect_err("nothing hears the operator");
         assert!(matches!(err, RegistryError::NoGridDriver), "{err}");
 
         // …and with one, it is fine.
@@ -1365,7 +1397,7 @@ mod tests {
             &s,
         )
         .expect("a grid driver names the connection point, not a site asset");
-        r.validate(&s, NOW).expect("now something can hear");
+        r.validate(&s, NOW.wall).expect("now something can hear");
     }
 
     #[test]
@@ -1384,9 +1416,9 @@ mod tests {
         let s = site();
         let mut r = Registry::new();
         let mut driver = Chatty::new(id("wallbox"));
-        driver.say(NOW, Power::from_kw(7.0));
+        driver.say(NOW.wall, Power::from_kw(7.0));
         r.register(Box::new(driver), &s).expect("a device driver");
-        let _ = r.drain();
+        let _ = r.drain(NOW);
 
         let fresh = r.observe(None, NOW);
         assert!(fresh.silent.is_empty(), "it has just spoken");
@@ -1405,6 +1437,36 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_that_was_set_neither_silences_a_device_nor_hides_a_silent_one() {
+        let s = site();
+        for hours in [-3, 3] {
+            let set = |mut at: Now| {
+                at.wall += Duration::hours(hours);
+                at
+            };
+            let mut r = Registry::new();
+            let mut driver = Chatty::new(id("wallbox"));
+            driver.say(NOW.wall, Power::from_kw(7.0));
+            r.register(Box::new(driver), &s).expect("a device driver");
+            let _ = r.drain(NOW);
+
+            let now = set(NOW + Duration::seconds(2));
+            let heard = r.observe(None, now);
+            assert_eq!(
+                heard.state.asset(&id("wallbox")).map(|m| now.wall - m.at),
+                Some(Duration::seconds(2)),
+                "the guard sees the reading's real age with the clock moved {hours} h"
+            );
+
+            let quiet = r.observe(None, set(NOW + SILENCE + Duration::seconds(1)));
+            assert!(
+                quiet.silent.contains(&id("wallbox")),
+                "and a device that stopped is named with the clock moved {hours} h"
+            );
+        }
+    }
+
+    #[test]
     fn a_device_that_notifies_on_change_is_not_silent_while_nothing_changes() {
         // The defect this capability exists for, and it was live on every
         // household with a hot-water tank. A subscription delivers a value when
@@ -1418,9 +1480,9 @@ mod tests {
         let mut r = Registry::new();
         let mut driver = Chatty::new(id("warmwasser"));
         driver.caps = DriverCapabilities::device().on_change();
-        driver.say_temperature(NOW, 52.0);
+        driver.say_temperature(NOW.wall, 52.0);
         r.register(Box::new(driver), &s).expect("a device driver");
-        let _ = r.drain();
+        let _ = r.drain(NOW);
 
         let hours_later = NOW + Duration::hours(3);
         let quiet = r.observe(None, hours_later);
@@ -1448,7 +1510,7 @@ mod tests {
         let mut driver = Chatty::new(id("warmwasser"));
         driver.caps = DriverCapabilities::device().on_change();
         r.register(Box::new(driver), &s).expect("a device driver");
-        let _ = r.drain();
+        let _ = r.drain(NOW);
 
         let quiet = r.observe(None, NOW + Duration::hours(3));
         assert!(quiet.silent.contains(&id("warmwasser")));
@@ -1463,9 +1525,9 @@ mod tests {
         let s = site();
         let mut r = Registry::new();
         let mut driver = Chatty::new(id("pv"));
-        driver.say(NOW, Power::from_kw(3.0));
+        driver.say(NOW.wall, Power::from_kw(3.0));
         r.register(Box::new(driver), &s).expect("a device driver");
-        let _ = r.drain();
+        let _ = r.drain(NOW);
         assert!(
             r.observe(None, NOW + SILENCE + Duration::seconds(1))
                 .silent
@@ -1513,15 +1575,11 @@ mod tests {
         fn capabilities(&self) -> DriverCapabilities {
             self.caps
         }
-        fn on_bytes(&mut self, _: &[u8], _: OffsetDateTime) -> Result<(), DriverError> {
+        fn on_bytes(&mut self, _: &[u8], _: Now) -> Result<(), DriverError> {
             Ok(())
         }
-        fn on_timeout(&mut self, _: OffsetDateTime) {}
-        fn command(
-            &mut self,
-            _: &ems_core::setpoint::Command,
-            _: OffsetDateTime,
-        ) -> Result<(), DriverError> {
+        fn on_timeout(&mut self, _: Now) {}
+        fn command(&mut self, _: &ems_core::setpoint::Command, _: Now) -> Result<(), DriverError> {
             Ok(())
         }
         fn poll_event(&mut self) -> Option<ems_drv::DriverEvent> {
@@ -1534,7 +1592,7 @@ mod tests {
         fn poll_transmit(&mut self) -> Option<Vec<u8>> {
             None
         }
-        fn poll_deadline(&self) -> Option<OffsetDateTime> {
+        fn poll_deadline(&self) -> Option<Steady> {
             None
         }
     }
@@ -1567,9 +1625,9 @@ mod tests {
         assert!(outcome.is_accepted(), "{outcome:?}");
         r.register(Box::new(lpc), &s).expect("a grid driver");
 
-        let drained = r.drain();
+        let drained = r.drain(NOW);
         assert!(!drained.is_empty(), "the driver had something to say");
-        let limits = r.limits();
+        let limits = r.limits(NOW);
         assert_eq!(limits.steuve_ceiling, Some(Power::from_kw(4.2)));
         assert!(!limits.in_failsafe, "the operator asked for this one");
         assert!(limits.steuve_since.is_some(), "and the record needs when");
@@ -1588,7 +1646,7 @@ mod tests {
         d.on_timeout(NOW);
         d.on_timeout(NOW + Duration::seconds(30));
         r.register(Box::new(d), &s).expect("an inverter driver");
-        let _ = r.drain();
+        let _ = r.drain(NOW);
 
         let observed = r.observe(None, NOW + Duration::seconds(30));
         assert!(
@@ -1609,7 +1667,7 @@ mod tests {
             id("pv"),
             ems_core::setpoint::Command::ActivePower(Power::from_kw(1.0)),
             ems_core::setpoint::Reason::Fallback(ems_core::setpoint::FallbackCause::NoPlan),
-            NOW,
+            NOW.wall,
         )
         .expect("a valid setpoint");
 
@@ -1630,7 +1688,7 @@ mod tests {
             id("wallbox"),
             ems_core::setpoint::Command::ChargingCurrent(Current::new(16.0)),
             ems_core::setpoint::Reason::Fallback(ems_core::setpoint::FallbackCause::NoPlan),
-            NOW,
+            NOW.wall,
         )
         .expect("a valid setpoint");
         let err = r

@@ -25,35 +25,14 @@ mod storage;
 pub use meter::Meter;
 pub use scan::{Discovery, ModelMap};
 
-use crate::{CommandOutcome, Driver, DriverCapabilities, DriverError, DriverEvent, LinkState};
+use crate::{
+    CommandOutcome, Driver, DriverCapabilities, DriverError, DriverEvent, LinkState, Now, Steady,
+};
 use ems_core::prelude::{AssetId, Measurement, Power};
 use ems_core::setpoint::Command;
-use time::{Duration, OffsetDateTime};
+use time::Duration;
 
 use frame::{Request, Response, ResponseBody};
-
-/// Whether a deadline lies further ahead of `now` than any the driver sets.
-///
-/// The drivers read the wall clock their host hands them, and a gateway that
-/// booted without network time has it corrected by a step. A step back leaves
-/// every instant a driver stored in the future, so `now >= due` would stay
-/// false until the clock caught up again. A deadline more than `interval` ahead
-/// cannot have been set by the driver, which only ever sets one interval ahead,
-/// so it is the mark of a step.
-pub(crate) fn stepped_back(at: OffsetDateTime, now: OffsetDateTime, interval: Duration) -> bool {
-    at > now + interval
-}
-
-/// Whether an unanswered request is so overdue that the clock must have moved.
-///
-/// The host wakes the driver at its deadline, so a request is found unanswered
-/// about one timeout after it was sent. One found a whole further timeout late
-/// says the clock stepped forward (or the host slept), not that the device was
-/// silent for that long. Such a request gets one fresh deadline; asked again,
-/// it has had its time, whatever the clock did.
-pub(crate) fn leapt_forward(sent: OffsetDateTime, now: OffsetDateTime, timeout: Duration) -> bool {
-    now - sent >= timeout * 2
-}
 
 /// What kind of thing is on the other end.
 ///
@@ -121,9 +100,10 @@ pub struct SunSpec {
     next_transaction: u16,
     events: Vec<DriverEvent>,
     /// When the next poll is due.
-    due: Option<OffsetDateTime>,
-    /// The measurement being assembled from several models this round.
-    partial: Option<Measurement>,
+    due: Option<Steady>,
+    /// The measurement being assembled from several models this round, and when
+    /// the round began.
+    partial: Option<(Measurement, Now)>,
     /// Whether this driver is configured to read and never command.
     listens_only: bool,
     /// The registers of the model being polled, assembled across reads: one
@@ -140,20 +120,21 @@ pub struct SunSpec {
 #[derive(Debug, Clone)]
 struct Pending {
     transaction: u16,
-    at: OffsetDateTime,
+    at: Steady,
     purpose: Purpose,
-    /// Its deadline was already moved once, after the clock stepped forward.
-    rebased: bool,
 }
 
 /// Why a request was sent, so its answer can be understood.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
     /// Battery target write and verification use one outstanding transaction.
-    StorageWrite { address: u16, target: Option<i32> },
+    StorageWrite {
+        address: u16,
+        target: Option<i32>,
+    },
     StorageReadback {
         target: Option<i32>,
-        sent: OffsetDateTime,
+        sent: Steady,
     },
     /// Looking for the `SunS` marker at one of the three base addresses.
     Marker(u16),
@@ -161,11 +142,18 @@ pub(crate) enum Purpose {
     Header(u16),
     /// Reading the models that carry a measurement: model `id`, whose body of
     /// `len` registers starts at `address`.
-    Poll { id: u16, address: u16, len: u16 },
+    Poll {
+        id: u16,
+        address: u16,
+        len: u16,
+    },
     /// Reading model 123's `WMaxLimPct_SF`, which a ceiling is scaled by.
     Scale,
     /// Writing a curtailment setpoint.
-    Curtail { address: u16, wanted: u16 },
+    Curtail {
+        address: u16,
+        wanted: u16,
+    },
     /// Reading back a curtailment setpoint the device has just accepted.
     ///
     /// A Modbus write response echoes the address and the quantity and **not
@@ -174,7 +162,10 @@ pub(crate) enum Purpose {
     /// took `WMaxLimPct` and left `WMaxLim_Ena` at zero, answers a write
     /// exactly as one that obeyed. The only way to know which happened is to
     /// read the registers back.
-    Readback { address: u16, wanted: u16 },
+    Readback {
+        address: u16,
+        wanted: u16,
+    },
 }
 
 impl SunSpec {
@@ -269,13 +260,12 @@ impl SunSpec {
     /// the device itself would answer it, with exception `0x02` (illegal data
     /// address), so the walk or the poll moves on exactly as it does for a
     /// device that refuses.
-    fn read(&mut self, address: u16, count: u16, purpose: Purpose, now: OffsetDateTime) {
+    fn read(&mut self, address: u16, count: u16, purpose: Purpose, now: Now) {
         let transaction = self.transaction();
         self.pending = Some(Pending {
             transaction,
-            at: now,
+            at: now.steady,
             purpose,
-            rebased: false,
         });
         match Request::read(
             transaction,
@@ -301,12 +291,12 @@ impl SunSpec {
     }
 
     /// Take the next step of whatever the driver is in the middle of.
-    fn advance(&mut self, now: OffsetDateTime) {
+    fn advance(&mut self, now: Now) {
         if self.pending.is_some() {
             return;
         }
         // A walk that went back to its start waits one poll interval.
-        if self.kind.is_none() && self.due.is_some_and(|due| now < due) {
+        if self.kind.is_none() && self.due.is_some_and(|due| now.steady < due) {
             return;
         }
         // Discovery first: nothing can be read until the model list is known.
@@ -323,9 +313,10 @@ impl SunSpec {
             self.events.push(DriverEvent::Link(LinkState::Up));
         }
         // Then the poll, when it is due.
-        if self.due.is_none_or(|due| now >= due) {
+        if self.due.is_none_or(|due| now.steady >= due) {
             if let Some((id, address, len)) = self.models.next_poll() {
-                self.partial.get_or_insert_with(|| Measurement::at(now));
+                self.partial
+                    .get_or_insert_with(|| (Measurement::at(now.wall), now));
                 self.block.clear();
                 self.read(
                     address,
@@ -340,12 +331,13 @@ impl SunSpec {
     }
 
     /// Emit whatever the round assembled and schedule the next one.
-    fn finish_poll(&mut self, now: OffsetDateTime) {
-        if let Some(measurement) = self.partial.take() {
+    fn finish_poll(&mut self, now: Now) {
+        if let Some((mut measurement, began)) = self.partial.take() {
+            measurement.at = now.recall(began);
             self.events.push(DriverEvent::Measured(measurement));
         }
         self.models.rewind();
-        self.due = Some(now + self.cadence.poll);
+        self.due = Some(now.steady + self.cadence.poll);
     }
 }
 
@@ -354,7 +346,7 @@ impl Driver for SunSpec {
         &self.asset
     }
 
-    fn storage_feedback(&self, now: OffsetDateTime) -> Option<crate::StorageFeedback> {
+    fn storage_feedback(&self, now: Now) -> Option<crate::StorageFeedback> {
         self.storage_feedback(now)
     }
 
@@ -388,7 +380,7 @@ impl Driver for SunSpec {
         }
     }
 
-    fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
+    fn on_bytes(&mut self, bytes: &[u8], now: Now) -> Result<(), DriverError> {
         match self.wire.receive(bytes) {
             Ok(answers) => {
                 for response in answers {
@@ -420,7 +412,7 @@ impl Driver for SunSpec {
     /// own sake: an address that reconnects may be a different device — a
     /// replaced inverter, a Modbus gateway that renumbered its units, a DHCP
     /// lease that moved. Walking the chain again costs three reads.
-    fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
+    fn on_link(&mut self, state: LinkState, now: Now) {
         if let Some(p) = self.pending.clone() {
             self.abandon_command(p.purpose, "the link went before it was answered", now);
         }
@@ -449,37 +441,12 @@ impl Driver for SunSpec {
         }
     }
 
-    fn on_timeout(&mut self, now: OffsetDateTime) {
+    fn on_timeout(&mut self, now: Now) {
         // An unanswered request is the only thing a timeout means here. The
         // guard is told the link is stale rather than being left with a
         // measurement that looks fresh because nothing contradicted it.
-        // A wall clock that stepped back leaves the poll due an hour from now
-        // and the request in flight sent in the future. Neither would ever
-        // expire, and a request with no expiry keeps the link looking Up while
-        // the device is silent. Both are rebased to `now` instead: the request
-        // counts as unanswered, since how long it has really been out is
-        // unknowable, and the next poll is due at once.
-        if self
-            .due
-            .is_some_and(|due| stepped_back(due, now, self.cadence.poll))
-        {
-            self.due = Some(now);
-        }
-        // Not for a battery target: the age of its confirmation counts from the
-        // write, and the device's own 30-second reversion does not wait.
-        if let Some(p) = &mut self.pending
-            && !p.rebased
-            && !matches!(
-                p.purpose,
-                Purpose::StorageWrite { .. } | Purpose::StorageReadback { .. }
-            )
-            && leapt_forward(p.at, now, self.cadence.timeout)
-        {
-            p.at = now;
-            p.rebased = true;
-        }
         if let Some(p) = self.pending.clone()
-            && (now - p.at >= self.cadence.timeout || p.at > now)
+            && now.steady - p.at >= self.cadence.timeout
         {
             self.abandon_command(p.purpose, "the device did not answer", now);
             self.pending = None;
@@ -502,7 +469,7 @@ impl Driver for SunSpec {
         self.advance(now);
     }
 
-    fn command(&mut self, command: &Command, now: OffsetDateTime) -> Result<(), DriverError> {
+    fn command(&mut self, command: &Command, now: Now) -> Result<(), DriverError> {
         if self.listens_only {
             return Err(DriverError::Unsupported(
                 "this SunSpec driver is read-only".into(),
@@ -574,7 +541,7 @@ impl Driver for SunSpec {
         }
     }
 
-    fn poll_deadline(&self) -> Option<OffsetDateTime> {
+    fn poll_deadline(&self) -> Option<Steady> {
         // Only one request can be in flight. An overdue poll cannot run until
         // the current reply arrives or times out.
         self.pending
@@ -586,7 +553,7 @@ impl Driver for SunSpec {
 
 impl SunSpec {
     /// Queue the write of a ceiling. `false` where it cannot be expressed.
-    fn write_ceiling(&mut self, ceiling: Power, now: OffsetDateTime) -> bool {
+    fn write_ceiling(&mut self, ceiling: Power, now: Now) -> bool {
         let Some(write) = self.models.curtailment_write(ceiling) else {
             return false;
         };
@@ -599,7 +566,7 @@ impl SunSpec {
                 self.events.push(DriverEvent::Command(CommandOutcome {
                     accepted: false,
                     confirmed: None,
-                    at: now,
+                    at: now.wall,
                     detail: Some(format!("not sent: {error}")),
                 }));
                 return true;
@@ -607,14 +574,13 @@ impl SunSpec {
         }
         self.pending = Some(Pending {
             transaction,
-            at: now,
+            at: now.steady,
             purpose: Purpose::Curtail { address, wanted },
-            rebased: false,
         });
         true
     }
 
-    fn fold_poll(&mut self, id: u16, address: u16, len: u16, regs: &[u16], now: OffsetDateTime) {
+    fn fold_poll(&mut self, id: u16, address: u16, len: u16, regs: &[u16], now: Now) {
         self.block.extend_from_slice(regs);
         let have = u16::try_from(self.block.len()).unwrap_or(u16::MAX);
         // A model longer than one read is fetched in pieces and folded
@@ -630,7 +596,7 @@ impl SunSpec {
             );
         } else {
             let block = core::mem::take(&mut self.block);
-            if let Some(m) = self.partial.as_mut() {
+            if let Some((m, _)) = self.partial.as_mut() {
                 decode::fold(id, &block, m);
                 if id == 704
                     && let Some(s) = &mut self.storage
@@ -648,7 +614,7 @@ impl SunSpec {
     /// A ceiling on a guessed scale is a limit wrong by powers of ten, so a
     /// device that does not state one is not written to. Nothing is kept either:
     /// the next ceiling asks again.
-    fn saw_scale(&mut self, register: u16, now: OffsetDateTime) {
+    fn saw_scale(&mut self, register: u16, now: Now) {
         let usable = self.models.set_curtail_scale(register.cast_signed());
         let Some(ceiling) = self.awaiting_scale.take() else {
             return;
@@ -666,13 +632,13 @@ impl SunSpec {
         self.events.push(DriverEvent::Command(CommandOutcome {
             accepted: false,
             confirmed: None,
-            at: now,
+            at: now.wall,
             detail: Some(detail),
         }));
     }
 
     /// Fold one answer into whatever it was asked for.
-    fn handle(&mut self, response: &Response, now: OffsetDateTime) {
+    fn handle(&mut self, response: &Response, now: Now) {
         let Some(pending) = self.pending.clone() else {
             // An answer to nothing: a late reply to a request already given up
             // on. Dropping it is right — folding it in would put a stale reading
@@ -700,7 +666,7 @@ impl SunSpec {
                 self.events.push(DriverEvent::Command(CommandOutcome {
                     accepted: false,
                     confirmed: None,
-                    at: now,
+                    at: now.wall,
                     detail: Some(format!("the device refused it, exception {code}")),
                 }));
             }
@@ -716,13 +682,13 @@ impl SunSpec {
                 self.discovery
                     .refused(pending.purpose, *code, &mut self.models);
                 if self.discovery.take_begun_again() {
-                    self.due = Some(now + self.cadence.poll);
+                    self.due = Some(now.steady + self.cadence.poll);
                 }
             }
             (Purpose::Marker(base), ResponseBody::Registers(regs)) => {
                 self.discovery.saw_marker(*base, regs, &mut self.models);
                 if self.discovery.take_begun_again() {
-                    self.due = Some(now + self.cadence.poll);
+                    self.due = Some(now.steady + self.cadence.poll);
                 }
             }
             (Purpose::Header(address), ResponseBody::Registers(regs)) => {
@@ -778,7 +744,7 @@ impl SunSpec {
     /// a ceiling that was issued and never contradicted, which reads as
     /// compliance. A discovery read that goes unanswered is a different thing
     /// and stays where it is, in the link state.
-    fn abandon_command(&mut self, purpose: Purpose, why: &str, now: OffsetDateTime) {
+    fn abandon_command(&mut self, purpose: Purpose, why: &str, now: Now) {
         if matches!(
             purpose,
             Purpose::Curtail { .. }
@@ -790,7 +756,7 @@ impl SunSpec {
             self.events.push(DriverEvent::Command(CommandOutcome {
                 accepted: false,
                 confirmed: None,
-                at: now,
+                at: now.wall,
                 detail: Some(why.to_owned()),
             }));
         }
@@ -803,12 +769,12 @@ impl SunSpec {
     /// `WMaxLimPct` and left `WMaxLim_Ena` at zero, so the limit is not in force.
     ///
     /// A reply too short to hold the enable flag is not a confirmation.
-    fn readback(&self, wanted: u16, regs: &[u16], now: OffsetDateTime) -> CommandOutcome {
+    fn readback(&self, wanted: u16, regs: &[u16], now: Now) -> CommandOutcome {
         let Some((&raw, &enabled)) = regs.first().zip(regs.get(ENABLE_OFFSET)) else {
             return CommandOutcome {
                 accepted: false,
                 confirmed: None,
-                at: now,
+                at: now.wall,
                 detail: Some(format!(
                     "the read-back returned {} registers, too few to see WMaxLim_Ena",
                     regs.len()
@@ -821,7 +787,7 @@ impl SunSpec {
             return CommandOutcome {
                 accepted: false,
                 confirmed: None,
-                at: now,
+                at: now.wall,
                 detail: Some("the read-back cannot be scaled".into()),
             };
         };
@@ -844,7 +810,7 @@ impl SunSpec {
         CommandOutcome {
             accepted: in_force,
             confirmed,
-            at: now,
+            at: now.wall,
             detail,
         }
     }

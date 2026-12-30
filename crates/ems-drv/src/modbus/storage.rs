@@ -6,6 +6,8 @@ use super::{
 };
 use time::{Duration, OffsetDateTime};
 
+use crate::{Now, Steady};
+
 /// The registers of model 704's body: its points and the four power-factor groups.
 const LEN: u16 = 65;
 
@@ -60,8 +62,8 @@ impl Setpoint {
 pub(super) struct Control {
     charge: Power,
     discharge: Power,
-    profile_at: Option<OffsetDateTime>,
-    confirmed: Option<(i32, OffsetDateTime)>,
+    profile_at: Option<Steady>,
+    confirmed: Option<(i32, Steady)>,
     release_needed: bool,
     last_confirmed: Option<OffsetDateTime>,
 }
@@ -73,7 +75,7 @@ impl Control {
         self.release_needed = false;
     }
 
-    pub(super) fn observe(&mut self, words: &[u16], now: OffsetDateTime) {
+    pub(super) fn observe(&mut self, words: &[u16], now: Now) {
         self.profile_at = None;
         let Some(m) = Setpoint::parse(words) else {
             self.confirmed = None;
@@ -83,7 +85,7 @@ impl Control {
             self.confirmed = None;
             return;
         }
-        self.profile_at = Some(now);
+        self.profile_at = Some(now.steady);
         self.release_needed = m.enabled == Some(true);
         if !self.release_needed || self.confirmed.is_some_and(|(w, _)| Some(w) != m.watts) {
             self.confirmed = None;
@@ -116,11 +118,11 @@ impl SunSpec {
         self
     }
 
-    pub(super) fn storage_feedback(&self, now: OffsetDateTime) -> Option<crate::StorageFeedback> {
+    pub(super) fn storage_feedback(&self, now: Now) -> Option<crate::StorageFeedback> {
         let s = self.storage.as_ref()?;
         let fresh = self.link == LinkState::Up
             && s.profile_at
-                .is_some_and(|t| t <= now && now - t <= Duration::seconds(5));
+                .is_some_and(|t| now.steady - t <= Duration::seconds(5));
         Some(crate::StorageFeedback {
             pending: fresh
                 && self.pending.as_ref().is_some_and(|p| {
@@ -132,7 +134,7 @@ impl SunSpec {
             autonomous: fresh && !s.release_needed,
             confirmed: s
                 .confirmed
-                .filter(|(_, at)| fresh && now - *at < Duration::seconds(30))
+                .filter(|(_, at)| fresh && now.steady - *at < Duration::seconds(30))
                 .map(|(w, _)| Power::new(-f64::from(w))),
             last_confirmed: s.last_confirmed,
         })
@@ -141,15 +143,15 @@ impl SunSpec {
     pub(super) fn command_storage(
         &mut self,
         command: &Command,
-        now: OffsetDateTime,
+        now: Now,
     ) -> Result<(), DriverError> {
         let state = self.storage.as_mut().expect("commissioned storage");
         if self.link != LinkState::Up
             || self.kind != Some(Kind::Battery)
             || !self.models.has(701)
-            || !state
+            || state
                 .profile_at
-                .is_some_and(|t| t <= now && now - t <= Duration::seconds(5))
+                .is_none_or(|t| now.steady - t > Duration::seconds(5))
         {
             return Err(DriverError::NotConnected);
         }
@@ -169,7 +171,7 @@ impl SunSpec {
                 let watts = -p.get() as i32;
                 if state
                     .confirmed
-                    .is_some_and(|(w, t)| w == watts && now - t < Duration::seconds(12))
+                    .is_some_and(|(w, t)| w == watts && now.steady - t < Duration::seconds(12))
                 {
                     return Ok(());
                 }
@@ -221,9 +223,8 @@ impl SunSpec {
         self.outbox.push(request);
         self.pending = Some(Pending {
             transaction,
-            at: now,
+            at: now.steady,
             purpose: Purpose::StorageWrite { address, target },
-            rebased: false,
         });
         Ok(())
     }
@@ -232,7 +233,7 @@ impl SunSpec {
         &mut self,
         pending: &Pending,
         response: &Response,
-        now: OffsetDateTime,
+        now: Now,
     ) -> bool {
         let target = match pending.purpose {
             Purpose::StorageWrite { address, target } => {
@@ -270,13 +271,13 @@ impl SunSpec {
                     };
                     if confirmed {
                         let state = self.storage.as_mut().expect("storage readback");
-                        state.last_confirmed = Some(now);
+                        state.last_confirmed = Some(now.wall);
                         state.confirmed = target.map(|w| (w, sent));
                         state.release_needed = target.is_some();
                         self.events.push(DriverEvent::Command(CommandOutcome {
                             accepted: true,
                             confirmed: target.map(|w| Power::new(-f64::from(w))),
-                            at: now,
+                            at: now.wall,
                             detail: None,
                         }));
                         return true;
@@ -289,7 +290,7 @@ impl SunSpec {
         self.events.push(DriverEvent::Command(CommandOutcome {
             accepted: false,
             confirmed: None,
-            at: now,
+            at: now.wall,
             detail: Some(format!("battery setting {target:?} was not confirmed")),
         }));
         true
@@ -313,7 +314,7 @@ mod tests {
 
     #[test]
     fn storage_requires_matching_unit_echo_readback_and_live_profile() {
-        let now = OffsetDateTime::UNIX_EPOCH;
+        let now = Now::simulated(OffsetDateTime::UNIX_EPOCH);
         let power = Power::new(1000.0);
         let mut driver = SunSpec::new(AssetId::new("pack").unwrap(), 3, Cadence::default())
             .with_storage_limits(power, power);
@@ -342,8 +343,11 @@ mod tests {
         );
         driver.command(&setpoint, now).unwrap();
         assert!(driver.storage_feedback(now).unwrap().pending);
-        driver.due = Some(now);
-        assert_eq!(driver.poll_deadline(), Some(now + driver.cadence.timeout));
+        driver.due = Some(now.steady);
+        assert_eq!(
+            driver.poll_deadline(),
+            Some(now.steady + driver.cadence.timeout)
+        );
         let pending = driver.pending.clone().unwrap();
         let Purpose::StorageWrite { address, .. } = pending.purpose else {
             panic!("expected storage write")

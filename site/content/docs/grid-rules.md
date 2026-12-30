@@ -110,7 +110,7 @@ The rule comes from [`eeg`](https://docs.rs/eeg). [Tariff treatment](@/docs/tari
 
 ## The evidence record
 
-Every reduction leaves a record of its time, the requested limit, the controlling source and the measured response. A device can already be below its permitted ceiling when the instruction arrives, so the record also keeps whether a command was needed, how the device answered and which measurements were available. Authorised callers read event and interval records through histd. [Fleet storage and exports](@/docs/services.md).
+Every reduction leaves a record of its time, the requested limit, the controlling source and the measured response. A device can already be below its permitted ceiling when the instruction arrives, so the record also keeps whether a command was needed, how the device answered and which measurements were available. If the gateway's clock is corrected meanwhile, the record keeps one measurement a minute and the real duration, and states when the clock was set and by how much. Authorised callers read event and interval records through histd. [Fleet storage and exports](@/docs/services.md).
 
 ## Modul 3 — time-variable network charges
 

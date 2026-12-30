@@ -36,18 +36,17 @@
 //!
 //! # Time
 //!
-//! [`eebus`] measures in a monotonic [`core::time::Duration`] since the system
-//! started; hems works in wall-clock [`OffsetDateTime`], because a § 14a
-//! evidence record is a statement about calendar time. A driver is given
-//! wall-clock instants and never asks what time it is; a clock set back does not
-//! make its elapsed time run backwards.
+//! [`eebus`] counts the time since the system started, and so do the heartbeat
+//! check, the failsafe and the end of a limit: on [`Now::steady`], which nobody
+//! can set. A § 14a evidence record is a statement about calendar time, so what
+//! the driver reports carries [`Now::wall`].
 
 use core::time::Duration as StdDuration;
 
-use crate::eebus_clock::ElapsedClock;
+use crate::eebus_clock::Elapsed;
 use crate::{
     Driver, DriverCapabilities, DriverError, DriverEvent, FeedInFactor, GridLimit, LimitDirection,
-    LimitSource, LinkState,
+    LimitSource, LinkState, Now, Steady,
 };
 use eebus::model::{DeviceType, EntityType};
 use eebus::spine::{Engine, LocalDevice, LocalEntity, SpineEvent};
@@ -174,7 +173,7 @@ pub struct Lpc {
     /// told.
     actor: ControllableSystemActor,
     /// `eebus`'s monotonic clock.
-    clock: ElapsedClock,
+    clock: Elapsed,
     /// What was last reported upwards, so an unchanged limit is not re-emitted
     /// every tick — the guard is edge-driven and a repeated event is noise in an
     /// evidence record.
@@ -236,7 +235,7 @@ impl Lpc {
         which: Use,
         failsafe: Power,
         failsafe_for: StdDuration,
-        started_at: OffsetDateTime,
+        started_at: Now,
     ) -> Self {
         Self::with_identity(
             asset,
@@ -265,7 +264,7 @@ impl Lpc {
         which: Use,
         failsafe: Power,
         failsafe_for: StdDuration,
-        started_at: OffsetDateTime,
+        started_at: Now,
         identity: &SpineIdentity,
     ) -> Result<Self, DriverError> {
         // Held to `[LPC-022]`'s two to twenty-four hours rather than refused: a
@@ -289,7 +288,7 @@ impl Lpc {
             actor,
             monitor,
             monitoring: false,
-            clock: ElapsedClock::starting(started_at),
+            clock: Elapsed::starting(started_at),
             last_reported: None,
             // `ControllableSystem::new` starts in `Init`, and `[LPC-922]` counts
             // the Failsafe Duration Minimum from the moment a state is entered —
@@ -358,7 +357,7 @@ impl Lpc {
     /// The direct form, for a caller that has a heartbeat and no SPINE session —
     /// a simulator, a relay input, a test. Over a real session the heartbeat
     /// arrives as a datagram and [`Driver::on_bytes`] is what carries it.
-    pub fn on_heartbeat(&mut self, now: OffsetDateTime) {
+    pub fn on_heartbeat(&mut self, now: Now) {
         let elapsed = self.clock.advance(now);
         self.system_mut().on_heartbeat(elapsed);
         self.publish(elapsed);
@@ -372,7 +371,7 @@ impl Lpc {
     /// well-formed limit ([`LocalDecision::Apply`]): the *guard* is what
     /// decides how the household meets it, and refusing at this layer would be
     /// the driver making a compliance decision on its own.
-    pub fn on_limit(&mut self, write: &LimitWrite, now: OffsetDateTime) -> WriteOutcome {
+    pub fn on_limit(&mut self, write: &LimitWrite, now: Now) -> WriteOutcome {
         let elapsed = self.clock.advance(now);
         let outcome = self
             .system_mut()
@@ -395,7 +394,7 @@ impl Lpc {
     ///
     /// The most important call in the driver: this is where a missed heartbeat
     /// becomes a failsafe.
-    pub fn on_timeout(&mut self, now: OffsetDateTime) {
+    pub fn on_timeout(&mut self, now: Now) {
         let elapsed = self.clock.advance(now);
         // Both clocks, in this order. The engine's own timers retire
         // acknowledgements and re-send what was not answered; the actor's are
@@ -438,7 +437,7 @@ impl Lpc {
     ///
     /// Never `None` while the operator is in contact — that is what makes the
     /// failsafe reachable rather than merely written down.
-    pub fn deadline(&self) -> Option<OffsetDateTime> {
+    pub fn deadline(&self) -> Option<Steady> {
         // Whichever wants waking first. The actor always wants waking — it owes
         // a heartbeat every sixty seconds — so this is never `None` in practice,
         // and that is what makes the failsafe reachable rather than merely
@@ -449,7 +448,7 @@ impl Lpc {
             (Some(a), Some(e)) => Some(a.min(e)),
             (only, None) | (None, only) => only,
         }?;
-        Some(self.clock.wall(soonest))
+        Some(self.clock.steady(soonest))
     }
 
     /// The next thing that happened.
@@ -616,7 +615,7 @@ impl Lpc {
     }
 
     /// Emit an event where the effective limit has actually moved.
-    fn drain(&mut self, now: OffsetDateTime) {
+    fn drain(&mut self, now: Now) {
         // Where every path already passes, so the instant a state was entered is
         // observed rather than recomputed. `[LPC-922]` counts from here.
         let state = self.state();
@@ -646,7 +645,7 @@ impl Lpc {
             direction: self.which.direction(),
             ceiling,
             duration: None,
-            at: now,
+            at: now.wall,
             source,
         }));
         self.events.push(DriverEvent::Link(match self.state() {
@@ -793,7 +792,7 @@ impl Driver for Lpc {
         DriverCapabilities::grid()
     }
 
-    fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
+    fn on_bytes(&mut self, bytes: &[u8], now: Now) -> Result<(), DriverError> {
         let datagram: eebus::model::Datagram = serde_json::from_slice(bytes)
             .map_err(|e| DriverError::Malformed(format!("not a SPINE datagram: {e}")))?;
         let elapsed = self.clock.advance(now);
@@ -822,7 +821,7 @@ impl Driver for Lpc {
     /// clock a silent one does, and a reconnect inside it costs the household
     /// nothing. A driver that forced the failsafe on a TCP reset would restrain
     /// a house for a WLAN glitch.
-    fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
+    fn on_link(&mut self, state: LinkState, now: Now) {
         let elapsed = self.clock.advance(now);
         match state {
             LinkState::Up => {
@@ -848,14 +847,14 @@ impl Driver for Lpc {
         self.drain(now);
     }
 
-    fn on_timeout(&mut self, now: OffsetDateTime) {
+    fn on_timeout(&mut self, now: Now) {
         Lpc::on_timeout(self, now);
     }
 
     fn command(
         &mut self,
         command: &ems_core::setpoint::Command,
-        _now: OffsetDateTime,
+        _now: Now,
     ) -> Result<(), DriverError> {
         // Not an omission: a household does not command its own reduction. The
         // Controllable System is the side that is *told*.
@@ -882,7 +881,7 @@ impl Driver for Lpc {
         }
     }
 
-    fn poll_deadline(&self) -> Option<OffsetDateTime> {
+    fn poll_deadline(&self) -> Option<Steady> {
         Lpc::deadline(self)
     }
 }
@@ -985,12 +984,12 @@ mod tests {
             // six kilowatts nobody asked it to.
             Power::from_kw(10.5),
             StdDuration::from_hours(2),
-            START,
+            at(0),
         )
     }
 
-    fn at(seconds: i64) -> OffsetDateTime {
-        START + time::Duration::seconds(seconds)
+    fn at(seconds: i64) -> Now {
+        Now::simulated(START) + time::Duration::seconds(seconds)
     }
 
     fn limits(driver: &mut Lpc) -> Vec<GridLimit> {
@@ -1021,28 +1020,51 @@ mod tests {
         }
     }
 
+    /// The moment after the clock was set by `by`.
+    fn set(now: Now, by: time::Duration) -> Now {
+        Now {
+            wall: now.wall + by,
+            ..now
+        }
+    }
+
+    const JUMPS: [time::Duration; 2] = [time::Duration::hours(-3), time::Duration::hours(3)];
+
     #[test]
-    fn a_clock_set_back_delays_neither_the_failsafe_nor_the_end_of_a_limit() {
-        let hour = time::Duration::hours(1);
-        let mut driver = lpc();
-        driver.on_heartbeat(at(0));
-        let mut write = LimitWrite::active(4_200.0);
-        write.duration = Some(StdDuration::from_mins(30));
-        driver.on_limit(&write, at(1));
-        // The transport wakes the driver at least once a second.
-        (2..=10).for_each(|second| driver.on_timeout(at(second)));
+    fn a_clock_that_was_set_leaves_a_limit_and_the_heartbeat_check_alone() {
+        for jump in JUMPS {
+            let mut driver = lpc();
+            driver.on_heartbeat(at(0));
+            let mut write = LimitWrite::active(4_200.0);
+            write.duration = Some(StdDuration::from_mins(30));
+            driver.on_limit(&write, at(1));
 
-        (11..=115).for_each(|second| driver.on_timeout(at(second) - hour));
-        assert_eq!(driver.state(), LpcState::Limited);
-        let late = driver.limit_ends_at().unwrap() - (at(1_801) - hour);
-        assert_eq!(
-            late,
-            time::Duration::seconds(1),
-            "the one tick it was set in"
-        );
+            driver.on_timeout(set(at(119), jump));
+            assert_eq!(driver.state(), LpcState::Limited);
+            assert_eq!(driver.limit_ends_at(), Some(at(1_801).wall + jump));
+            driver.on_timeout(set(at(121), jump));
+            assert_eq!(driver.state(), LpcState::Failsafe);
+        }
+    }
 
-        (116..=122).for_each(|second| driver.on_timeout(at(second) - hour));
-        assert_eq!(driver.state(), LpcState::Failsafe);
+    #[test]
+    fn a_clock_that_was_set_ends_no_failsafe() {
+        for jump in JUMPS {
+            let mut driver = lpc();
+            driver.on_heartbeat(at(0));
+            driver.on_limit(&LimitWrite::active(4_200.0), at(1));
+            driver.on_timeout(at(121));
+            assert_eq!(driver.state(), LpcState::Failsafe);
+            let end = 121 + 2 * 3_600;
+
+            driver.on_timeout(set(at(122), jump));
+            assert_eq!(driver.ceiling(), Some(Power::from_kw(10.5)));
+            assert_eq!(driver.limit_ends_at(), Some(at(end).wall + jump));
+            driver.on_timeout(set(at(end - 1), jump));
+            assert_eq!(driver.state(), LpcState::Failsafe);
+            driver.on_timeout(set(at(end + 1), jump));
+            assert_eq!(driver.state(), LpcState::UnlimitedAutonomous);
+        }
     }
 
     #[test]
@@ -1079,7 +1101,7 @@ mod tests {
         assert_eq!(driver.last_lpc_heartbeat(), None);
         driver.on_heartbeat(at(12));
         driver.on_timeout(at(120));
-        assert_eq!(driver.last_lpc_heartbeat(), Some(at(12)));
+        assert_eq!(driver.last_lpc_heartbeat(), Some(at(12).wall));
     }
 
     #[test]
@@ -1100,10 +1122,10 @@ mod tests {
 
         let asset = AssetId::new("waermepumpe").expect("a valid identifier");
         let identity = SpineIdentity::default();
-        let tank = crate::eebus_dhw::DhwTank::new(asset.clone(), START, &identity)
+        let tank = crate::eebus_dhw::DhwTank::new(asset.clone(), at(0), &identity)
             .expect("the default identity is a valid device address");
         let pump =
-            crate::eebus_heat_pump::HeatPump::new(asset, START, &identity, Power::from_kw(4.2))
+            crate::eebus_heat_pump::HeatPump::new(asset, at(0), &identity, Power::from_kw(4.2))
                 .expect("the default identity is a valid device address");
 
         // Every use case a driver consumes, beside what it claims about silence.
@@ -1148,7 +1170,7 @@ mod tests {
     fn a_peer_that_says_when_it_measured_is_believed() {
         use eebus::model::AbsoluteOrRelativeTime;
 
-        let arrived = at(3_600);
+        let arrived = at(3_600).wall;
         // A span is an age: `PT30S` is "half a minute ago".
         assert_eq!(
             taken_at(
@@ -1185,7 +1207,7 @@ mod tests {
         // `Measurement::at` is what the guard ages a reading by, so believing a
         // wrong clock is a reading refused for ever — or, the other way, one
         // trusted for ever.
-        let arrived = at(7_200);
+        let arrived = at(7_200).wall;
         for wrong in ["1970-01-01T00:00:00Z", "2099-01-01T00:00:00Z", "not a time"] {
             assert_eq!(
                 taken_at(Some(&AbsoluteOrRelativeTime(wrong.to_owned())), arrived),
@@ -1208,7 +1230,7 @@ mod tests {
         // conformant peer, and from the outside that looks exactly like a peer
         // that sent no timestamp at all — which is the same answer for the wrong
         // reason, right up until the day the peer sends one with a zone.
-        let arrived = at(7_200);
+        let arrived = at(7_200).wall;
         let bare = AbsoluteOrRelativeTime("2026-01-15T02:00:00".to_owned());
         assert!(bare.is_absolute(), "it is the absolute half of the union");
         assert_eq!(taken_at(Some(&bare), arrived), arrived);

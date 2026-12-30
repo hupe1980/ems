@@ -99,15 +99,25 @@ async fn a_reduction_reaches_a_receiver_signed_and_nothing_else_does() {
     assert!(created.secret.starts_with("whsec_"));
 
     let reduction = Occurrence::from(Event::ReductionBegan);
-    hooks.emit(&[(reduction, None)], &reduced_home(), now).await;
     hooks
-        .emit(&[(Event::GoalTight.into(), None)], &reduced_home(), now)
+        .emit(
+            &[(reduction, None)],
+            &reduced_home(),
+            ems_drv::Now::simulated(now),
+        )
+        .await;
+    hooks
+        .emit(
+            &[(Event::GoalTight.into(), None)],
+            &reduced_home(),
+            ems_drv::Now::simulated(now),
+        )
         .await; // not asked for
     hooks
         .emit(
             &[(Event::ReductionEnded.into(), None)],
             &serde_json::json!({}),
-            now,
+            ems_drv::Now::simulated(now),
         )
         .await;
     hooks.deliver_due(now).await;
@@ -172,7 +182,7 @@ async fn a_receiver_that_fails_gets_the_same_event_again_later() {
         .emit(
             &[(Event::ReductionBegan.into(), None)],
             &reduced_home(),
-            now,
+            ems_drv::Now::simulated(now),
         )
         .await;
     hooks.deliver_due(now).await;
@@ -329,7 +339,7 @@ async fn a_revoke_during_a_slow_delivery_holds() {
         .emit(
             &[(Event::ReductionBegan.into(), None)],
             &reduced_home(),
-            now,
+            ems_drv::Now::simulated(now),
         )
         .await;
     let pass = {
@@ -366,7 +376,9 @@ async fn export_limit_lost_device_and_failsafe_exit_each_arrive_once() {
     let baseline = serde_json::json!({"reduction":{"failsafe":true}, "devices":[]});
     let observed = serde_json::json!({"devices":[{"id":"ev","notice":"silent","last_seen":last}], "feed_in_limit_w":0.0});
     for snapshot in [&baseline, &observed, &observed] {
-        hooks.emit(&[], snapshot, now).await;
+        hooks
+            .emit(&[], snapshot, ems_drv::Now::simulated(now))
+            .await;
     }
     hooks.deliver_due(now).await;
     let events: Vec<serde_json::Value> = received
@@ -459,7 +471,7 @@ async fn a_restart_drops_expired_deliveries_and_a_reset_erases_the_subscription(
         .emit(
             &[(Event::ReductionBegan.into(), None)],
             &reduced_home(),
-            now,
+            ems_drv::Now::simulated(now),
         )
         .await;
     let later = now + time::Duration::hours(25);
@@ -493,7 +505,7 @@ async fn a_restart_drops_expired_deliveries_and_a_reset_erases_the_subscription(
         .emit(
             &[(Event::ReductionEnded.into(), None)],
             &serde_json::json!({}),
-            later,
+            ems_drv::Now::simulated(later),
         )
         .await;
     assert_eq!(restarted.list().await.unwrap()[0].owed, 1);
@@ -579,13 +591,17 @@ async fn only_the_affected_asset_gets_its_goal_or_deviation() {
         "devices":[{"id":"wallbox","kind":"car","commanded_w":3400,"measured_w":0}],
         "goal":[{"target_soc":0.8,"by_minute":420},{"verdict":"feasible"}]
     });
-    let _ = detector.changes(&Signals::of(&home), now);
+    let _ = detector.changes(&Signals::of(&home), ems_drv::Now::simulated(now).steady);
     home["goal"][1] = serde_json::json!({"verdict":"impossible","reachable_soc":0.61});
     home["devices"][0]["notice"] = serde_json::json!("disobedient");
     for minutes in [1, 12, 13] {
         let time = now + time::Duration::minutes(minutes);
         hooks
-            .emit(&detector.changes(&Signals::of(&home), time), &home, time)
+            .emit(
+                &detector.changes(&Signals::of(&home), ems_drv::Now::simulated(time).steady),
+                &home,
+                ems_drv::Now::simulated(time),
+            )
             .await;
     }
     hooks.deliver_due(now + time::Duration::minutes(13)).await;
@@ -632,7 +648,7 @@ async fn a_receiver_that_never_answers_does_not_hold_up_the_next_one() {
         .emit(
             &[(Event::ReductionBegan.into(), None)],
             &reduced_home(),
-            now,
+            ems_drv::Now::simulated(now),
         )
         .await;
 

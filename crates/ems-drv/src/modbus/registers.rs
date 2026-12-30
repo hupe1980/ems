@@ -14,14 +14,14 @@
 
 use ems_core::prelude::{AssetId, Soc};
 use ems_core::setpoint::Command;
-use time::{Duration, OffsetDateTime};
+use time::Duration;
 
 use super::Cadence;
 use super::frame::{self, Request, Response, ResponseBody};
 use super::map::{Answers, Reading};
 pub use super::map::{Check, Direction, Field, Map, Order, Point, Read, Word};
 use crate::event::{CommandOutcome, VehiclePresence};
-use crate::{Driver, DriverCapabilities, DriverError, DriverEvent, LinkState};
+use crate::{Driver, DriverCapabilities, DriverError, DriverEvent, LinkState, Now, Steady};
 
 /// A register a declared command may write, and the only values it may take.
 ///
@@ -160,9 +160,7 @@ pub struct Registers {
     wire: frame::Wire,
     outbox: Vec<Request>,
     /// The outstanding read and when it was asked.
-    pending: Option<(u16, OffsetDateTime)>,
-    /// That request already got a fresh deadline after a clock step.
-    rebased: bool,
+    pending: Option<(u16, Steady)>,
     /// Transactions of writes still waiting for their answer.
     ///
     /// Kept so that a device **refusing** a write is reported rather than
@@ -176,13 +174,13 @@ pub struct Registers {
     empty: bool,
     next_transaction: u16,
     events: Vec<DriverEvent>,
-    due: Option<OffsetDateTime>,
+    due: Option<Steady>,
 }
 
 /// One pass over the device.
 #[derive(Debug)]
 struct Round {
-    at: OffsetDateTime,
+    began: Now,
     reads: Vec<Read>,
     /// How many of `reads` are done.
     done: usize,
@@ -228,7 +226,6 @@ impl Registers {
             wire: frame::Wire::default(),
             outbox: Vec::new(),
             pending: None,
-            rebased: false,
             round: None,
             empty: false,
             next_transaction: 1,
@@ -267,7 +264,7 @@ impl Registers {
     /// crosses an unimplemented register with an exception, and the reply
     /// carries no way to say which register was the problem, so one bad number
     /// in the file would silently cost every point that shares its block.
-    fn ask(&mut self, now: OffsetDateTime) -> bool {
+    fn ask(&mut self, now: Now) -> bool {
         while let Some(read) = self
             .round
             .as_ref()
@@ -278,8 +275,7 @@ impl Registers {
                 Request::read(transaction, self.unit, read.space, read.address, read.count)
             {
                 self.outbox.push(request);
-                self.pending = Some((transaction, now));
-                self.rebased = false;
+                self.pending = Some((transaction, now.steady));
                 return true;
             }
             // A read the protocol cannot carry is one the device never answers.
@@ -292,13 +288,13 @@ impl Registers {
 
     /// Start a fresh round: what the device is, where that is still to be
     /// settled, and its values otherwise.
-    fn poll(&mut self, now: OffsetDateTime) {
+    fn poll(&mut self, now: Now) {
         let reads = match &self.check {
             Some(check) if !self.checked => check.reads(),
             _ => self.map.reads(),
         };
         self.round = Some(Round {
-            at: now,
+            began: now,
             reads,
             done: 0,
             answers: Answers::new(),
@@ -316,7 +312,7 @@ impl Registers {
     }
 
     /// Every read of the round is answered.
-    fn finish(&mut self, now: OffsetDateTime) -> Result<(), DriverError> {
+    fn finish(&mut self, now: Now) -> Result<(), DriverError> {
         let Some(round) = self.round.take() else {
             return Ok(());
         };
@@ -327,11 +323,11 @@ impl Registers {
                 let stated = check.stated(&round.answers);
                 self.set_link(LinkState::Stale);
                 if stated {
-                    self.due = Some(now + ASK_AGAIN);
+                    self.due = Some(now.steady + ASK_AGAIN);
                     return Err(DriverError::Refused(why));
                 }
                 // Asked again like any other poll, and said once.
-                self.due = Some(now + self.cadence.poll);
+                self.due = Some(now.steady + self.cadence.poll);
                 let news = !self.empty;
                 self.empty = true;
                 return if news {
@@ -344,8 +340,8 @@ impl Registers {
             self.poll(now);
             return Ok(());
         }
-        self.due = Some(now + self.cadence.poll);
-        let reading = self.map.fold(&round.answers, round.at);
+        self.due = Some(now.steady + self.cadence.poll);
+        let reading = self.map.fold(&round.answers, now.recall(round.began));
         // A device that answers and says nothing has not been heard. Reported
         // as a measurement it would look alive on every screen.
         let empty = reading.is_empty();
@@ -377,7 +373,7 @@ impl Registers {
     }
 
     /// Take one answer and ask for the next point, or publish the round.
-    fn absorb(&mut self, response: &Response, now: OffsetDateTime) -> Result<(), DriverError> {
+    fn absorb(&mut self, response: &Response, now: Now) -> Result<(), DriverError> {
         // A write's answer first, because it is the one that arrives with no
         // read outstanding and would otherwise fall through every branch below.
         if response.unit != self.unit {
@@ -408,7 +404,7 @@ impl Registers {
             self.events.push(DriverEvent::Command(CommandOutcome {
                 accepted,
                 confirmed: None,
-                at: now,
+                at: now.wall,
                 detail,
             }));
             return Ok(());
@@ -455,7 +451,7 @@ impl Driver for Registers {
         caps
     }
 
-    fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
+    fn on_bytes(&mut self, bytes: &[u8], now: Now) -> Result<(), DriverError> {
         match self.wire.receive(bytes) {
             Ok(answers) => {
                 let mut result = Ok(());
@@ -471,13 +467,13 @@ impl Driver for Registers {
                 // offset.
                 self.pending = None;
                 self.round = None;
-                self.due = Some(now + self.cadence.poll);
+                self.due = Some(now.steady + self.cadence.poll);
                 Err(DriverError::Malformed(error.to_string()))
             }
         }
     }
 
-    fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
+    fn on_link(&mut self, state: LinkState, now: Now) {
         self.wire.reset();
         self.outbox.clear();
         // A write whose answer was on the socket that dropped was never
@@ -498,33 +494,13 @@ impl Driver for Registers {
         }
     }
 
-    fn on_timeout(&mut self, now: OffsetDateTime) {
+    fn on_timeout(&mut self, now: Now) {
         // A request that was never answered. The round is abandoned rather than
         // published half-filled: a measurement carrying the two points that did
         // arrive and not the third reads downstream as a device that has stopped
         // reporting the third, which is a different fault from a slow one.
-        // See `stepped_back`: a step back must not leave a request that never
-        // expires or a poll that is an hour away.
-        let interval = if self.check.is_some() && !self.checked {
-            self.cadence.poll.max(ASK_AGAIN)
-        } else {
-            self.cadence.poll
-        };
-        if self
-            .due
-            .is_some_and(|due| super::stepped_back(due, now, interval))
-        {
-            self.due = Some(now);
-        }
-        if let Some((_, sent)) = &mut self.pending
-            && !self.rebased
-            && super::leapt_forward(*sent, now, self.cadence.timeout)
-        {
-            *sent = now;
-            self.rebased = true;
-        }
         if let Some((_, sent)) = self.pending
-            && (now - sent >= self.cadence.timeout || sent > now)
+            && now.steady - sent >= self.cadence.timeout
         {
             self.pending = None;
             self.round = None;
@@ -532,19 +508,19 @@ impl Driver for Registers {
             if self.link == LinkState::Up {
                 self.set_link(LinkState::Stale);
             }
-            self.due = Some(now + self.cadence.poll);
+            self.due = Some(now.steady + self.cadence.poll);
         }
         // Stale is a device to ask again, not one to give up: the connection is
         // still there, and nothing but the next answer ends the silence.
         if self.pending.is_none()
-            && self.due.is_some_and(|due| now >= due)
+            && self.due.is_some_and(|due| now.steady >= due)
             && matches!(self.link, LinkState::Up | LinkState::Stale)
         {
             self.poll(now);
         }
     }
 
-    fn command(&mut self, command: &Command, _: OffsetDateTime) -> Result<(), DriverError> {
+    fn command(&mut self, command: &Command, _: Now) -> Result<(), DriverError> {
         let Some((register, value)) = self
             .writes
             .iter()
@@ -583,7 +559,7 @@ impl Driver for Registers {
         }
     }
 
-    fn poll_deadline(&self) -> Option<OffsetDateTime> {
+    fn poll_deadline(&self) -> Option<Steady> {
         match self.pending {
             Some((_, sent)) => Some(sent + self.cadence.timeout),
             None => self.due,
@@ -597,12 +573,12 @@ mod tests {
     use super::*;
     use crate::Measurement;
     use ems_core::prelude::{Power, ThermalMode};
-    use time::macros::datetime;
+    use time::{OffsetDateTime, macros::datetime};
 
     const START: OffsetDateTime = datetime!(2026-01-15 08:00:00 UTC);
 
-    fn at(seconds: i64) -> OffsetDateTime {
-        START + time::Duration::seconds(seconds)
+    fn at(seconds: i64) -> Now {
+        Now::simulated(START) + time::Duration::seconds(seconds)
     }
 
     fn asset() -> AssetId {
@@ -690,42 +666,6 @@ mod tests {
         let m = measurements(&mut d).pop().expect("the round completed");
         assert_eq!(m.temperature_c, Some(21.3), "tenths of a kelvin, scaled");
         assert_eq!(m.power, Some(Power::from_kw(1.8)));
-    }
-
-    #[test]
-    fn a_clock_that_steps_back_neither_stalls_a_request_nor_the_next_poll() {
-        // A request goes out at 12:00:00 and the clock is then corrected an hour
-        // back. Before, `now − sent` was negative for an hour: the request never
-        // expired and the link stayed Up while the device said nothing.
-        let mut d = driver();
-        d.on_link(LinkState::Up, at(0));
-        assert!(d.poll_transmit().is_some(), "the first read went out");
-        d.on_timeout(at(-3600));
-        assert!(
-            std::iter::from_fn(|| d.poll_event())
-                .any(|e| matches!(e, DriverEvent::Link(LinkState::Stale))),
-            "the unanswered request expired at the step"
-        );
-        // …and the next poll is one interval from the corrected clock, not an
-        // hour and one interval.
-        let deadline = d.poll_deadline().expect("a deadline");
-        assert!(
-            deadline <= at(-3600) + Cadence::default().poll,
-            "{deadline}"
-        );
-    }
-
-    #[test]
-    fn a_clock_that_steps_forward_gives_a_request_one_fresh_deadline() {
-        let mut d = driver();
-        d.on_link(LinkState::Up, at(0));
-        assert!(d.poll_transmit().is_some(), "the first read went out");
-        d.on_timeout(at(3600));
-        assert_eq!(d.link, LinkState::Up, "not silent: the clock moved");
-        let deadline = d.poll_deadline().expect("a fresh deadline");
-        assert_eq!(deadline, at(3600) + Cadence::default().timeout);
-        d.on_timeout(deadline);
-        assert_eq!(d.link, LinkState::Stale);
     }
 
     #[test]

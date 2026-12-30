@@ -177,14 +177,14 @@ impl ems_drv::Driver for Reporting {
     fn capabilities(&self) -> ems_drv::DriverCapabilities {
         ems_drv::DriverCapabilities::device()
     }
-    fn on_bytes(&mut self, _: &[u8], _: time::OffsetDateTime) -> Result<(), ems_drv::DriverError> {
+    fn on_bytes(&mut self, _: &[u8], _: ems_drv::Now) -> Result<(), ems_drv::DriverError> {
         Ok(())
     }
-    fn on_timeout(&mut self, _: time::OffsetDateTime) {}
+    fn on_timeout(&mut self, _: ems_drv::Now) {}
     fn command(
         &mut self,
         _: &ems_core::setpoint::Command,
-        _: time::OffsetDateTime,
+        _: ems_drv::Now,
     ) -> Result<(), ems_drv::DriverError> {
         Ok(())
     }
@@ -198,7 +198,7 @@ impl ems_drv::Driver for Reporting {
     fn poll_transmit(&mut self) -> Option<Vec<u8>> {
         None
     }
-    fn poll_deadline(&self) -> Option<time::OffsetDateTime> {
+    fn poll_deadline(&self) -> Option<ems_drv::Steady> {
         None
     }
 }

@@ -365,7 +365,7 @@ async fn a_manager_connects_selects_a_control_type_and_instructs_the_battery() {
 
     // Nothing is being asked of the household yet, and the box says so.
     assert!(
-        cem.active(time::OffsetDateTime::now_utc()).await.is_empty(),
+        cem.active(hemsd::clock::now()).await.is_empty(),
         "a session that has selected a control type has not yet instructed anything"
     );
 
@@ -393,7 +393,7 @@ async fn a_manager_connects_selects_a_control_type_and_instructs_the_battery() {
     // "I will do it" is about the household.
     let accepted = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let held = cem.active(time::OffsetDateTime::now_utc()).await;
+            let held = cem.active(hemsd::clock::now()).await;
             if let Some(request) = held.get(&battery) {
                 return *request;
             }
@@ -418,7 +418,7 @@ async fn a_manager_connects_selects_a_control_type_and_instructs_the_battery() {
          hold this household for as long as the box runs"
     );
 
-    let status = cem.status(time::OffsetDateTime::now_utc()).await;
+    let status = cem.status(hemsd::clock::now()).await;
     assert_eq!(status.connected, vec![battery.to_string()]);
     assert_eq!(status.instructing, vec![battery.to_string()]);
     assert_eq!(status.refused, 0, "nothing here was refused");
@@ -462,7 +462,7 @@ async fn an_instruction_for_an_actuator_nobody_described_is_refused_and_counted(
 
     let refused = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let status = cem.status(time::OffsetDateTime::now_utc()).await;
+            let status = cem.status(hemsd::clock::now()).await;
             if status.refused > 0 {
                 return status;
             }
@@ -474,7 +474,7 @@ async fn an_instruction_for_an_actuator_nobody_described_is_refused_and_counted(
 
     assert_eq!(refused.refused, 1);
     assert!(
-        cem.active(time::OffsetDateTime::now_utc()).await.is_empty(),
+        cem.active(hemsd::clock::now()).await.is_empty(),
         "and nothing the household does changed because of it"
     );
 }
@@ -550,11 +550,7 @@ async fn a_manager_is_told_when_the_grid_overrides_its_instruction() {
     // Wait until the box has taken it, then let the guard take it back — which
     // is what the control loop does on the tick a § 14a ceiling arrives.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !cem
-            .active(time::OffsetDateTime::now_utc())
-            .await
-            .contains_key(&battery)
-        {
+        while !cem.active(hemsd::clock::now()).await.contains_key(&battery) {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -587,16 +583,14 @@ async fn a_manager_is_told_when_the_grid_overrides_its_instruction() {
     );
 
     assert!(
-        !cem.active(time::OffsetDateTime::now_utc())
-            .await
-            .contains_key(&battery),
+        !cem.active(hemsd::clock::now()).await.contains_key(&battery),
         "an aborted instruction cannot resume when the restriction ends"
     );
 
     // Once, not once a second: a reduction lasts minutes and a status update on
     // every report tick would be a Resource Manager shouting.
     assert!(
-        cem.status(time::OffsetDateTime::now_utc())
+        cem.status(hemsd::clock::now())
             .await
             .overridden
             .contains_key(&battery.to_string()),
@@ -1006,9 +1000,7 @@ async fn an_instruction_for_later_does_not_move_the_household_now() {
     );
     manager.settle().await;
     assert!(
-        !cem.active(time::OffsetDateTime::now_utc())
-            .await
-            .contains_key(&battery),
+        !cem.active(hemsd::clock::now()).await.contains_key(&battery),
         "an instruction two hours out must not be in the map the arbiter reads"
     );
     manager.assert_clean();
@@ -1043,11 +1035,7 @@ async fn a_manager_that_stops_driving_stops_being_obeyed() {
         .expect("the instruction to go out");
     manager.settle().await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !cem
-            .active(time::OffsetDateTime::now_utc())
-            .await
-            .contains_key(&battery)
-        {
+        while !cem.active(hemsd::clock::now()).await.contains_key(&battery) {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -1062,7 +1050,7 @@ async fn a_manager_that_stops_driving_stops_being_obeyed() {
 
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let status = cem.status(time::OffsetDateTime::now_utc()).await;
+            let status = cem.status(hemsd::clock::now()).await;
             if status.connected.is_empty() && status.instructing.is_empty() {
                 return;
             }

@@ -20,10 +20,11 @@ use eebus::usecases::hvac::{cdsf, mdt};
 use eebus::usecases::limitation;
 use eebus::usecases::monitoring::{MonitoringApplianceActor, MonitoringEvent, UnitId};
 use ems_core::prelude::{AssetId, Measurement};
-use time::OffsetDateTime;
 
+use crate::eebus_clock::Elapsed;
 use crate::{
-    Driver, DriverCapabilities, DriverError, DriverEvent, LinkState, eebus::SpineIdentity,
+    Driver, DriverCapabilities, DriverError, DriverEvent, LinkState, Now, Steady,
+    eebus::SpineIdentity,
 };
 
 /// The entity and feature this appliance reads from.
@@ -66,7 +67,7 @@ pub struct DhwTank {
     /// The last temperature reported upwards, so an unchanged reading is not
     /// re-emitted on every notification.
     last: Option<f64>,
-    started_at: OffsetDateTime,
+    clock: Elapsed,
     link: LinkState,
     events: Vec<DriverEvent>,
 }
@@ -79,7 +80,7 @@ impl DhwTank {
     /// device address.
     pub fn new(
         asset: AssetId,
-        started_at: OffsetDateTime,
+        started_at: Now,
         identity: &SpineIdentity,
     ) -> Result<Self, DriverError> {
         let mut device = LocalDevice::new(
@@ -111,15 +112,10 @@ impl DhwTank {
             function: cdsf::reader(),
             monitor: MonitoringApplianceActor::new(client),
             last: None,
-            started_at,
+            clock: Elapsed::starting(started_at),
             link: LinkState::Down,
             events: Vec::new(),
         })
-    }
-
-    /// `eebus`'s monotonic clock, from a wall-clock instant.
-    fn since_start(&self, now: OffsetDateTime) -> StdDuration {
-        StdDuration::try_from(now - self.started_at).unwrap_or(StdDuration::ZERO)
     }
 
     /// This device's one client feature.
@@ -140,13 +136,13 @@ impl DhwTank {
     }
 
     /// Fold everything the engine produced, and read the tank out of it.
-    fn consume(&mut self, elapsed: StdDuration, now: OffsetDateTime) {
+    fn consume(&mut self, elapsed: StdDuration, now: Now) {
         while let Some(event) = self.engine.poll_event() {
             self.follow(&event, elapsed, now);
         }
     }
 
-    fn follow(&mut self, event: &SpineEvent, elapsed: StdDuration, now: OffsetDateTime) {
+    fn follow(&mut self, event: &SpineEvent, elapsed: StdDuration, now: Now) {
         match event {
             // Retried until it succeeds, because a circuit may gain the use case
             // later — a heat pump whose firmware is updated, or one that only
@@ -227,7 +223,7 @@ impl DhwTank {
                 // the value was observed at the device", and until MDT carried a
                 // timestamp every driver here could only fill it with the moment
                 // the value arrived.
-                let mut measurement = Measurement::at(crate::eebus::taken_at(stamp, now));
+                let mut measurement = Measurement::at(crate::eebus::taken_at(stamp, now.wall));
                 measurement.temperature_c = Some(degrees);
                 self.events.push(DriverEvent::Measured(measurement));
             }
@@ -278,7 +274,7 @@ impl DhwTank {
     }
 
     /// Ask the circuit to start or stop its one-time hot-water loading.
-    fn overrun(&mut self, on: bool, now: OffsetDateTime) -> Result<(), DriverError> {
+    fn overrun(&mut self, on: bool, now: Now) -> Result<(), DriverError> {
         let Some(server) = self.hvac.clone() else {
             return Err(DriverError::Unsupported(
                 "this circuit has not said it can be asked to heat".into(),
@@ -309,7 +305,7 @@ impl DhwTank {
             ))
         })?;
         let client = self.client();
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         // Partial, so the write names the overrun it addresses and leaves every
         // other entry of a list function alone.
         self.engine.write(&server, &client, data, true, elapsed);
@@ -329,16 +325,16 @@ impl Driver for DhwTank {
         DriverCapabilities::device().on_change()
     }
 
-    fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
+    fn on_bytes(&mut self, bytes: &[u8], now: Now) -> Result<(), DriverError> {
         let datagram: eebus::model::Datagram = serde_json::from_slice(bytes)
             .map_err(|e| DriverError::Malformed(format!("not a SPINE datagram: {e}")))?;
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         self.engine.handle_datagram(&datagram, elapsed);
         self.consume(elapsed, now);
         Ok(())
     }
 
-    fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
+    fn on_link(&mut self, state: LinkState, now: Now) {
         // A session's facts go with the session: the circuit's own identifiers
         // are what a write is addressed by, and a reconnection may be to a
         // device that publishes different ones.
@@ -369,14 +365,14 @@ impl Driver for DhwTank {
             self.events.push(DriverEvent::Link(state));
         }
         if state == LinkState::Up {
-            let elapsed = self.since_start(now);
+            let elapsed = self.clock.advance(now);
             self.discover(elapsed);
             self.consume(elapsed, now);
         }
     }
 
-    fn on_timeout(&mut self, now: OffsetDateTime) {
-        let elapsed = self.since_start(now);
+    fn on_timeout(&mut self, now: Now) {
+        let elapsed = self.clock.advance(now);
         self.engine.handle_timeout(elapsed);
         self.consume(elapsed, now);
     }
@@ -396,7 +392,7 @@ impl Driver for DhwTank {
     fn command(
         &mut self,
         command: &ems_core::setpoint::Command,
-        now: OffsetDateTime,
+        now: Now,
     ) -> Result<(), DriverError> {
         match command {
             ems_core::setpoint::Command::OnOff(on) => self.overrun(*on, now),
@@ -417,10 +413,7 @@ impl Driver for DhwTank {
         serde_json::to_vec(&datagram).ok()
     }
 
-    fn poll_deadline(&self) -> Option<OffsetDateTime> {
-        let soonest = self.engine.poll_timeout()?;
-        time::Duration::try_from(soonest)
-            .ok()
-            .map(|d| self.started_at + d)
+    fn poll_deadline(&self) -> Option<Steady> {
+        Some(self.clock.steady(self.engine.poll_timeout()?))
     }
 }

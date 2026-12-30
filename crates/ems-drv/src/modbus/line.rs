@@ -16,7 +16,9 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use time::{Duration, OffsetDateTime};
+use time::Duration;
+
+use crate::Steady;
 
 use super::frame::{FrameError, function};
 use modbus_kit::tcp;
@@ -44,7 +46,7 @@ pub struct Line<K> {
     queue: VecDeque<(K, Vec<u8>)>,
     sent: VecDeque<Sent<K>>,
     /// The line waits for the last of `sent` until then.
-    held: Option<(OffsetDateTime, Duration)>,
+    held: Option<Steady>,
     /// Units that left their last request unanswered.
     silent: BTreeSet<u8>,
     inbox: Vec<u8>,
@@ -107,10 +109,9 @@ impl<K: Copy + PartialEq> Line<K> {
     }
 
     /// The next frame to send, where the line is free.
-    pub fn transmit(&mut self, now: OffsetDateTime) -> Option<Vec<u8>> {
-        if let Some((since, hold)) = self.held {
-            // A clock that stepped back would hold the line until it caught up.
-            if since <= now && now - since < hold {
+    pub fn transmit(&mut self, now: Steady) -> Option<Vec<u8>> {
+        if let Some(until) = self.held {
+            if now < until {
                 return None;
             }
             self.held = None;
@@ -141,7 +142,7 @@ impl<K: Copy + PartialEq> Line<K> {
         } else {
             HOLD
         };
-        self.held = Some((now, hold));
+        self.held = Some(now + hold);
         Some(frame)
     }
 
@@ -187,9 +188,8 @@ impl<K: Copy + PartialEq> Line<K> {
 
     /// When the line is free again without an answer, where something waits.
     #[must_use]
-    pub fn deadline(&self) -> Option<OffsetDateTime> {
-        let (since, hold) = self.held?;
-        (!self.queue.is_empty()).then(|| since + hold)
+    pub fn deadline(&self) -> Option<Steady> {
+        self.held.filter(|_| !self.queue.is_empty())
     }
 }
 
@@ -198,7 +198,7 @@ mod tests {
     use super::super::frame::{Request, Space};
     use super::*;
 
-    const T: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
+    const T: Steady = crate::Now::simulated(time::OffsetDateTime::UNIX_EPOCH).steady;
 
     fn read(transaction: u16, unit: u8, address: u16) -> Vec<u8> {
         Request::read(transaction, unit, Space::Holding, address, 1)
@@ -283,15 +283,6 @@ mod tests {
         line.push('a', read(2, 1, 20));
         line.push('b', read(1, 1, 30));
         assert_eq!(line.transmit(T).unwrap()[9], 20);
-    }
-
-    #[test]
-    fn a_clock_that_steps_back_does_not_hold_the_line() {
-        let mut line = Line::new();
-        line.push('a', read(1, 1, 10));
-        line.transmit(T).unwrap();
-        line.push('b', read(1, 1, 10));
-        assert!(line.transmit(T - Duration::hours(1)).is_some());
     }
 
     #[test]

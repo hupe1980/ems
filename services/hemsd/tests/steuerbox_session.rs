@@ -53,7 +53,7 @@ fn household() -> (Arc<Mutex<Registry>>, DriverId, AssetId, hemsd::Household) {
                 // The household's own § 14a minimum, not a vendor default.
                 Power::from_kw(10.5),
                 std::time::Duration::from_secs(2 * 3600),
-                time::OffsetDateTime::now_utc(),
+                hemsd::clock::now(),
             )),
             &household.site,
         )
@@ -223,7 +223,7 @@ async fn a_steuerbox_over_tls_reduces_a_running_household() {
         let ceiling = registry
             .lock()
             .await
-            .observe(None, time::OffsetDateTime::now_utc())
+            .observe(None, hemsd::clock::now())
             .limits
             .steuve_ceiling;
         if ceiling.is_some() && ceiling != Some(Power::from_kw(10.5)) {
@@ -250,7 +250,7 @@ async fn a_steuerbox_over_tls_reduces_a_running_household() {
         !registry
             .lock()
             .await
-            .observe(None, time::OffsetDateTime::now_utc())
+            .observe(None, hemsd::clock::now())
             .limits
             .in_failsafe,
         "and it has to be recorded as the operator asking rather than as the \
@@ -338,7 +338,7 @@ async fn an_untrusted_steuerbox_completes_tls_and_is_held_short_of_the_data_phas
     let limits = registry
         .lock()
         .await
-        .observe(None, time::OffsetDateTime::now_utc())
+        .observe(None, hemsd::clock::now())
         .limits;
     assert!(
         limits.steuve_ceiling.is_none() || limits.in_failsafe,
@@ -754,7 +754,7 @@ async fn a_failsafe_the_operator_writes_survives_the_next_power_cut() {
         )],
         ..hemsd::Settings::default()
     };
-    let started = time::OffsetDateTime::now_utc();
+    let started = hemsd::clock::now();
     let restarted =
         hemsd::runtime::assemble(&settings, Some(&store), started).expect("the box comes back up");
     // One tick, because the driver comes up in `Init` and `[LPC-911]`'s failsafe
@@ -780,7 +780,7 @@ async fn a_failsafe_the_operator_writes_survives_the_next_power_cut() {
 /// The failsafe the box's own driver has reported, if any.
 async fn reported(registry: &Arc<Mutex<Registry>>) -> Option<ems_drv::Failsafe> {
     let mut guard = registry.lock().await;
-    let _ = guard.observe(None, time::OffsetDateTime::now_utc());
+    let _ = guard.observe(None, hemsd::clock::now());
     guard
         .failsafe()
         .get(&ems_drv::LimitDirection::Consumption)
@@ -895,16 +895,16 @@ impl ems_drv::Driver for Clock {
     fn capabilities(&self) -> ems_drv::DriverCapabilities {
         ems_drv::DriverCapabilities::grid()
     }
-    fn on_bytes(&mut self, _: &[u8], _: time::OffsetDateTime) -> Result<(), ems_drv::DriverError> {
+    fn on_bytes(&mut self, _: &[u8], _: ems_drv::Now) -> Result<(), ems_drv::DriverError> {
         Ok(())
     }
-    fn on_timeout(&mut self, _: time::OffsetDateTime) {
+    fn on_timeout(&mut self, _: ems_drv::Now) {
         self.woken.fetch_add(1, Ordering::Relaxed);
     }
     fn command(
         &mut self,
         _: &ems_core::prelude::Command,
-        _: time::OffsetDateTime,
+        _: ems_drv::Now,
     ) -> Result<(), ems_drv::DriverError> {
         Ok(())
     }
@@ -914,7 +914,7 @@ impl ems_drv::Driver for Clock {
     fn poll_transmit(&mut self) -> Option<Vec<u8>> {
         None
     }
-    fn poll_deadline(&self) -> Option<time::OffsetDateTime> {
+    fn poll_deadline(&self) -> Option<ems_drv::Steady> {
         None
     }
 }

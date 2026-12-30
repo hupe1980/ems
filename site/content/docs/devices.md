@@ -247,5 +247,5 @@ For example, a three-phase charger with a minimum of 6 A per phase needs about 4
 A driver declares what it measures and what it can command. One device may have separate measurement and command paths when their responsibilities do not overlap; the registry rejects conflicting ownership. `ems-drv` parses messages and emits events, and the gateway schedules reads, manages sockets and applies the site's limits.
 
 - **Freshness.** Polled devices must answer in time, while a subscription that publishes only changes may legitimately repeat a value for a long time. The registry judges freshness by each driver's semantics and its connection state. Setup tells a quiet or disconnected device apart from one that answered a command but failed verification.
-- **Clock steps.** A wall clock that steps back does not stall a Modbus driver: the request in flight counts as unanswered and the next poll is due at once.
+- **Clock corrections.** Setting the gateway's clock, forward or back, changes no § 14a failsafe, limit, poll, override or energy manager request. Drivers count on a clock that only runs forward and use calendar time only for stamps. The gateway logs the correction.
 - **Reuse.** Another program can read SunSpec devices with `ems-drv` and its own socket loop. `ems_drv::testing::FakeSunSpec` lets it prove that its adapter only reads.

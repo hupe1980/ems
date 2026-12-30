@@ -172,16 +172,14 @@ async fn preview(
         )
     })?;
     let running =
-        super::assemble(&candidate, None, time::OffsetDateTime::now_utc()).map_err(|error| {
-            match error {
-                super::StartError::Driver { .. } | super::StartError::Drivers(_) => {
-                    (StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
-                }
-                _ => refuse(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "The gateway refused this configuration.",
-                ),
+        super::assemble(&candidate, None, crate::clock::now()).map_err(|error| match error {
+            super::StartError::Driver { .. } | super::StartError::Drivers(_) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
             }
+            _ => refuse(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "The gateway refused this configuration.",
+            ),
         })?;
     let readings = live_readings(&candidate, &running, &devices).await;
     let questions = devices
@@ -233,7 +231,7 @@ async fn live_readings(
             .registry
             .lock()
             .await
-            .observe(None, time::OffsetDateTime::now_utc());
+            .observe(None, crate::clock::now());
         let mut complete = true;
         for (device, reading) in devices.iter().zip(&mut out) {
             let measured = ems_drv::AssetId::new(device.role.asset())
@@ -729,8 +727,7 @@ mod tests {
     fn meter_bootstrap_validates_without_inheriting_reference_devices_or_declarations() {
         let meter = [selected(DeviceRole::ConnectionMeter, Kind::Meter, None)];
         let config: crate::Settings = toml::from_str(&facts().block("home.redb", &meter)).unwrap();
-        let running =
-            super::super::assemble(&config, None, time::OffsetDateTime::now_utc()).unwrap();
+        let running = super::super::assemble(&config, None, crate::clock::now()).unwrap();
         assert!(running.household.pv.is_none());
         assert!(running.household.battery.is_none());
         assert!(running.household.evse.is_none());
@@ -774,7 +771,7 @@ mod tests {
         });
         let block = ask.block("home.redb", &devices);
         let config: crate::Settings = toml::from_str(&block).unwrap();
-        let running = super::super::assemble(&config, None, time::OffsetDateTime::now_utc())
+        let running = super::super::assemble(&config, None, crate::clock::now())
             .unwrap_or_else(|e| panic!("{e}\n{block}"));
         assert_eq!(block.matches("confirmed = true").count(), 1, "{block}");
         assert_eq!(config.site.para9.others_kwp, Some(12.5), "{block}");

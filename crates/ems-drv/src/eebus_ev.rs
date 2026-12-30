@@ -13,10 +13,10 @@ use eebus::usecases::emobility::{evcc, evsoc};
 use eebus::usecases::limitation;
 use eebus::usecases::monitoring::{Measurand, Quantity, Readings};
 use ems_core::prelude::AssetId;
-use time::OffsetDateTime;
 
+use crate::eebus_clock::Elapsed;
 use crate::{
-    Driver, DriverCapabilities, DriverError, DriverEvent, LinkState, VehiclePresence,
+    Driver, DriverCapabilities, DriverError, DriverEvent, LinkState, Now, Steady, VehiclePresence,
     eebus::SpineIdentity,
 };
 
@@ -55,8 +55,8 @@ pub struct EvCharger {
     /// What the car has said about its battery.
     battery: evsoc::Battery,
     /// What was last reported upwards, so an unchanged session is not re-emitted.
-    last: Option<VehiclePresence>,
-    soc_seen: Option<OffsetDateTime>,
+    last: Option<(VehiclePresence, Steady)>,
+    soc_seen: Option<Now>,
     /// When the entity tree is next re-read.
     ///
     /// A cable going in is an entity *appearing*, and there is no message for
@@ -65,8 +65,8 @@ pub struct EvCharger {
     /// NodeManagement subscriptions are not something every peer offers — so
     /// this box asks, on its own cadence, which is what makes an arrival visible
     /// on hardware that says nothing.
-    next_discovery: Option<OffsetDateTime>,
-    started_at: OffsetDateTime,
+    next_discovery: Option<Steady>,
+    clock: Elapsed,
     link: LinkState,
     events: Vec<DriverEvent>,
 }
@@ -79,7 +79,7 @@ impl EvCharger {
     /// device address.
     pub fn new(
         asset: AssetId,
-        started_at: OffsetDateTime,
+        started_at: Now,
         identity: &SpineIdentity,
     ) -> Result<Self, DriverError> {
         let mut device = LocalDevice::new(
@@ -117,14 +117,10 @@ impl EvCharger {
             last: None,
             soc_seen: None,
             next_discovery: None,
-            started_at,
+            clock: Elapsed::starting(started_at),
             link: LinkState::Down,
             events: Vec::new(),
         })
-    }
-
-    fn since_start(&self, now: OffsetDateTime) -> StdDuration {
-        StdDuration::try_from(now - self.started_at).unwrap_or(StdDuration::ZERO)
     }
 
     fn client(&self) -> eebus::model::FeatureAddress {
@@ -132,7 +128,7 @@ impl EvCharger {
     }
 
     fn discover(&mut self, elapsed: StdDuration) {
-        self.next_discovery = Some(self.started_at + elapsed + DISCOVERY_PERIOD);
+        self.next_discovery = Some(self.clock.steady(elapsed) + DISCOVERY_PERIOD);
         let source = eebus::spine::node_management(self.engine.device().address());
         let destination = eebus::spine::node_management_without_device();
         for function in [
@@ -149,13 +145,13 @@ impl EvCharger {
         }
     }
 
-    fn consume(&mut self, elapsed: StdDuration, now: OffsetDateTime) {
+    fn consume(&mut self, elapsed: StdDuration, now: Now) {
         while let Some(event) = self.engine.poll_event() {
             self.follow(&event, elapsed, now);
         }
     }
 
-    fn follow(&mut self, event: &SpineEvent, elapsed: StdDuration, now: OffsetDateTime) {
+    fn follow(&mut self, event: &SpineEvent, elapsed: StdDuration, now: Now) {
         match event {
             // The entity tree *is* the message. Re-read on every update rather
             // than once, because that is exactly what changes when a cable goes
@@ -264,7 +260,8 @@ impl EvCharger {
     }
 
     /// Say what the session is, where it has changed.
-    fn report(&mut self, connected: bool, at: OffsetDateTime) {
+    fn report(&mut self, connected: bool, now: Now) {
+        let at = self.soc_seen.unwrap_or(now);
         let presence = VehiclePresence {
             connected,
             // A percentage on the wire, a fraction here — `Soc` is `0..=1`
@@ -274,20 +271,20 @@ impl EvCharger {
                 .then_some(self.battery.state_of_charge.map(|pct| pct / 100.0))
                 .flatten(),
             capacity_wh: connected.then_some(self.battery.nominal_capacity).flatten(),
-            at: self.soc_seen.unwrap_or(at),
+            at: at.wall,
         };
         // Compared without the timestamp: a notification that repeats what is
         // already known is not news, and the registry is edge-driven.
-        let unchanged = self.last.is_some_and(|last| {
+        let unchanged = self.last.is_some_and(|(last, since)| {
             last.connected == presence.connected
                 && last.soc == presence.soc
                 && last.capacity_wh == presence.capacity_wh
-                && (presence.soc.is_none() || presence.at - last.at < DISCOVERY_PERIOD)
+                && (presence.soc.is_none() || at.steady - since < DISCOVERY_PERIOD)
         });
         if unchanged {
             return;
         }
-        self.last = Some(presence);
+        self.last = Some((presence, at.steady));
         self.events.push(DriverEvent::Vehicle(presence));
     }
 }
@@ -329,16 +326,16 @@ impl Driver for EvCharger {
         DriverCapabilities::observing()
     }
 
-    fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
+    fn on_bytes(&mut self, bytes: &[u8], now: Now) -> Result<(), DriverError> {
         let datagram: eebus::model::Datagram = serde_json::from_slice(bytes)
             .map_err(|e| DriverError::Malformed(format!("not a SPINE datagram: {e}")))?;
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         self.engine.handle_datagram(&datagram, elapsed);
         self.consume(elapsed, now);
         Ok(())
     }
 
-    fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
+    fn on_link(&mut self, state: LinkState, now: Now) {
         self.forget_car();
         // The peer goes too. Discovery is a session fact, and a charge point
         // that reconnects may have a different car on it — or none.
@@ -363,16 +360,16 @@ impl Driver for EvCharger {
             self.events.push(DriverEvent::Link(state));
         }
         if state == LinkState::Up {
-            let elapsed = self.since_start(now);
+            let elapsed = self.clock.advance(now);
             self.discover(elapsed);
             self.consume(elapsed, now);
         }
     }
 
-    fn on_timeout(&mut self, now: OffsetDateTime) {
-        let elapsed = self.since_start(now);
+    fn on_timeout(&mut self, now: Now) {
+        let elapsed = self.clock.advance(now);
         self.engine.handle_timeout(elapsed);
-        if self.link == LinkState::Up && self.next_discovery.is_none_or(|due| now >= due) {
+        if self.link == LinkState::Up && self.next_discovery.is_none_or(|due| now.steady >= due) {
             self.discover(elapsed);
         }
         self.consume(elapsed, now);
@@ -381,7 +378,7 @@ impl Driver for EvCharger {
     fn command(
         &mut self,
         command: &ems_core::setpoint::Command,
-        _: OffsetDateTime,
+        _: Now,
     ) -> Result<(), DriverError> {
         Err(DriverError::Unsupported(format!("{command:?}")))
     }
@@ -399,7 +396,7 @@ impl Driver for EvCharger {
         serde_json::to_vec(&datagram).ok()
     }
 
-    fn poll_deadline(&self) -> Option<OffsetDateTime> {
+    fn poll_deadline(&self) -> Option<Steady> {
         // Whichever comes first: the engine's own timers, or the next look at
         // the entity tree. Never `None` while the link is up, because a driver
         // that offered no deadline would be woken only by bytes — and a cable
@@ -407,8 +404,7 @@ impl Driver for EvCharger {
         let engine = self
             .engine
             .poll_timeout()
-            .and_then(|d| time::Duration::try_from(d).ok())
-            .map(|d| self.started_at + d);
+            .map(|elapsed| self.clock.steady(elapsed));
         match (engine, self.next_discovery) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (only, None) | (None, only) => only,

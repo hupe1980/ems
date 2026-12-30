@@ -166,7 +166,7 @@ struct ControlBox {
 pub async fn run(config: &Path, certificate: Option<&Path>) -> anyhow::Result<()> {
     ensure!(config.is_file(), "household configuration file is missing");
     let settings: crate::Settings = ems_service::load(Some(config), "EMS_HEMSD")?;
-    let running = crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())?;
+    let running = crate::runtime::assemble(&settings, None, crate::clock::now())?;
     let listen = settings.service.listen;
     let tls = settings.api.tls_on(listen).map_err(anyhow::Error::msg)?;
     println!("configuration  valid");

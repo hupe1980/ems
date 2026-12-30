@@ -87,12 +87,12 @@ Build the documentation site with `just site-build` (Rust via rustup, Node, Pyth
 
 ## ✅ Quality
 
-1 801 tests. `just ci` runs formatting, Clippy, a check that keeps clocks and
+1 803 tests. `just ci` runs formatting, Clippy, a check that keeps clocks and
 sockets out of the domain crates, the whole suite, the workspace guards,
 `cargo-deny` and the docs. The guards include:
 
 - `check-citations` — 476 citations across five document families, all 476 of them against an index of primary sources.
-- `check-wire` — the 172 quantities and instants, each of which becomes money or evidence, say how they travel.
+- `check-wire` — the 173 quantities and instants, each of which becomes money or evidence, say how they travel.
 - `check-deps-used` — 343 declared dependencies, every one reached from source.
 - `check-actions` — every GitHub Action pinned by commit.
 

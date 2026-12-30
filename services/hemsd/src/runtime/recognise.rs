@@ -19,7 +19,6 @@ use ems_drv::modbus::profile::{Evidence, Profile, kind_name};
 use ems_drv::modbus::{Cadence, Kind, SunSpec};
 use ems_drv::{AssetId, Driver, DriverEvent, LinkState, Measurement};
 use serde::Serialize;
-use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -390,7 +389,7 @@ impl Connection {
         let mut driver = SunSpec::new(asset, self.unit, Cadence::default())
             .reading_as(kind)
             .listening_only();
-        let now = OffsetDateTime::now_utc;
+        let now = crate::clock::now;
         driver.on_link(LinkState::Up, now());
         let whole = async {
             let mut chunk = [0u8; 260];

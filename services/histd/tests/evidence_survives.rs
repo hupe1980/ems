@@ -6,7 +6,7 @@
 
 use ems_core::prelude::GuardRule;
 use ems_core::prelude::{AssetId, Power, Slot};
-use ems_grid::evidence::{Action, ComplianceSample, ControlEvent};
+use ems_grid::evidence::{Action, ClockSet, ComplianceSample, ControlEvent};
 use ems_grid::mispel::QuarterHour;
 use ems_grid::para14a::ControlMode;
 use histd::Store;
@@ -32,6 +32,10 @@ fn winter_event() -> ControlEvent {
     event.acted = Some(Action::Commanded);
     event.released_at = Some(RELEASED);
     event.source = Some("SKI:0a1b2c3d".into());
+    event.clock_set = vec![ClockSet {
+        at: RECEIVED + time::Duration::minutes(5),
+        seconds: -3_600,
+    }];
     event.assets = vec![
         AssetId::new("wallbox").unwrap(),
         AssetId::new("waermepumpe").unwrap(),

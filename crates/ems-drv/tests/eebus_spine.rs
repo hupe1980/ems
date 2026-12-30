@@ -26,14 +26,13 @@ use eebus::usecases::monitoring::{Measurand, MonitoredUnit, Naming};
 use eebus::usecases::{lpc, mgcp};
 use ems_core::prelude::{AssetId, Power};
 use ems_drv::eebus::{Lpc, Use};
-use ems_drv::{Driver, DriverEvent, LimitSource, LinkState};
-use time::OffsetDateTime;
+use ems_drv::{Driver, DriverEvent, LimitSource, LinkState, Now};
 use time::macros::datetime;
 
-const START: OffsetDateTime = datetime!(2026-01-15 00:00:00 UTC);
+const START: Now = Now::simulated(datetime!(2026-01-15 00:00:00 UTC));
 
 /// The wall clock, `seconds` after the box started.
-fn at(seconds: i64) -> OffsetDateTime {
+fn at(seconds: i64) -> Now {
     START + time::Duration::seconds(seconds)
 }
 
@@ -421,7 +420,7 @@ fn a_timed_limit_over_the_wire_says_when_it_ends() {
     assert_eq!(wire.box_driver.ceiling(), Some(Power::from_kw(4.2)));
     let ends = wire.box_driver.limit_ends_at().expect("a limit that ends");
     assert!(
-        (ends - at(62 + 1_800)).abs() <= time::Duration::seconds(2),
+        (ends - at(62 + 1_800).wall).abs() <= time::Duration::seconds(2),
         "{ends}"
     );
 }

@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ems_core::prelude::Steady;
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 use tokio::sync::Mutex;
@@ -499,7 +500,7 @@ fn goal_of(value: &serde_json::Value) -> Goal {
 pub struct Detector {
     grid: Option<Grid>,
     goals: BTreeMap<String, GoalEpisode>,
-    failing_since: BTreeMap<String, (OffsetDateTime, bool)>,
+    failing_since: BTreeMap<String, (Steady, bool)>,
     device_notification_sent: bool,
 }
 
@@ -509,7 +510,7 @@ struct GoalEpisode {
     /// The worst the household has been told in this episode.
     told: Option<Risk>,
     /// Since when the goal has been out of trouble, while an episode is open.
-    clear_since: Option<OffsetDateTime>,
+    clear_since: Option<Steady>,
 }
 
 impl Detector {
@@ -517,7 +518,7 @@ impl Detector {
     ///
     /// The first observation changes nothing: a box that restarts in the middle
     /// of a reduction has nothing new to say about it.
-    pub fn observe(&mut self, signals: &Signals, now: OffsetDateTime) -> Vec<Event> {
+    pub fn observe(&mut self, signals: &Signals, now: Steady) -> Vec<Event> {
         let changes = self.changes(signals, now);
         self.notifications(&changes)
             .into_iter()
@@ -547,11 +548,7 @@ impl Detector {
     }
 
     /// Changes with the goal key or device ID that triggered the report.
-    pub fn changes(
-        &mut self,
-        signals: &Signals,
-        now: OffsetDateTime,
-    ) -> Vec<(Occurrence, Option<String>)> {
+    pub fn changes(&mut self, signals: &Signals, now: Steady) -> Vec<(Occurrence, Option<String>)> {
         let mut events = Vec::new();
 
         match (self.grid.replace(signals.grid), signals.grid) {
@@ -1150,11 +1147,12 @@ pub async fn run<F, Fut>(
         let Some(home) = document().await else {
             continue;
         };
-        let now = OffsetDateTime::now_utc();
+        let moment = crate::clock::now();
+        let now = moment.wall;
         let signals = Signals::of(&home);
-        let changes = detector.changes(&signals, now);
+        let changes = detector.changes(&signals, moment.steady);
         if let Some(hooks) = &hooks {
-            hooks.emit(&changes, &home, now).await;
+            hooks.emit(&changes, &home, moment).await;
         }
         let Some(push) = &push else {
             continue;
@@ -1187,6 +1185,10 @@ mod tests {
 
     fn at(minutes: i64) -> OffsetDateTime {
         T0 + Duration::minutes(minutes)
+    }
+
+    fn after(minutes: i64) -> Steady {
+        ems_drv::Now::simulated(at(minutes)).steady
     }
 
     fn home(reduction: Option<bool>, verdict: Option<&str>, notices: &[(&str, &str)]) -> Signals {
@@ -1348,12 +1350,12 @@ mod tests {
     fn a_reduction_is_two_events_however_long_it_lasts() {
         let mut d = Detector::default();
         let mut seen = Vec::new();
-        seen.extend(d.observe(&home(None, None, &[]), at(0)));
+        seen.extend(d.observe(&home(None, None, &[]), after(0)));
         for minute in 1..=90 {
-            seen.extend(d.observe(&home(Some(false), None, &[]), at(minute)));
+            seen.extend(d.observe(&home(Some(false), None, &[]), after(minute)));
         }
-        seen.extend(d.observe(&home(None, None, &[]), at(91)));
-        seen.extend(d.observe(&home(None, None, &[]), at(92)));
+        seen.extend(d.observe(&home(None, None, &[]), after(91)));
+        seen.extend(d.observe(&home(None, None, &[]), after(92)));
         assert_eq!(seen, [Event::ReductionBegan, Event::ReductionEnded]);
     }
 
@@ -1361,11 +1363,11 @@ mod tests {
     fn a_box_that_restarts_into_a_reduction_says_nothing_new() {
         let mut d = Detector::default();
         assert_eq!(
-            d.observe(&home(Some(false), Some("impossible"), &[]), at(0)),
+            d.observe(&home(Some(false), Some("impossible"), &[]), after(0)),
             NOTHING
         );
         assert_eq!(
-            d.observe(&home(None, Some("impossible"), &[]), at(1)),
+            d.observe(&home(None, Some("impossible"), &[]), after(1)),
             [Event::ReductionEnded]
         );
     }
@@ -1373,22 +1375,22 @@ mod tests {
     #[test]
     fn failsafe_is_its_own_event_and_not_a_reduction() {
         let mut d = Detector::default();
-        d.observe(&home(None, None, &[]), at(0));
+        d.observe(&home(None, None, &[]), after(0));
         assert_eq!(
-            d.observe(&home(Some(true), None, &[]), at(1)),
+            d.observe(&home(Some(true), None, &[]), after(1)),
             [Event::Failsafe]
         );
         // The control box comes back and asks for a reduction: the page shows
         // it; the household was told about this episode already.
-        assert_eq!(d.observe(&home(Some(false), None, &[]), at(2)), NOTHING);
+        assert_eq!(d.observe(&home(Some(false), None, &[]), after(2)), NOTHING);
         assert_eq!(
-            d.observe(&home(None, None, &[]), at(3)),
+            d.observe(&home(None, None, &[]), after(3)),
             [Event::ReductionEnded]
         );
         // A reduction that loses its control box is a failsafe.
-        d.observe(&home(Some(false), None, &[]), at(4));
+        d.observe(&home(Some(false), None, &[]), after(4));
         assert_eq!(
-            d.observe(&home(Some(true), None, &[]), at(5)),
+            d.observe(&home(Some(true), None, &[]), after(5)),
             [Event::Failsafe]
         );
     }
@@ -1396,36 +1398,39 @@ mod tests {
     #[test]
     fn a_goal_is_told_once_per_episode_and_only_when_it_gets_worse() {
         let mut d = Detector::default();
-        d.observe(&home(None, Some("feasible"), &[]), at(0));
+        d.observe(&home(None, Some("feasible"), &[]), after(0));
         assert_eq!(
-            d.observe(&home(None, Some("tight"), &[]), at(1)),
+            d.observe(&home(None, Some("tight"), &[]), after(1)),
             [Event::GoalTight]
         );
         // Flapping on the threshold is one episode.
         for minute in 2..20 {
             let verdict = if minute % 2 == 0 { "feasible" } else { "tight" };
             assert_eq!(
-                d.observe(&home(None, Some(verdict), &[]), at(minute)),
+                d.observe(&home(None, Some(verdict), &[]), after(minute)),
                 NOTHING
             );
         }
         assert_eq!(
-            d.observe(&home(None, Some("impossible"), &[]), at(20)),
+            d.observe(&home(None, Some("impossible"), &[]), after(20)),
             [Event::GoalImpossible]
         );
         // Better again is not news.
-        assert_eq!(d.observe(&home(None, Some("tight"), &[]), at(21)), NOTHING);
+        assert_eq!(
+            d.observe(&home(None, Some("tight"), &[]), after(21)),
+            NOTHING
+        );
         // Half an hour out of trouble ends the episode; then it is news again.
         assert_eq!(
-            d.observe(&home(None, Some("feasible"), &[]), at(22)),
+            d.observe(&home(None, Some("feasible"), &[]), after(22)),
             NOTHING
         );
         assert_eq!(
-            d.observe(&home(None, Some("feasible"), &[]), at(52)),
+            d.observe(&home(None, Some("feasible"), &[]), after(52)),
             NOTHING
         );
         assert_eq!(
-            d.observe(&home(None, Some("tight"), &[]), at(53)),
+            d.observe(&home(None, Some("tight"), &[]), after(53)),
             [Event::GoalTight]
         );
     }
@@ -1433,17 +1438,17 @@ mod tests {
     #[test]
     fn a_goal_the_household_just_set_or_changed_is_not_news_to_it() {
         let mut d = Detector::default();
-        d.observe(&home(None, None, &[]), at(0));
+        d.observe(&home(None, None, &[]), after(0));
         // Set, and impossible at once: the page said so when it was set.
         assert_eq!(
-            d.observe(&home(None, Some("impossible"), &[]), at(1)),
+            d.observe(&home(None, Some("impossible"), &[]), after(1)),
             NOTHING
         );
         // Withdrawn and set again, feasible, then it turns.
-        d.observe(&home(None, None, &[]), at(2));
-        d.observe(&home(None, Some("feasible"), &[]), at(3));
+        d.observe(&home(None, None, &[]), after(2));
+        d.observe(&home(None, Some("feasible"), &[]), after(3));
         assert_eq!(
-            d.observe(&home(None, Some("impossible"), &[]), at(4)),
+            d.observe(&home(None, Some("impossible"), &[]), after(4)),
             [Event::GoalImpossible]
         );
     }
@@ -1451,21 +1456,21 @@ mod tests {
     #[test]
     fn a_device_is_reported_after_ten_minutes_and_once() {
         let mut d = Detector::default();
-        d.observe(&home(None, None, &[]), at(0));
+        d.observe(&home(None, None, &[]), after(0));
         let failing = home(None, None, &[("ev", "disobedient")]);
         for minute in 1..10 {
-            assert_eq!(d.observe(&failing, at(minute)), NOTHING, "{minute}");
+            assert_eq!(d.observe(&failing, after(minute)), NOTHING, "{minute}");
         }
         // A second one joining does not restart the clock or tell twice.
         let both = home(None, None, &[("ev", "disobedient"), ("hp", "silent")]);
-        assert_eq!(d.observe(&both, at(11)), [Event::DeviceNotFollowing]);
-        assert_eq!(d.observe(&both, at(30)), NOTHING);
+        assert_eq!(d.observe(&both, after(11)), [Event::DeviceNotFollowing]);
+        assert_eq!(d.observe(&both, after(30)), NOTHING);
         // A hiccup shorter than ten minutes is never told.
-        d.observe(&home(None, None, &[]), at(31));
-        d.observe(&failing, at(32));
-        assert_eq!(d.observe(&home(None, None, &[]), at(40)), NOTHING);
-        assert_eq!(d.observe(&failing, at(41)), NOTHING);
-        assert_eq!(d.observe(&failing, at(51)), [Event::DeviceNotFollowing]);
+        d.observe(&home(None, None, &[]), after(31));
+        d.observe(&failing, after(32));
+        assert_eq!(d.observe(&home(None, None, &[]), after(40)), NOTHING);
+        assert_eq!(d.observe(&failing, after(41)), NOTHING);
+        assert_eq!(d.observe(&failing, after(51)), [Event::DeviceNotFollowing]);
     }
 
     fn subscription(endpoint: &str, events: &[Kind], quiet: Option<Quiet>) -> Subscription {
@@ -1684,7 +1689,7 @@ mod tests {
         for minute in 0..=160 {
             let signals = home((60..150).contains(&minute).then_some(false), None, &[]);
             let now = at(minute);
-            let changes = detector.changes(&signals, now);
+            let changes = detector.changes(&signals, ems_drv::Now::simulated(now).steady);
             let events = detector.notifications(&changes);
             let subscriptions = push.subscriptions().await.unwrap();
             for (s, e) in deferred.due(&subscriptions, &events, &signals, local_minute(now)) {

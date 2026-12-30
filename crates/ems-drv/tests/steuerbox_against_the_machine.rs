@@ -13,12 +13,13 @@
 #![cfg(feature = "eebus")]
 
 use ems_core::prelude::{AssetId, Power};
+use ems_drv::Now;
 use ems_drv::eebus::{LimitWrite, Lpc, Use};
 use ems_grid::LpcState;
 use ems_sim::{Command, SteuerboxSim};
-use time::{Duration, OffsetDateTime, macros::datetime};
+use time::{Duration, macros::datetime};
 
-const T0: OffsetDateTime = datetime!(2026-01-15 16:00:00 UTC);
+const T0: Now = Now::simulated(datetime!(2026-01-15 16:00:00 UTC));
 
 /// The failsafe the household is owed, and the minimum the specification allows
 /// it to be held for (`[LPC-022]`).
@@ -41,7 +42,7 @@ fn machine() -> Lpc {
 fn run(box_sim: &mut SteuerboxSim, machine: &mut Lpc, from: i64, to: i64) {
     for m in from..to {
         let now = T0 + Duration::minutes(m);
-        for command in box_sim.poll(now) {
+        for command in box_sim.poll(now.wall) {
             match command {
                 Command::Heartbeat => machine.on_heartbeat(now),
                 Command::Limit { value, duration } => {
@@ -77,8 +78,8 @@ fn a_box_that_never_writes_a_limit_frees_the_house_after_two_minutes() {
 #[test]
 fn a_scripted_event_limits_and_then_releases() {
     let mut b = SteuerboxSim::quiet().with_event(
-        T0 + Duration::minutes(5),
-        T0 + Duration::minutes(95),
+        (T0 + Duration::minutes(5)).wall,
+        (T0 + Duration::minutes(95)).wall,
         Power::from_kw(7.56),
     );
     let mut m = machine();
@@ -96,11 +97,14 @@ fn a_scripted_event_limits_and_then_releases() {
 fn an_outage_drops_the_manager_into_the_failsafe_and_it_recovers() {
     let mut b = SteuerboxSim::quiet()
         .with_event(
-            T0 + Duration::minutes(1),
-            T0 + Duration::hours(8),
+            (T0 + Duration::minutes(1)).wall,
+            (T0 + Duration::hours(8)).wall,
             Power::from_kw(6.0),
         )
-        .with_outage(T0 + Duration::minutes(10), T0 + Duration::minutes(40));
+        .with_outage(
+            (T0 + Duration::minutes(10)).wall,
+            (T0 + Duration::minutes(40)).wall,
+        );
     let mut m = machine();
 
     run(&mut b, &mut m, 0, 9);
@@ -126,11 +130,14 @@ fn a_long_outage_eventually_frees_the_house() {
     // is its own again.
     let mut b = SteuerboxSim::quiet()
         .with_event(
-            T0 + Duration::minutes(1),
-            T0 + Duration::hours(24),
+            (T0 + Duration::minutes(1)).wall,
+            (T0 + Duration::hours(24)).wall,
             Power::from_kw(6.0),
         )
-        .with_outage(T0 + Duration::minutes(10), T0 + Duration::hours(24));
+        .with_outage(
+            (T0 + Duration::minutes(10)).wall,
+            (T0 + Duration::hours(24)).wall,
+        );
     let mut m = machine();
     run(&mut b, &mut m, 0, 60 * 4);
     assert_eq!(m.state(), LpcState::UnlimitedAutonomous);
@@ -150,7 +157,7 @@ fn the_machine_says_when_what_is_in_force_stops() {
     // and knows exactly when `[LPC-922]` releases it.
     assert_eq!(
         m.limit_ends_at(),
-        Some(T0 + Duration::hours(2)),
+        Some((T0 + Duration::hours(2)).wall),
         "the Failsafe Duration Minimum, counted from the state it entered at"
     );
 
@@ -163,7 +170,7 @@ fn the_machine_says_when_what_is_in_force_stops() {
         at,
     );
     assert_eq!(m.state(), LpcState::Limited);
-    assert_eq!(m.limit_ends_at(), Some(at + Duration::minutes(90)));
+    assert_eq!(m.limit_ends_at(), Some((at + Duration::minutes(90)).wall));
 
     // …and a limit written without one does not end on a clock at all.
     m.on_limit(&LimitWrite::active(6_000.0), at);

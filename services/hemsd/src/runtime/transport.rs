@@ -31,13 +31,14 @@
 
 use std::sync::Arc;
 
-use ems_drv::LinkState;
 use ems_drv::modbus::line::Line;
+use ems_drv::{LinkState, Steady};
 use ems_service::Shutdown;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
+use crate::clock::now;
 use crate::drivers::{Attached, DriverId, Registry};
 
 /// The shared driver set.
@@ -165,7 +166,7 @@ pub async fn clock_only(registry: Shared, driver: DriverId, shutdown: Shutdown) 
             // No deadline at all: nothing to wake for, so wait for the shutdown.
             // A driver in this state is inert by its own account.
             std::time::Duration::from_secs(60),
-            |at| std::time::Duration::try_from(at - now()).unwrap_or(std::time::Duration::ZERO),
+            |at| now().steady.until(at),
         );
         tokio::select! {
             biased;
@@ -217,13 +218,13 @@ async fn session(
                 deadline = earlier(deadline, registry.deadline_of(attached.driver));
             }
         }
-        while let Some(bytes) = line.transmit(now()) {
+        while let Some(bytes) = line.transmit(now().steady) {
             if let Err(error) = stream.write_all(&bytes).await {
                 tracing::warn!(%assets, %error, "the write failed");
                 return heard;
             }
         }
-        let wait = wake_in(earlier(deadline, line.deadline()), now());
+        let wait = wake_in(earlier(deadline, line.deadline()), now().steady);
 
         tokio::select! {
             biased;
@@ -272,10 +273,7 @@ async fn session(
 }
 
 /// The earlier of two deadlines, either of which may be missing.
-fn earlier(
-    a: Option<time::OffsetDateTime>,
-    b: Option<time::OffsetDateTime>,
-) -> Option<time::OffsetDateTime> {
+fn earlier(a: Option<Steady>, b: Option<Steady>) -> Option<Steady> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -284,29 +282,10 @@ fn earlier(
 
 /// How long a connected driver may sleep before it is woken.
 ///
-/// A deadline already passed means now: an unsigned conversion of a negative
-/// duration is a seventy-year wait, so it saturates at zero. And never longer
-/// than [`MAX_SLEEP`], whatever the deadline says, because it is wall-clock
-/// time: a clock corrected an hour back would otherwise turn the next wake into
-/// an hour's sleep. Woken, the driver sees the step and rebases its deadlines.
-pub(super) fn wake_in(
-    deadline: Option<time::OffsetDateTime>,
-    now: time::OffsetDateTime,
-) -> std::time::Duration {
-    deadline.map_or(MAX_SLEEP, |at| {
-        std::time::Duration::try_from(at - now)
-            .unwrap_or(std::time::Duration::ZERO)
-            .min(MAX_SLEEP)
-    })
-}
-
-/// The wall clock, in one place.
-///
-/// The whole reason the drivers and the control planes take time as a parameter
-/// is that this call exists in as few places as possible; `just purity` fails
-/// the build if one of them reaches for it.
-fn now() -> time::OffsetDateTime {
-    time::OffsetDateTime::now_utc()
+/// Never longer than [`MAX_SLEEP`]: a setpoint the control loop has queued goes
+/// out when the driver's own loop next turns.
+pub(super) fn wake_in(deadline: Option<Steady>, now: Steady) -> std::time::Duration {
+    deadline.map_or(MAX_SLEEP, |at| now.until(at).min(MAX_SLEEP))
 }
 
 #[cfg(test)]
@@ -314,18 +293,19 @@ mod tests {
     use super::*;
     use ems_core::prelude::AssetId;
 
-    const T: time::OffsetDateTime = time::macros::datetime!(2026-05-15 12:00:00 UTC);
+    const T: Steady =
+        ems_drv::Now::simulated(time::macros::datetime!(2026-05-15 12:00:00 UTC)).steady;
 
     #[test]
     fn a_deadline_that_has_passed_wakes_the_driver_at_once() {
         assert_eq!(
-            wake_in(Some(T - time::Duration::seconds(5)), T),
+            wake_in(Some(T + time::Duration::seconds(-5)), T),
             std::time::Duration::ZERO
         );
     }
 
     #[test]
-    fn a_deadline_a_clock_step_put_an_hour_away_is_never_slept_for() {
+    fn a_setpoint_waits_no_longer_than_the_longest_sleep() {
         assert_eq!(wake_in(Some(T + time::Duration::hours(1)), T), MAX_SLEEP);
     }
 
@@ -348,21 +328,17 @@ mod tests {
         fn capabilities(&self) -> ems_drv::DriverCapabilities {
             ems_drv::DriverCapabilities::grid()
         }
-        fn on_link(&mut self, state: LinkState, _: time::OffsetDateTime) {
+        fn on_link(&mut self, state: LinkState, _: ems_drv::Now) {
             self.seen.lock().expect("not poisoned").push(state);
         }
-        fn on_bytes(
-            &mut self,
-            _: &[u8],
-            _: time::OffsetDateTime,
-        ) -> Result<(), ems_drv::DriverError> {
+        fn on_bytes(&mut self, _: &[u8], _: ems_drv::Now) -> Result<(), ems_drv::DriverError> {
             Ok(())
         }
-        fn on_timeout(&mut self, _: time::OffsetDateTime) {}
+        fn on_timeout(&mut self, _: ems_drv::Now) {}
         fn command(
             &mut self,
             _: &ems_core::setpoint::Command,
-            _: time::OffsetDateTime,
+            _: ems_drv::Now,
         ) -> Result<(), ems_drv::DriverError> {
             Ok(())
         }
@@ -372,7 +348,7 @@ mod tests {
         fn poll_transmit(&mut self) -> Option<Vec<u8>> {
             None
         }
-        fn poll_deadline(&self) -> Option<time::OffsetDateTime> {
+        fn poll_deadline(&self) -> Option<Steady> {
             None
         }
     }
@@ -518,8 +494,7 @@ mod tests {
             driver("battery", 9)
         ))
         .expect("a configuration");
-        let running = crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())
-            .expect("a household");
+        let running = crate::runtime::assemble(&settings, None, now()).expect("a household");
         let (shutdown, trigger) = Shutdown::channel();
         let mut tasks =
             crate::runtime::start_modbus(&settings, &running, &shutdown).expect("transports");
@@ -528,11 +503,7 @@ mod tests {
             AssetId::new("battery").expect("an id"),
         );
         let power = async |asset: &AssetId| {
-            let observed = running
-                .registry
-                .lock()
-                .await
-                .observe(None, time::OffsetDateTime::now_utc());
+            let observed = running.registry.lock().await.observe(None, now());
             observed.state.asset(asset).and_then(|m| m.power)
         };
         let begun = tokio::time::Instant::now();

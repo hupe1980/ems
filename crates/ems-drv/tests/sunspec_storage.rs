@@ -6,9 +6,9 @@
 
 use ems_drv::modbus::{Cadence, Kind, SunSpec};
 use ems_drv::testing::{FakeSunSpec, offset, zeroed};
-use ems_drv::{AssetId, Driver, DriverEvent, LinkState, Measurement, OffsetDateTime};
+use ems_drv::{AssetId, Driver, DriverEvent, LinkState, Measurement, Now};
 
-const T0: OffsetDateTime = time::macros::datetime!(2026-05-15 12:00:00 UTC);
+const T0: Now = Now::simulated(time::macros::datetime!(2026-05-15 12:00:00 UTC));
 
 fn driver() -> SunSpec {
     SunSpec::new(AssetId::new("battery").unwrap(), 1, Cadence::default()).listening_only()

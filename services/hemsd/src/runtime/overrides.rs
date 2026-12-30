@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ems_core::prelude::AssetId;
+use ems_core::prelude::{AssetId, Now, Steady};
 use ems_core::setpoint::UserOverride;
 use time::OffsetDateTime;
 use tokio::sync::RwLock;
@@ -35,8 +35,16 @@ pub const MAX_FOR: time::Duration = time::Duration::hours(24);
 pub struct Held {
     /// What the household asked for.
     pub what: UserOverride,
-    /// When it stops applying.
-    pub until: OffsetDateTime,
+    /// When it stops applying. A clock that is set does not change it.
+    until: Steady,
+}
+
+impl Held {
+    /// When it stops applying, on the calendar clock as it is set now.
+    #[must_use]
+    pub fn until(&self, now: Now) -> OffsetDateTime {
+        now.at(self.until).wall
+    }
 }
 
 /// The overrides in force, shared with the control loop.
@@ -61,11 +69,11 @@ impl Overrides {
         asset: AssetId,
         what: UserOverride,
         for_: Option<time::Duration>,
-        now: OffsetDateTime,
+        now: Now,
     ) -> Held {
         let held = Held {
             what,
-            until: now
+            until: now.steady
                 + for_
                     .unwrap_or(DEFAULT_FOR)
                     .clamp(time::Duration::ZERO, MAX_FOR),
@@ -92,16 +100,16 @@ impl Overrides {
     /// Expired entries are dropped on the way past rather than swept on a timer
     /// of their own: the only thing that cares is this call, and a sweep is a
     /// second place for the two to disagree about what "now" is.
-    pub async fn active(&self, now: OffsetDateTime) -> BTreeMap<AssetId, UserOverride> {
+    pub async fn active(&self, now: Now) -> BTreeMap<AssetId, UserOverride> {
         let mut held = self.held.write().await;
-        held.retain(|_, h| h.until > now);
+        held.retain(|_, h| h.until > now.steady);
         held.iter().map(|(id, h)| (id.clone(), h.what)).collect()
     }
 
     /// What is in force, with the expiry, for the status surface.
-    pub async fn all(&self, now: OffsetDateTime) -> BTreeMap<AssetId, Held> {
+    pub async fn all(&self, now: Now) -> BTreeMap<AssetId, Held> {
         let mut held = self.held.write().await;
-        held.retain(|_, h| h.until > now);
+        held.retain(|_, h| h.until > now.steady);
         held.clone()
     }
 }
@@ -111,7 +119,7 @@ mod tests {
     use super::*;
     use time::macros::datetime;
 
-    const NOW: OffsetDateTime = datetime!(2026-01-15 12:00:00 UTC);
+    const NOW: Now = Now::simulated(datetime!(2026-01-15 12:00:00 UTC));
 
     fn car() -> AssetId {
         AssetId::new("wallbox").expect("a valid identifier")
@@ -142,6 +150,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_clock_that_was_set_leaves_an_override_its_time() {
+        let hour = time::Duration::HOUR;
+        for jump in [-3, 3] {
+            let set = |mut at: Now| {
+                at.wall += hour * jump;
+                at
+            };
+            let overrides = Overrides::new();
+            overrides
+                .set(car(), UserOverride::Boost, Some(hour * 2), NOW)
+                .await;
+            let now = set(NOW + hour);
+            let held = overrides.all(now).await;
+            assert_eq!(held[&car()].until(now), now.wall + hour);
+            assert!(overrides.active(set(NOW + hour * 2)).await.is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn a_request_for_a_week_is_clamped_to_a_day() {
         // Longer than a day is a statement about the *house* rather than about
         // this afternoon, and a setting is where that belongs.
@@ -154,7 +181,7 @@ mod tests {
                 NOW,
             )
             .await;
-        assert_eq!(held.until, NOW + MAX_FOR);
+        assert_eq!(held.until(NOW), NOW.wall + MAX_FOR);
     }
 
     #[tokio::test]

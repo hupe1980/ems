@@ -139,7 +139,7 @@ a = "The home gateway reads SunSpec inverters and meters over Modbus TCP or RS-4
 
 [[extra.faq]]
 q = "How does the household gateway use a Steuerbox?"
-a = "The Steuerbox sends the network operator’s limit over EEBUS. The household gateway enforces it across controllable devices and records the event."
+a = "The Steuerbox sends the network operator’s limit over EEBUS. The household gateway enforces it across the controllable devices and keeps a record for two years: when the limit came, how low it was, and what the devices drew each minute."
 
 [[extra.faq]]
 q = "What happens when the Steuerbox goes silent?"

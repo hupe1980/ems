@@ -16,7 +16,7 @@
 //! use ems_drv::modbus::{Cadence, SunSpec};
 //! use ems_drv::testing::FakeSunSpec;
 //! use ems_drv::{AssetId, Driver, LinkState};
-//! # let t0 = time::OffsetDateTime::UNIX_EPOCH;
+//! # let t0 = ems_drv::Now::simulated(time::OffsetDateTime::UNIX_EPOCH);
 //!
 //! let mut device = FakeSunSpec::new().model(1, vec![0; 66]).model(124, vec![0; 24]);
 //! let mut driver = SunSpec::new(AssetId::new("battery")?, 1, Cadence::default()).listening_only();
@@ -33,11 +33,9 @@ pub use unit::{Refusal, Unit, signed};
 
 use std::collections::BTreeMap;
 
-use time::OffsetDateTime;
-
-use crate::Driver;
 use crate::modbus::frame::Space;
 use crate::modbus::map::Order;
+use crate::{Driver, Now};
 
 /// Where the model chain starts. SunSpec allows 0, 40 000 and 50 000; a device
 /// answers on one of them, and 40 000 is the one most devices use.
@@ -293,7 +291,7 @@ impl FakeSunSpec {
     ///
     /// The driver is woken first, so a poll that is due goes out. Stops early
     /// when the driver has nothing more to send.
-    pub fn serve(&mut self, driver: &mut impl Driver, now: OffsetDateTime, rounds: usize) {
+    pub fn serve(&mut self, driver: &mut impl Driver, now: Now, rounds: usize) {
         driver.on_timeout(now);
         for _ in 0..rounds {
             let Some(request) = driver.poll_transmit() else {
@@ -475,7 +473,7 @@ impl FakeRegisters {
     pub fn serve(
         &mut self,
         driver: &mut impl Driver,
-        now: OffsetDateTime,
+        now: Now,
         rounds: usize,
     ) -> Vec<crate::DriverError> {
         driver.on_timeout(now);

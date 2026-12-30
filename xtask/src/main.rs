@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
+mod clock;
 mod design;
 mod guard_inputs;
 
@@ -29,6 +30,7 @@ fn main() -> Result<()> {
         Some("check-api") => check_api(&root, std::env::args().any(|a| a == "--write")),
         Some("check-design") => design::check_design(&root),
         Some("check-guard-inputs") => guard_inputs::check_guard_inputs(&root),
+        Some("check-clock") => clock::check_clock(&root),
         Some("check-all") => {
             check_citations(&root)?;
             check_actions(&root)?;
@@ -43,6 +45,7 @@ fn main() -> Result<()> {
             check_api(&root, false)?;
             design::check_design(&root)?;
             guard_inputs::check_guard_inputs(&root)?;
+            clock::check_clock(&root)?;
             check_stats(&root)
         }
         Some("help" | "--help" | "-h") | None => {
@@ -76,6 +79,7 @@ cargo xtask <task>
                     Use --write to update both generated copies.
   check-design      Check the stack design copies and that own styles use its tokens.
   check-guard-inputs  Check that the guard reads measurements, never a plan or proposal.
+  check-clock       Check that only simulators make a moment from the calendar alone.
   check-all         all of the above
 "
     );

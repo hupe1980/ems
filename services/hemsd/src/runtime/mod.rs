@@ -50,6 +50,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ems_core::prelude::{AssetId, Power, Site};
+use ems_drv::Now;
 use ems_drv::modbus::{Cadence, SunSpec};
 use ems_service::{Health, Shutdown};
 use tokio::sync::Mutex;
@@ -213,7 +214,7 @@ fn check_the_name(settings: &Settings) -> Result<(), StartError> {
 pub fn assemble(
     settings: &Settings,
     kept: Option<&crate::store::Store>,
-    now: time::OffsetDateTime,
+    now: Now,
 ) -> Result<Running, StartError> {
     settings.validate_serial().map_err(StartError::Build)?;
     if let Some(goal) = &settings.charging {
@@ -269,7 +270,7 @@ pub fn assemble(
         let built = build_driver(driver, &household.site, kept, now)?;
         drivers.push(registry.register(built, &household.site)?);
     }
-    registry.validate(&household.site, now)?;
+    registry.validate(&household.site, now.wall)?;
     if shadow && settings.store_path.is_none() {
         return Err(StartError::Build(
             "shadow mode requires store_path to retain household authorization".into(),
@@ -280,14 +281,14 @@ pub fn assemble(
             "shadow mode requires the configured connection meter".into(),
         ));
     }
-    check_modul3(settings, now)?;
-    check_prices(settings, now)?;
+    check_modul3(settings, now.wall)?;
+    check_prices(settings, now.wall)?;
     check_the_physics(&settings.site, &config, &household)?;
     // The Berlin calendar date, through the same helper `classify_at` uses.
     // `[A1 3.1.b]`'s cutoff is 31.12.2023 and `[A1 10.1]`'s is 31.12.2028, and
     // both are German dates — a start-up line that disagreed with the decision
     // it is describing would be worse than no line at all.
-    name_the_statutory_limits(&household, ems_core::calendar::local_day(now));
+    name_the_statutory_limits(&household, ems_core::calendar::local_day(now.wall));
 
     Ok(Running {
         drivers,
@@ -626,7 +627,7 @@ pub const FAILSAFE_CONSUMPTION: &str = "consumption";
 async fn assembled(
     settings: &Settings,
     store: Option<&Arc<Mutex<crate::store::Store>>>,
-    now: time::OffsetDateTime,
+    now: Now,
 ) -> Result<Running, StartError> {
     let kept = match store {
         Some(store) => Some(store.lock().await),
@@ -761,7 +762,7 @@ fn build_driver(
     settings: &DriverSettings,
     site: &Site,
     kept: Option<&crate::store::Store>,
-    now: time::OffsetDateTime,
+    now: Now,
 ) -> Result<Box<dyn ems_drv::Driver + Send>, StartError> {
     let asset = |name: &str| {
         AssetId::new(name).map_err(|e| StartError::Driver {
@@ -799,7 +800,7 @@ fn build_driver(
                     ),
                 });
             }
-            let configured = configured_failsafe(s.failsafe_kw, site, now);
+            let configured = configured_failsafe(s.failsafe_kw, site, now.wall);
             let (failsafe, failsafe_for) = failsafe_in_force(
                 kept,
                 configured,
@@ -847,7 +848,7 @@ fn build_driver(
         DriverSettings::EebusHeatPump(s) => {
             let identity = spine_identity(s.spine_vendor.as_deref(), s.spine_unique.as_deref());
             let id = asset(&s.asset)?;
-            let failsafe = device_failsafe(site, &id, now);
+            let failsafe = device_failsafe(site, &id, now.wall);
             let driver = ems_drv::eebus_heat_pump::HeatPump::new(id, now, &identity, failsafe)
                 .map_err(|e| StartError::Driver {
                     asset: s.asset.clone(),
@@ -942,7 +943,7 @@ pub async fn run(
     health: &Health,
     shutdown: &Shutdown,
 ) -> anyhow::Result<Running> {
-    let now = time::OffsetDateTime::now_utc();
+    let now = crate::clock::now();
 
     // The box's own store, where its two years and its learning live. Opening it
     // is allowed to fail loudly: a household configured for a record it cannot
@@ -963,7 +964,7 @@ pub async fn run(
             Some(store) => Some(store.lock().await),
             None => None,
         };
-        authority::enter(settings, held.as_deref(), now.unix_timestamp(), ready)?
+        authority::enter(settings, held.as_deref(), now.wall.unix_timestamp(), ready)?
     };
     if settings.drivers.is_empty() {
         // Not an error and not a silence. A box with no drivers keeps the house
@@ -1709,12 +1710,12 @@ mod tests {
         let mut settings = Settings::default();
         settings.obsd.url = Some("https://obsd.internal:7780".into());
         assert!(matches!(
-            assemble(&settings, None, NOW),
+            assemble(&settings, None, ems_drv::Now::simulated(NOW)),
             Err(StartError::Unnamed)
         ));
         settings.site.id = Some("haus-1".parse().unwrap());
         assert!(!matches!(
-            assemble(&settings, None, NOW),
+            assemble(&settings, None, ems_drv::Now::simulated(NOW)),
             Err(StartError::Unnamed)
         ));
         for _restart in 0..2 {
@@ -1971,13 +1972,7 @@ mod failsafe_settings_tests {
             spine_vendor: None,
             spine_unique: None,
         });
-        build_driver(
-            &settings,
-            &household.site,
-            None,
-            time::OffsetDateTime::now_utc(),
-        )
-        .map(|_| ())
+        build_driver(&settings, &household.site, None, crate::clock::now()).map(|_| ())
     }
 
     #[test]

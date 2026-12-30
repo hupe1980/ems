@@ -47,6 +47,7 @@ use ems_service::Shutdown;
 use tokio::sync::Mutex;
 use tokio::task::{AbortHandle, JoinSet};
 
+use crate::clock::now;
 use crate::drivers::{Attached, DriverId};
 use crate::runtime::transport::{Shared, wake_in};
 use crate::store::{Store, StoredIdentity};
@@ -605,7 +606,7 @@ pub async fn run(
         registry
             .lock()
             .await
-            .on_link(driver, LinkState::Down, time::OffsetDateTime::now_utc());
+            .on_link(driver, LinkState::Down, now());
         tracing::info!(%from, "the SHIP session ended");
         if shutdown.is_triggered() {
             return;
@@ -641,11 +642,10 @@ async fn next_steuerbox(
     devices: &BTreeSet<Ski>,
     shutdown: &Shutdown,
 ) -> Option<(std::net::SocketAddr, ShipConnection)> {
-    let now = time::OffsetDateTime::now_utc;
     let mut handshakes = JoinSet::new();
     let mut running: VecDeque<AbortHandle> = VecDeque::new();
     loop {
-        let wait = wake_in(registry.lock().await.deadline_of(driver), now());
+        let wait = wake_in(registry.lock().await.deadline_of(driver), now().steady);
         tokio::select! {
             () = shutdown.clone().wait() => return None,
             () = tokio::time::sleep(wait) => registry.lock().await.on_timeout_of(driver, now()),
@@ -781,22 +781,20 @@ pub async fn dial(
                     "dialled an EEBUS device"
                 );
                 session(connection, &registry, driver, &asset, &shutdown, SHIP).await;
-                registry.lock().await.on_link(
-                    driver,
-                    LinkState::Down,
-                    time::OffsetDateTime::now_utc(),
-                );
+                registry
+                    .lock()
+                    .await
+                    .on_link(driver, LinkState::Down, now());
             }
             Err(error) => {
                 // At `debug`, not `warn`. A device that is off overnight is the
                 // ordinary case, and an hourly warning about it is how a log
                 // stops being read.
                 tracing::debug!(%address, %error, "the EEBUS device could not be dialled");
-                registry.lock().await.on_link(
-                    driver,
-                    LinkState::Down,
-                    time::OffsetDateTime::now_utc(),
-                );
+                registry
+                    .lock()
+                    .await
+                    .on_link(driver, LinkState::Down, now());
             }
         }
         tokio::select! {
@@ -825,7 +823,6 @@ async fn session(
     shutdown: &Shutdown,
     alive: KeepAlive,
 ) {
-    let now = || time::OffsetDateTime::now_utc();
     registry.lock().await.on_link(driver, LinkState::Up, now());
 
     let mut pinged = false;
@@ -852,7 +849,7 @@ async fn session(
             }
         }
 
-        let wait = wake_in(registry.lock().await.deadline_of(driver), now());
+        let wait = wake_in(registry.lock().await.deadline_of(driver), now().steady);
 
         // `recv` is cancel-safe (eebus 0.13.1): a deadline that fires while it
         // waits loses nothing. Before that it awaited a flush after taking a
@@ -1026,7 +1023,7 @@ mod session_tests {
             ems_drv::eebus::Use::Lpc,
             ems_core::prelude::Power::from_kw(10.5),
             std::time::Duration::from_hours(2),
-            time::OffsetDateTime::now_utc(),
+            now(),
         );
         let driver = registry.register(Box::new(lpc), &household.site).unwrap();
         let registry = Arc::new(Mutex::new(registry));

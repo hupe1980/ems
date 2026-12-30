@@ -19,6 +19,7 @@
 
 pub mod backtest;
 pub mod benchmark;
+pub mod clock;
 pub mod config;
 pub mod demo;
 pub mod device;

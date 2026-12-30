@@ -1816,6 +1816,10 @@ mod tests {
         e.acted = Some(Action::Commanded);
         e.released_at = Some(received + time::Duration::minutes(90));
         e.assets = vec![AssetId::new("wallbox").unwrap()];
+        e.clock_set = vec![ems_grid::evidence::ClockSet {
+            at: received,
+            seconds: 3_600,
+        }];
         e.samples = (0..3)
             .map(|i| ComplianceSample {
                 at: received + time::Duration::minutes(i),

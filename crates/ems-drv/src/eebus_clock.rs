@@ -1,56 +1,58 @@
-//! The elapsed time `eebus` counts in, from the wall clock a driver is given.
+//! The elapsed time `eebus` counts in.
 
 use core::time::Duration as StdDuration;
 
 use time::{Duration, OffsetDateTime};
 
-/// How far back an instant may lie before the clock is taken to have been set.
-///
-/// The control loop stamps a command when its tick begins, so an instant a few
-/// milliseconds older than the last one is ordinary.
-const JITTER: Duration = Duration::seconds(1);
+use crate::{Now, Steady};
 
-/// Elapsed time that never runs backwards.
+/// Time since a driver was built.
 ///
 /// The heartbeat check of `[LPC-911]` and with it the failsafe are timed by
-/// this. A wall clock set back by an hour must not add an hour to them, so
-/// counting goes on from where it was.
+/// this, so it counts on the steady clock and never runs backwards.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ElapsedClock {
-    /// The wall-clock instant of zero, moved when the clock was set back.
-    origin: OffsetDateTime,
-    elapsed: StdDuration,
+pub(crate) struct Elapsed {
+    started: Steady,
+    /// The latest moment seen.
+    latest: Now,
 }
 
-impl ElapsedClock {
-    pub(crate) const fn starting(at: OffsetDateTime) -> Self {
+impl Elapsed {
+    pub(crate) const fn starting(at: Now) -> Self {
         Self {
-            origin: at,
-            elapsed: StdDuration::ZERO,
+            started: at.steady,
+            latest: at,
         }
     }
 
-    /// The time elapsed at `now`, never less than at the call before.
-    pub(crate) fn advance(&mut self, now: OffsetDateTime) -> StdDuration {
-        let last = self.wall(self.elapsed);
-        if now >= last {
-            self.elapsed = StdDuration::try_from(now - self.origin).unwrap_or(self.elapsed);
-        } else if last - now > JITTER {
-            self.origin -= last - now;
+    /// The time elapsed at `now`, never less than at the call before: the
+    /// control loop stamps a command when its tick begins, a few milliseconds
+    /// behind what the transport has already reported.
+    pub(crate) fn advance(&mut self, now: Now) -> StdDuration {
+        if now.steady >= self.latest.steady {
+            self.latest = now;
         }
-        self.elapsed
+        self.elapsed()
     }
 
     /// The time elapsed at the last call.
-    pub(crate) const fn elapsed(&self) -> StdDuration {
-        self.elapsed
+    pub(crate) fn elapsed(&self) -> StdDuration {
+        self.started.until(self.latest.steady)
     }
 
-    /// The wall-clock instant of an elapsed time, on the clock as it is set now.
-    pub(crate) fn wall(&self, elapsed: StdDuration) -> OffsetDateTime {
-        self.origin
-            .saturating_add(Duration::try_from(elapsed).unwrap_or(Duration::MAX))
+    /// When an elapsed time is reached.
+    pub(crate) fn steady(&self, elapsed: StdDuration) -> Steady {
+        self.started + signed(elapsed)
     }
+
+    /// The calendar time of an elapsed time, on the clock as it is set now.
+    pub(crate) fn wall(&self, elapsed: StdDuration) -> OffsetDateTime {
+        self.latest.at(self.steady(elapsed)).wall
+    }
+}
+
+fn signed(elapsed: StdDuration) -> Duration {
+    Duration::try_from(elapsed).unwrap_or(Duration::MAX)
 }
 
 #[cfg(test)]
@@ -61,25 +63,25 @@ mod tests {
     const START: OffsetDateTime = datetime!(2026-01-15 12:00:00 UTC);
 
     #[test]
-    fn a_clock_set_back_goes_on_counting_from_where_it_was() {
-        let mut clock = ElapsedClock::starting(START);
-        assert_eq!(clock.advance(START + Duration::seconds(90)).as_secs(), 90);
-        let set_back = START - Duration::hours(1);
-        assert_eq!(clock.advance(set_back).as_secs(), 90);
-        assert_eq!(clock.advance(set_back + Duration::seconds(5)).as_secs(), 95);
-        assert_eq!(
-            clock.wall(StdDuration::from_secs(120)),
-            set_back + Duration::seconds(30)
-        );
+    fn a_clock_that_was_set_changes_the_date_of_an_end_and_not_the_wait() {
+        for hours in [-3, 3] {
+            let start = Now::simulated(START);
+            let mut clock = Elapsed::starting(start);
+            let mut now = start + Duration::seconds(90);
+            now.wall += Duration::hours(hours);
+            assert_eq!(clock.advance(now).as_secs(), 90);
+            let end = StdDuration::from_secs(120);
+            assert_eq!(clock.wall(end), now.wall + Duration::seconds(30));
+            assert_eq!(clock.steady(end) - now.steady, Duration::seconds(30));
+        }
     }
 
     #[test]
-    fn an_instant_from_the_start_of_the_tick_does_not_move_the_clock() {
-        let mut clock = ElapsedClock::starting(START);
-        clock.advance(START + Duration::seconds(10));
-        for _ in 0..100 {
-            clock.advance(START + Duration::milliseconds(9_900));
-        }
-        assert_eq!(clock.advance(START + Duration::seconds(11)).as_secs(), 11);
+    fn a_moment_from_the_start_of_the_tick_does_not_turn_it_back() {
+        let start = Now::simulated(START);
+        let mut clock = Elapsed::starting(start);
+        clock.advance(start + Duration::seconds(10));
+        clock.advance(start + Duration::milliseconds(9_900));
+        assert_eq!(clock.elapsed().as_secs(), 10);
     }
 }

@@ -36,17 +36,18 @@ To prove that an adapter only reads, run it against the fake:
 ```rust
 use ems_drv::modbus::{Cadence, SunSpec};
 use ems_drv::testing::FakeSunSpec;
-use ems_drv::{AssetId, Driver, LinkState, OffsetDateTime};
+use ems_drv::{AssetId, Driver, LinkState, Now, OffsetDateTime};
 
 let mut device = FakeSunSpec::new().model(1, vec![0; 66]).model(124, vec![0; 24]);
 let mut driver = SunSpec::new(AssetId::new("battery")?, 1, Cadence::default()).listening_only();
-driver.on_link(LinkState::Up, OffsetDateTime::UNIX_EPOCH);
-device.serve(&mut driver, OffsetDateTime::UNIX_EPOCH, 20);
+let now = Now::simulated(OffsetDateTime::UNIX_EPOCH);
+driver.on_link(LinkState::Up, now);
+device.serve(&mut driver, now, 20);
 assert!(device.function_codes().iter().all(|f| *f == 0x03));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-A wall clock that steps back (NTP correcting a gateway that booted offline) does not stall a woken Modbus driver: a request in flight counts as unanswered and the next poll is due at once. `poll_deadline` is wall-clock time, so a host must also wake the driver at least once a cadence interval.
+Every call takes a `Now`: calendar time for stamps, and a steady time that deadlines and the § 14a failsafe count on. A gateway that boots with the wrong time and corrects it by hours changes no failsafe, limit or poll. `poll_deadline` returns the steady time to wake the driver at; `Steady::until` turns it into a wait.
 
 Read-only SunSpec units reject commands. Writable units rediscover their register map after reconnect and verify each inverter ceiling by readback. An explicitly managed virtual battery accepts bounded model 704 watt targets. Its register confirmation and measured AC power are separate observations.
 

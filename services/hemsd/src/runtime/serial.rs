@@ -11,12 +11,12 @@ use ems_drv::{
     },
 };
 use ems_service::Shutdown;
-use time::OffsetDateTime;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_serial::{DataBits, FlowControl, Parity, SerialStream, StopBits};
 
 use super::transport::Shared;
+use crate::clock;
 use crate::config::{SerialBus, SerialParity};
 use crate::drivers::Attached;
 
@@ -125,7 +125,7 @@ impl Timing {
 
 async fn links(meters: &[Meter], registry: &Shared, state: LinkState) {
     let mut guard = registry.lock().await;
-    let now = OffsetDateTime::now_utc();
+    let now = clock::now();
     for meter in meters {
         guard.on_link(meter.on.driver, state, now);
     }
@@ -150,18 +150,16 @@ async fn poll(
             let id = meter.on.driver;
             let bytes = {
                 let mut guard = registry.lock().await;
-                let now = OffsetDateTime::now_utc();
+                let now = clock::now();
                 // A request queued by the previous response has not reached the wire yet.
                 let mut bytes = guard.poll_transmit_of(id);
                 if bytes.is_none() {
-                    if guard.deadline_of(id).is_none_or(|at| at <= now) {
+                    if guard.deadline_of(id).is_none_or(|at| at <= now.steady) {
                         guard.on_timeout_of(id, now);
                         bytes = guard.poll_transmit_of(id);
                     }
                     if let Some(deadline) = guard.deadline_of(id) {
-                        next = next.min(
-                            Instant::now() + Duration::try_from(deadline - now).unwrap_or_default(),
-                        );
+                        next = next.min(Instant::now() + now.steady.until(deadline));
                     }
                 }
                 bytes
@@ -196,7 +194,7 @@ async fn poll(
                 *reported = why;
             }
             let mut guard = registry.lock().await;
-            let now = OffsetDateTime::now_utc();
+            let now = clock::now();
             if response.is_some_and(|bytes| guard.on_bytes(id, &bytes, now).is_ok()) {
                 next = Instant::now();
             } else {

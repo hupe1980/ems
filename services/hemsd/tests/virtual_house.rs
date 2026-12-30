@@ -90,7 +90,7 @@ async fn check_heat_readback(
     ] {
         running
             .overrides
-            .set(id.clone(), action, None, OffsetDateTime::now_utc())
+            .set(id.clone(), action, None, hemsd::clock::now())
             .await;
         let watts = until(
             StdDuration::from_secs(30),
@@ -100,7 +100,7 @@ async fn check_heat_readback(
                     .registry
                     .lock()
                     .await
-                    .state(Some(meter), OffsetDateTime::now_utc());
+                    .state(Some(meter), hemsd::clock::now());
                 let device = state.assets.get(id)?;
                 let temp = device.temperature_c?;
                 let grid = state.grid?.power?.get();
@@ -158,19 +158,19 @@ async fn the_commissioned_wallbox_reports_outlet_energy_and_responds_to_the_gate
     ] {
         running
             .overrides
-            .set(port.clone(), action, None, OffsetDateTime::now_utc())
+            .set(port.clone(), action, None, hemsd::clock::now())
             .await;
         let watts = until(
             StdDuration::from_secs(40),
             "metered EV response",
             async || {
-                let now = OffsetDateTime::now_utc();
+                let now = hemsd::clock::now();
                 let state = running.registry.lock().await.observe(Some(grid), now);
                 let car = state.vehicles.get(port)?;
                 let device = state.state.assets.get(port)?;
                 let flow = device.power?.get();
                 let feeder = state.state.grid?.power?.get();
-                (car.current_soc(now).is_some()
+                (car.current_soc(now.wall).is_some()
                     && car.capacity_wh == Some(60_000.0)
                     && (house.reading().grid_w - feeder).abs() < 20.0
                     && if charging {
@@ -243,7 +243,7 @@ async fn grid_curtailment_limits_a_boosted_room() {
             id.clone(),
             UserOverride::Boost,
             None,
-            OffsetDateTime::now_utc(),
+            ems_drv::Now::simulated(OffsetDateTime::now_utc()),
         )
         .await;
     until(
@@ -253,8 +253,8 @@ async fn grid_curtailment_limits_a_boosted_room() {
             let words = peer.read_holding_registers(1, 2).await.ok()?.ok()?;
             let commanded = *running.status.lock().await.commanded.get(&id)?;
             let registry = running.registry.lock().await;
-            let state = registry.state(None, OffsetDateTime::now_utc());
-            (registry.limits().steuve_ceiling == Some(limit)
+            let state = registry.state(None, hemsd::clock::now());
+            (registry.limits(hemsd::clock::now()).steuve_ceiling == Some(limit)
                 && commanded > Power::ZERO
                 && commanded <= limit
                 && state.assets.get(&id)?.power? == Power::ZERO
@@ -286,7 +286,7 @@ async fn a_shadow_gateway_reads_the_meter_and_never_writes_a_setpoint() {
     let state = std::env::temp_dir().join(format!("hems-shadow-{}.redb", uuid::Uuid::new_v4()));
     settings.store_path = Some(state.clone());
     settings.mode = hemsd::config::OperatingMode::Shadow;
-    let now = OffsetDateTime::now_utc();
+    let now = hemsd::clock::now();
     assert!(
         hemsd::runtime::assemble(&settings, None, now)
             .err()
@@ -314,7 +314,7 @@ async fn a_shadow_gateway_reads_the_meter_and_never_writes_a_setpoint() {
             pv.clone(),
             Command::ProductionCeiling(Power::ZERO),
             reason,
-            now,
+            now.wall,
         )
         .unwrap();
         assert!(
@@ -328,7 +328,7 @@ async fn a_shadow_gateway_reads_the_meter_and_never_writes_a_setpoint() {
     }
     running
         .overrides
-        .set(pv, UserOverride::Boost, None, OffsetDateTime::now_utc())
+        .set(pv, UserOverride::Boost, None, hemsd::clock::now())
         .await;
     let tick = running.status.lock().await.at;
     until(
@@ -371,7 +371,7 @@ async fn every_device_is_discovered_read_and_obeyed_over_modbus() {
                 .registry
                 .lock()
                 .await
-                .state(Some(&meter), OffsetDateTime::now_utc());
+                .state(Some(&meter), hemsd::clock::now());
             let reading = house.reading();
             let roof = state.assets.get(&pv)?.power?.outflow().get();
             let grid = state.grid?.power?.get();
@@ -394,7 +394,7 @@ async fn every_device_is_discovered_read_and_obeyed_over_modbus() {
                 .registry
                 .lock()
                 .await
-                .silent(OffsetDateTime::now_utc())
+                .silent(hemsd::clock::now())
                 .next()
                 .is_none()
                 .then_some(())
@@ -420,7 +420,7 @@ async fn every_device_is_discovered_read_and_obeyed_over_modbus() {
                 .registry
                 .lock()
                 .await
-                .state(None, OffsetDateTime::now_utc());
+                .state(None, hemsd::clock::now());
             let believed = state.assets.get(&pv)?.power?.outflow().get();
             (ceiling.get() > 0.0
                 && (ceiling.get() - commanded.get()).abs() <= 0.005 * rating.get() + 1.0
@@ -479,7 +479,7 @@ async fn the_steuerbox_reduces_the_household_and_its_silence_is_a_failsafe() {
         StdDuration::from_secs(30),
         "the guard holds the operator's limit",
         async || {
-            let limits = running.registry.lock().await.limits();
+            let limits = running.registry.lock().await.limits(hemsd::clock::now());
             (limits.steuve_ceiling == Some(limit) && !limits.in_failsafe).then_some(())
         },
     )
@@ -497,7 +497,7 @@ async fn the_steuerbox_reduces_the_household_and_its_silence_is_a_failsafe() {
                 .registry
                 .lock()
                 .await
-                .limits()
+                .limits(hemsd::clock::now())
                 .in_failsafe
                 .then_some(())
         },

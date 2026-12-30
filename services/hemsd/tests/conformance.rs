@@ -70,7 +70,7 @@ fn household(failsafe: (Power, StdDuration), started_at: OffsetDateTime) -> Lpc 
         Use::Lpc,
         failsafe.0,
         failsafe.1,
-        started_at,
+        ems_drv::Now::simulated(started_at),
     )
 }
 
@@ -130,7 +130,8 @@ impl Wire {
 
     /// Both ends learn a session is up, and each asks the other who it is.
     fn open(&mut self, seconds: i64) {
-        self.box_driver.on_link(LinkState::Up, at(seconds));
+        self.box_driver
+            .on_link(LinkState::Up, ems_drv::Now::simulated(at(seconds)));
         let source = eebus::spine::node_management(self.guard_engine.device().address());
         let destination = eebus::spine::node_management_without_device();
         for function in [
@@ -175,7 +176,7 @@ impl Wire {
                 moved = true;
                 let bytes = serde_json::to_vec(&datagram).expect("a datagram serialises");
                 self.box_driver
-                    .on_bytes(&bytes, now)
+                    .on_bytes(&bytes, ems_drv::Now::simulated(now))
                     .expect("the driver understands its own protocol");
             }
             self.drain(seconds);
@@ -222,7 +223,8 @@ impl Wire {
 
     /// Let `seconds` pass on both clocks, running each side's timers.
     fn advance_to(&mut self, seconds: i64) {
-        self.box_driver.on_timeout(at(seconds));
+        self.box_driver
+            .on_timeout(ems_drv::Now::simulated(at(seconds)));
         let _ = self
             .guard
             .handle_timeout(&mut self.guard_engine, elapsed(seconds));
@@ -506,8 +508,8 @@ fn energy_guard_black_start() -> DeviceObservation {
     let lost = 70_i64;
     let stale = 64 + 120 + 1;
     let mut alone = wire.box_driver;
-    alone.on_link(LinkState::Down, at(lost));
-    alone.on_timeout(at(stale));
+    alone.on_link(LinkState::Down, ems_drv::Now::simulated(at(lost)));
+    alone.on_timeout(ems_drv::Now::simulated(at(stale)));
     assert_eq!(
         alone.ceiling(),
         Some(Power::new(DECLARED_FAILSAFE_W)),

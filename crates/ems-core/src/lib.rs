@@ -55,6 +55,7 @@
 pub mod asset;
 pub mod calendar;
 pub mod circuit;
+pub mod clock;
 pub mod envelope;
 pub mod error;
 #[cfg(feature = "flexibility")]
@@ -78,6 +79,7 @@ pub mod prelude {
         Para9Status, Programme, PvArray, Relay, SteuVeExemption,
     };
     pub use crate::circuit::{Circuit, Circuits};
+    pub use crate::clock::{Now, Steady};
     pub use crate::envelope::Envelope;
     pub use crate::error::{IdError, SetpointError, SiteError, UnitError};
     pub use crate::ids::{AssetId, CircuitId, MaloId, MeloId, PlanId, SiteId};

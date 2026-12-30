@@ -140,7 +140,7 @@ mod tests {
              store_path = \"shadow.redb\"\n{drivers}"
         );
         let settings: Settings = toml::from_str(&text).map_err(|e| e.to_string())?;
-        crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())
+        crate::runtime::assemble(&settings, None, crate::clock::now())
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

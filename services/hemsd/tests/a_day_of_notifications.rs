@@ -13,7 +13,7 @@ fn notifications(scenario: &Scenario, goals: GoalSet) -> Vec<(usize, String)> {
     for minute in 0..24 * 60 {
         let home = serde_json::to_value(demo.home_at(minute, goals)).expect("the document");
         let at = time::OffsetDateTime::UNIX_EPOCH + time::Duration::minutes(minute as i64);
-        for event in detector.observe(&Signals::of(&home), at) {
+        for event in detector.observe(&Signals::of(&home), ems_drv::Now::simulated(at).steady) {
             if event.kind().is_some() {
                 sent.push((minute, format!("{event:?}")));
             }

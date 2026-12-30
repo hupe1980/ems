@@ -20,13 +20,12 @@ use eebus::usecases::hvac::{cdsf, mdt};
 use ems_core::prelude::AssetId;
 use ems_drv::eebus::SpineIdentity;
 use ems_drv::eebus_dhw::DhwTank;
-use ems_drv::{Driver, DriverEvent, LinkState};
-use time::OffsetDateTime;
+use ems_drv::{Driver, DriverEvent, LinkState, Now};
 use time::macros::datetime;
 
-const START: OffsetDateTime = datetime!(2026-01-15 06:00:00 UTC);
+const START: Now = Now::simulated(datetime!(2026-01-15 06:00:00 UTC));
 
-fn at(seconds: i64) -> OffsetDateTime {
+fn at(seconds: i64) -> Now {
     START + time::Duration::seconds(seconds)
 }
 

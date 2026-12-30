@@ -139,7 +139,7 @@ a = "Das Haushalts-Gateway liest SunSpec-Wechselrichter und -Zähler über Modbu
 
 [[extra.faq]]
 q = "Wie nutzt das Haushalts-Gateway eine Steuerbox?"
-a = "Die Steuerbox überträgt die Grenze des Netzbetreibers über EEBUS. Das Haushalts-Gateway setzt sie über alle steuerbaren Geräte durch und protokolliert das Ereignis."
+a = "Die Steuerbox überträgt die Grenze des Netzbetreibers über EEBUS. Das Haushalts-Gateway setzt sie über alle steuerbaren Geräte durch und bewahrt zwei Jahre einen Nachweis auf: wann die Grenze kam, wie niedrig sie war und was die Geräte in jeder Minute bezogen haben."
 
 [[extra.faq]]
 q = "Was passiert, wenn die Steuerbox verstummt?"

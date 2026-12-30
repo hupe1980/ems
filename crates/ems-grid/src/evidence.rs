@@ -12,7 +12,7 @@
 //! what was commanded, what minimum the customer was owed, when it took effect,
 //! and what was actually drawn while it lasted.
 
-use ems_core::prelude::{AssetId, GuardRule, Power};
+use ems_core::prelude::{AssetId, GuardRule, Now, Power, Steady};
 use time::{Duration, OffsetDateTime};
 
 use crate::para14a::ControlMode;
@@ -161,9 +161,51 @@ pub struct ControlEvent {
     /// What was drawn while it lasted.
     #[cfg_attr(feature = "serde", serde(default))]
     pub samples: Vec<ComplianceSample>,
+    /// Each time the clock was set while it lasted, oldest first.
+    ///
+    /// The times above are already on the clock as it was last set. This says
+    /// how far they were moved.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub clock_set: Vec<ClockSet>,
+}
+
+/// The gateway's calendar clock was set while a reduction ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ClockSet {
+    /// When it was noticed, on the clock as it was set.
+    #[cfg_attr(feature = "serde", serde(with = "time::serde::rfc3339"))]
+    pub at: OffsetDateTime,
+    /// How far it was set: positive forward, negative back.
+    pub seconds: i64,
 }
 
 impl ControlEvent {
+    /// Move every time recorded so far onto a clock that was set by `by`, and
+    /// say so.
+    fn follow_the_clock(&mut self, by: Duration, at: OffsetDateTime) {
+        self.received_at += by;
+        if let Some(applied) = &mut self.applied_at {
+            *applied += by;
+        }
+        for ceiling in &mut self.ceilings {
+            ceiling.at += by;
+        }
+        for sample in &mut self.samples {
+            sample.at += by;
+        }
+        for earlier in &mut self.clock_set {
+            earlier.at += by;
+        }
+        self.clock_set.push(ClockSet {
+            at,
+            seconds: by.whole_seconds(),
+        });
+    }
+
     /// A newly received command.
     #[must_use]
     pub fn received(
@@ -188,6 +230,7 @@ impl ControlEvent {
             assets: Vec::new(),
             source: None,
             samples: Vec::new(),
+            clock_set: Vec::new(),
         }
     }
 
@@ -273,8 +316,8 @@ impl ControlEvent {
 /// ceiling appears, samples what was actually drawn while it lasts, and closes
 /// it when the ceiling goes away. Nothing else has to remember to do anything.
 ///
-/// It is sans-I/O like the rest: `now` is a parameter, so a two-year retention
-/// policy is a unit test rather than a thing that happens in two years.
+/// Durations count on the steady clock. When the calendar clock is set, the times
+/// of the open record move with it and [`ControlEvent::clock_set`] says so.
 #[derive(Debug, Clone, Default)]
 pub struct EvidenceRecorder {
     open: Option<ControlEvent>,
@@ -283,7 +326,9 @@ pub struct EvidenceRecorder {
     /// can be answered with; one a second would be a hundred megabytes a year
     /// to say the same thing.
     sample_every: Duration,
-    last_sample: Option<OffsetDateTime>,
+    last_sample: Option<Steady>,
+    /// The moment of the tick before.
+    last_tick: Option<Now>,
 }
 
 /// What the recorder saw on one tick.
@@ -322,8 +367,17 @@ impl EvidenceRecorder {
         &mut self,
         observation: Observation,
         assets: &[AssetId],
-        now: OffsetDateTime,
+        moment: Now,
     ) -> Option<&ControlEvent> {
+        let now = moment.wall;
+        if let Some(last) = self.last_tick.replace(moment)
+            && let Some(event) = &mut self.open
+        {
+            let jump = moment.jump_since(last);
+            if !jump.is_zero() {
+                event.follow_the_clock(jump, now);
+            }
+        }
         match (observation.ceiling, self.open.is_some()) {
             // A reduction begins.
             (Some(ceiling), false) => {
@@ -382,14 +436,14 @@ impl EvidenceRecorder {
             }
             let due = self
                 .last_sample
-                .is_none_or(|last| now - last >= self.sample_every);
+                .is_none_or(|last| moment.steady - last >= self.sample_every);
             if due && let Some(ceiling) = observation.ceiling {
                 event.samples.push(ComplianceSample {
                     at: now,
                     netzwirksam: observation.netzwirksam,
                     ceiling,
                 });
-                self.last_sample = Some(now);
+                self.last_sample = Some(moment.steady);
             }
         }
         None
@@ -514,7 +568,7 @@ mod recorder_tests {
     use super::*;
     use time::macros::datetime;
 
-    const T0: OffsetDateTime = datetime!(2026-01-15 17:00:00 UTC);
+    const T0: Now = Now::simulated(datetime!(2026-01-15 17:00:00 UTC));
 
     fn observation(ceiling: Option<f64>, netzwirksam: f64) -> Observation {
         Observation {
@@ -524,6 +578,42 @@ mod recorder_tests {
             minimum_power: Power::from_kw(7.56),
             netzwirksam: Power::from_kw(netzwirksam),
             applied: true,
+        }
+    }
+
+    #[test]
+    fn a_clock_that_was_set_leaves_the_record_whole() {
+        for hours in [-1, 1] {
+            let jump = Duration::hours(hours);
+            let mut r = EvidenceRecorder::new();
+            for second in 0..=600 {
+                let mut now = T0 + Duration::seconds(second);
+                if second >= 150 {
+                    now.wall += jump;
+                }
+                let ceiling = (second < 600).then_some(7.56);
+                r.observe(observation(ceiling, 5.0), &assets(), now);
+            }
+
+            let event = r.closed().first().expect("the reduction ended");
+            assert_eq!(event.duration(), Some(Duration::minutes(10)));
+            assert_eq!(event.received_at, T0.wall + jump, "on the corrected clock");
+            assert_eq!(event.latency(), Some(Duration::ZERO));
+            assert_eq!(event.samples.len(), 10);
+            assert!(
+                event
+                    .samples
+                    .windows(2)
+                    .all(|w| w[1].at - w[0].at == Duration::MINUTE),
+                "one a minute, without a gap"
+            );
+            assert_eq!(
+                event.clock_set,
+                [ClockSet {
+                    at: T0.wall + Duration::seconds(150) + jump,
+                    seconds: jump.whole_seconds(),
+                }]
+            );
         }
     }
 
@@ -679,9 +769,9 @@ mod recorder_tests {
         let mut r = run(Some(7.56), 6.0, 5);
         r.observe(observation(None, 0.0), &assets(), T0 + Duration::minutes(5));
         assert_eq!(r.closed().len(), 1);
-        r.prune(T0 + Duration::days(700));
+        r.prune(T0.wall + Duration::days(700));
         assert_eq!(r.closed().len(), 1, "still inside the two years");
-        r.prune(T0 + Duration::days(740));
+        r.prune(T0.wall + Duration::days(740));
         assert_eq!(r.closed(), []);
     }
 
@@ -736,7 +826,7 @@ mod recorder_tests {
         assert_eq!(event.first_ceiling(), Power::from_kw(7.56));
         assert_eq!(event.last_ceiling(), Power::from_kw(4.2));
         assert_eq!(event.strictest_ceiling(), Power::from_kw(4.2));
-        assert_eq!(event.ceilings[1].at, T0 + Duration::minutes(20));
+        assert_eq!(event.ceilings[1].at, T0.wall + Duration::minutes(20));
         // The first instruction was lawful, the second was not: 4,2 kW against
         // 8 kW owed. `below_minimum` has to see the whole sequence to say so.
         assert!(!event.ceilings[0].below_minimum());

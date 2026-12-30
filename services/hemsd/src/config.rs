@@ -2193,7 +2193,7 @@ meter_id = "06855817"
     fn the_shipped_example_is_a_box_that_would_start() {
         // Exercise the same driver and site validation used at startup.
         let settings: Settings = toml::from_str(EXAMPLE).expect("the shipped example parses");
-        crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())
+        crate::runtime::assemble(&settings, None, crate::clock::now())
             .expect("the shipped example describes a box that starts");
     }
 
@@ -2513,7 +2513,7 @@ kind = "eebus-lpc"
 asset = "netzanschluss"
 "#;
         let settings: Settings = toml::from_str(text).expect("a valid driver list");
-        crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())
+        crate::runtime::assemble(&settings, None, crate::clock::now())
             .expect("one driver drives the wallbox and the other watches it");
     }
 
@@ -2535,7 +2535,7 @@ kind = "eebus-lpc"
 asset = "netzanschluss"
 "#;
         let settings: Settings = toml::from_str(text).expect("a valid driver list");
-        crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())
+        crate::runtime::assemble(&settings, None, crate::clock::now())
             .expect("the unit drives its compressor and reports its rooms");
     }
 
@@ -2599,7 +2599,7 @@ asset = "netzanschluss"
             "and an unscaled one defaults to 1, not to 0"
         );
         // This map declares no writes. A controllable heat pump needs an actuator.
-        let refused = crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())
+        let refused = crate::runtime::assemble(&settings, None, crate::clock::now())
             .err()
             .expect("a heat pump nothing can move is refused");
         assert!(
@@ -2632,7 +2632,7 @@ kind = "eebus-lpc"
 asset = "netzanschluss"
 "#;
         let settings: Settings = toml::from_str(text).expect("a valid driver list");
-        crate::runtime::assemble(&settings, None, time::OffsetDateTime::now_utc())
+        crate::runtime::assemble(&settings, None, crate::clock::now())
             .expect("one driver both reads the tank and asks it to heat");
     }
 

@@ -18,13 +18,12 @@ use eebus::usecases::monitoring::{Measurand, MonitoredUnit, Quantity};
 use ems_core::prelude::AssetId;
 use ems_drv::eebus::SpineIdentity;
 use ems_drv::eebus_ev::EvCharger;
-use ems_drv::{Driver, DriverEvent, LinkState, VehiclePresence};
-use time::OffsetDateTime;
+use ems_drv::{Driver, DriverEvent, LinkState, Now, VehiclePresence};
 use time::macros::datetime;
 
-const START: OffsetDateTime = datetime!(2026-01-15 18:00:00 UTC);
+const START: Now = Now::simulated(datetime!(2026-01-15 18:00:00 UTC));
 
-fn at(seconds: i64) -> OffsetDateTime {
+fn at(seconds: i64) -> Now {
     START + time::Duration::seconds(seconds)
 }
 
@@ -331,7 +330,7 @@ fn a_car_filling_up_is_reported_and_a_car_holding_still_is_not() {
     wire.tick(62);
     assert_eq!(
         wire.sessions().last().unwrap().at,
-        at(62),
+        at(62).wall,
         "a fresh poll confirms an unchanged SoC once per interval"
     );
 

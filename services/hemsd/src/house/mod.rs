@@ -964,7 +964,7 @@ mod tests {
         assert_eq!(site.pv, scenario.config.pv);
         assert_eq!(site.battery, scenario.config.battery);
         assert_eq!(site.location, scenario.config.location);
-        crate::runtime::assemble(&settings, None, OffsetDateTime::now_utc())
+        crate::runtime::assemble(&settings, None, crate::clock::now())
             .expect("and describes a site the box will start on");
     }
 

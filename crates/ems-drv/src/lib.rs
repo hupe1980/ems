@@ -56,6 +56,7 @@ pub mod modbus;
 pub mod testing;
 
 pub use capability::DriverCapabilities;
+pub use ems_core::clock::{Now, Steady};
 pub use event::{
     CommandOutcome, DriverEvent, Failsafe, FeedInFactor, Flexibility, GridLimit, LimitDirection,
     LimitSource, VehiclePresence,
@@ -133,7 +134,7 @@ pub trait Driver {
     }
 
     /// Confirmed battery control state, where the device implements bounded dispatch.
-    fn storage_feedback(&self, _now: OffsetDateTime) -> Option<StorageFeedback> {
+    fn storage_feedback(&self, _now: Now) -> Option<StorageFeedback> {
         None
     }
 
@@ -176,7 +177,7 @@ pub trait Driver {
     /// that owns the socket therefore reports it here.
     ///
     /// The default does nothing, for a stateless driver.
-    fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
+    fn on_link(&mut self, state: LinkState, now: Now) {
         let _ = (state, now);
     }
 
@@ -185,14 +186,14 @@ pub trait Driver {
     /// # Errors
     /// [`DriverError::Malformed`] when they are not a frame. The link survives;
     /// it is the caller's decision whether a rate of them is an outage.
-    fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError>;
+    fn on_bytes(&mut self, bytes: &[u8], now: Now) -> Result<(), DriverError>;
 
     /// The deadline passed and nothing arrived.
     ///
     /// This is where a heartbeat is missed and a failsafe is entered, so it is
     /// **not** optional and it is not an error path: for a grid driver it is the
     /// most important call in the trait.
-    fn on_timeout(&mut self, now: OffsetDateTime);
+    fn on_timeout(&mut self, now: Now);
 
     /// Ask the device to do something.
     ///
@@ -200,7 +201,7 @@ pub trait Driver {
     /// [`DriverError::Unsupported`] where [`Driver::capabilities`] said so, and
     /// [`DriverError::NotConnected`] where the link is down. Neither is a reason
     /// to drop the command silently.
-    fn command(&mut self, command: &Command, now: OffsetDateTime) -> Result<(), DriverError>;
+    fn command(&mut self, command: &Command, now: Now) -> Result<(), DriverError>;
 
     /// The next thing that happened, if anything has.
     ///
@@ -216,7 +217,7 @@ pub trait Driver {
     ///
     /// `None` means "only when bytes arrive". A driver with a heartbeat should
     /// never return `None`: that is what makes the failsafe reachable.
-    fn poll_deadline(&self) -> Option<OffsetDateTime>;
+    fn poll_deadline(&self) -> Option<Steady>;
 }
 
 /// Last bounded storage setting confirmed by the device.

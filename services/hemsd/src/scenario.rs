@@ -692,16 +692,16 @@ fn apply_to_the_machine(
 ) {
     use ems_drv::eebus::LimitWrite;
     match command {
-        ems_sim::Command::Heartbeat => lpc.on_heartbeat(now),
+        ems_sim::Command::Heartbeat => lpc.on_heartbeat(ems_drv::Now::simulated(now)),
         ems_sim::Command::Limit { value, duration } => {
             let write = match duration.and_then(|d| std::time::Duration::try_from(d).ok()) {
                 Some(d) => LimitWrite::active_for(value.get(), d),
                 None => LimitWrite::active(value.get()),
             };
-            lpc.on_limit(&write, now);
+            lpc.on_limit(&write, ems_drv::Now::simulated(now));
         }
         ems_sim::Command::Release => {
-            lpc.on_limit(&LimitWrite::deactivated(), now);
+            lpc.on_limit(&LimitWrite::deactivated(), ems_drv::Now::simulated(now));
         }
     }
 }
@@ -1482,7 +1482,7 @@ fn run_with(
         // The Failsafe Duration Minimum `[LPC-022]` allows, from the crate that
         // enforces the range rather than from a constant restated here.
         *ems_drv::eebus::FAILSAFE_DURATION_RANGE.start(),
-        start,
+        ems_drv::Now::simulated(start),
     );
 
     // ── Prices and forecasts ────────────────────────────────────────────────
@@ -1651,7 +1651,7 @@ fn run_with(
         for command in steuerbox.poll(now) {
             apply_to_the_machine(&mut lpc, command, now);
         }
-        lpc.on_timeout(now);
+        lpc.on_timeout(ems_drv::Now::simulated(now));
         let ceiling = lpc.ceiling();
         if ceiling != previous_ceiling {
             ceiling_since = ceiling.map(|_| now);
@@ -2480,7 +2480,7 @@ fn run_with(
                 applied: !decision.setpoints.is_empty(),
             },
             &steuve_ids,
-            now,
+            ems_drv::Now::simulated(now),
         );
 
         if let Some(slot) = recording.as_deref_mut() {
@@ -2579,7 +2579,7 @@ fn run_with(
             applied: false,
         },
         &[],
-        now,
+        ems_drv::Now::simulated(now),
     );
     result.control_events = evidence
         .closed()

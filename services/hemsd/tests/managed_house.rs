@@ -181,12 +181,12 @@ fn registry() -> (
 async fn until(
     registry: &Arc<Mutex<Registry>>,
     attempts: usize,
-    check: impl Fn(&mut Registry, time::OffsetDateTime) -> bool,
+    check: impl Fn(&mut Registry, ems_drv::Now) -> bool,
 ) -> bool {
     for _ in 0..attempts {
         {
             let mut held = registry.lock().await;
-            if check(&mut held, time::OffsetDateTime::now_utc()) {
+            if check(&mut held, hemsd::clock::now()) {
                 return true;
             }
         }
@@ -227,7 +227,7 @@ async fn a_reading_travels_from_a_socket_to_the_guard() {
          `the logic is right` and `the house is managed`"
     );
 
-    let now = time::OffsetDateTime::now_utc();
+    let now = hemsd::clock::now();
     let power = registry
         .lock()
         .await
@@ -340,7 +340,7 @@ async fn a_device_that_stops_answering_stops_being_believed() {
     let mut held = registry.lock().await;
     let stale = held.observe(
         None,
-        time::OffsetDateTime::now_utc() + hemsd::drivers::SILENCE + time::Duration::seconds(1),
+        hemsd::clock::now() + hemsd::drivers::SILENCE + time::Duration::seconds(1),
     );
     assert!(
         stale.silent.contains(&asset),
@@ -364,7 +364,7 @@ async fn a_grid_driver_with_no_transport_still_runs_its_clock() {
     // ever in contact it releases itself, and it reports that.
     let household = hemsd::Household::build(&hemsd::HouseholdConfig::default())
         .expect("the reference household");
-    let start = time::OffsetDateTime::now_utc();
+    let start = hemsd::clock::now();
     let mut registry = Registry::new();
     let _driver = registry
         .register(
@@ -381,22 +381,22 @@ async fn a_grid_driver_with_no_transport_still_runs_its_clock() {
 
     // Untouched: nothing has been reported at all, because a state machine that
     // has not been asked anything has not said anything.
-    let _ = registry.drain();
-    assert_eq!(registry.limits().steuve_ceiling, None);
+    let _ = registry.drain(hemsd::clock::now());
+    assert_eq!(registry.limits(hemsd::clock::now()).steuve_ceiling, None);
 
     // Two minutes of a clock and no Energy Guard, which is what
     // `transport::clock_only` supplies.
     registry.on_timeout(start + time::Duration::seconds(121));
-    let _ = registry.drain();
+    let _ = registry.drain(hemsd::clock::now());
 
     assert_eq!(
-        registry.limits().steuve_ceiling,
+        registry.limits(hemsd::clock::now()).steuve_ceiling,
         None,
         "a Controllable System that has never been in contact releases itself \
          rather than holding a limit nobody is maintaining — `[LPC-922]`"
     );
     assert!(
-        !registry.limits().in_failsafe,
+        !registry.limits(hemsd::clock::now()).in_failsafe,
         "and it is not in the failsafe either: the failsafe is what happens when \
          a guard that *was* talking stops, which is a different event in the \
          Nachweis of `[A1 7.2]`"
@@ -418,7 +418,7 @@ async fn a_reduction_a_running_box_lived_through_reaches_its_two_year_record() {
     // record as it runs.
     let household = hemsd::Household::build(&hemsd::HouseholdConfig::default())
         .expect("the reference household");
-    let start = time::OffsetDateTime::now_utc();
+    let start = hemsd::clock::now();
 
     // A Steuerbox that takes control and then reduces the household to 4,2 kW.
     let mut lpc = ems_drv::eebus::Lpc::new(
@@ -480,7 +480,7 @@ async fn a_reduction_a_running_box_lived_through_reaches_its_two_year_record() {
                 applied: false,
             },
             &assets,
-            now + time::Duration::minutes(90),
+            ems_drv::Now::simulated((now + time::Duration::minutes(90)).wall),
         )
         .cloned()
         .expect("a reduction that lifts closes its record");
@@ -597,7 +597,7 @@ async fn a_boost_reaches_the_arbiter_and_still_loses_to_the_grid() {
 
     let household = hemsd::Household::build(&hemsd::HouseholdConfig::default())
         .expect("the reference household");
-    let now = time::OffsetDateTime::now_utc();
+    let now = hemsd::clock::now();
 
     let overrides = Overrides::new();
     overrides
@@ -618,7 +618,7 @@ async fn a_boost_reaches_the_arbiter_and_still_loses_to_the_grid() {
     let arbiter = ems_realtime::Arbiter::new(ems_realtime::ArbiterConfig::default());
     let limits = ems_realtime::guard::GridLimits {
         steuve_ceiling: Some(Power::from_kw(4.2)),
-        steuve_since: Some(now),
+        steuve_since: Some(now.wall),
         ..ems_realtime::guard::GridLimits::default()
     };
     let state = ems_realtime::guard::SiteState::default();
@@ -627,7 +627,7 @@ async fn a_boost_reaches_the_arbiter_and_still_loses_to_the_grid() {
     let phases = std::collections::BTreeMap::new();
 
     let decision = arbiter.tick(ems_realtime::Tick {
-        now,
+        now: now.wall,
         site: &household.site,
         state: &state,
         limits: &limits,

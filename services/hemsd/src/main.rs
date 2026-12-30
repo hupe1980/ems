@@ -647,7 +647,7 @@ async fn manage(
         // into the box's record would make the answer depend on what an
         // operator happened to have written — which is exactly the thing the
         // installer is not checking here.
-        let running = hemsd::runtime::assemble(&settings, None, now)?;
+        let running = hemsd::runtime::assemble(&settings, None, hemsd::clock::now())?;
         // The SKI is printed because an installer has to give it to the metering point
         // operator before a Steuerbox can be told to trust this box.
         //
@@ -895,10 +895,7 @@ async fn confirm_device(
     let wait = async {
         loop {
             {
-                let state = registry
-                    .lock()
-                    .await
-                    .state(None, time::OffsetDateTime::now_utc());
+                let state = registry.lock().await.state(None, hemsd::clock::now());
                 if roles.iter().all(|role| {
                     state.assets.iter().any(|(id, measurement)| {
                         id.as_str() == role.asset() && role.measured(measurement)

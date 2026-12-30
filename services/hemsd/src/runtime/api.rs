@@ -24,6 +24,7 @@ use axum::routing::{get, put};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
+use crate::clock;
 use crate::runtime::control::Status;
 use crate::runtime::ship::Trust;
 use time::OffsetDateTime;
@@ -794,7 +795,7 @@ async fn set_override(
             return Err(StatusCode::CONFLICT);
         }
     }
-    let now = time::OffsetDateTime::now_utc();
+    let now = clock::now();
     let held = local
         .overrides
         .set(
@@ -813,14 +814,14 @@ async fn set_override(
     tracing::info!(
         %asset,
         what = ?held.what,
-        until = %rfc3339(held.until),
+        until = %rfc3339(held.until(now)),
         subject = %subject(who.as_deref()),
         "a household override"
     );
     Ok(Json(OverrideView {
         asset: asset.to_string(),
         what: held.what,
-        until: rfc3339(held.until),
+        until: rfc3339(held.until(now)),
     }))
 }
 
@@ -859,7 +860,7 @@ async fn clear_overrides(
 
 /// What is in force.
 async fn list_overrides(State(local): State<Local>) -> Json<Vec<OverrideView>> {
-    let now = time::OffsetDateTime::now_utc();
+    let now = clock::now();
     Json(
         local
             .overrides
@@ -869,7 +870,7 @@ async fn list_overrides(State(local): State<Local>) -> Json<Vec<OverrideView>> {
             .map(|(asset, held)| OverrideView {
                 asset: asset.to_string(),
                 what: held.what,
-                until: rfc3339(held.until),
+                until: rfc3339(held.until(now)),
             })
             .collect(),
     )
@@ -1235,7 +1236,7 @@ async fn boost_price(
     }
     let registry = local.registry.as_ref().ok_or_else(unavailable)?;
     let id = ems_core::prelude::AssetId::new(asset).map_err(|_| unavailable())?;
-    let seen = registry.lock().await.observe(None, now);
+    let seen = registry.lock().await.observe(None, clock::now());
     let vehicle = seen
         .vehicles
         .get(&id)
@@ -1933,7 +1934,7 @@ async fn handover(
     let site = local.home.site.as_ref().ok_or(StatusCode::NOT_FOUND)?;
     let now = OffsetDateTime::now_utc();
     let confirmed = match &local.registry {
-        Some(registry) => registry.lock().await.observe(None, now).confirmed,
+        Some(registry) => registry.lock().await.observe(None, clock::now()).confirmed,
         None => std::collections::BTreeMap::new(),
     };
     Ok(Json(crate::runtime::handover::sheet(
@@ -2003,10 +2004,7 @@ async fn handover_evidence(local: &Local) -> Result<super::authority::Readiness,
     let registry = local.registry.as_ref().ok_or(StatusCode::NOT_FOUND)?;
     let site = local.home.site.as_ref().ok_or(StatusCode::NOT_FOUND)?;
     let meter = site.assets.iter().find(|a| matches!(a, ems_core::prelude::Asset::Meter(m) if m.role == ems_core::asset::MeterRole::GridConnection)).map(ems_core::prelude::Asset::id);
-    let observed = registry
-        .lock()
-        .await
-        .observe(meter, OffsetDateTime::now_utc());
+    let observed = registry.lock().await.observe(meter, clock::now());
     Ok(super::authority::readiness(site, &observed))
 }
 
@@ -2179,7 +2177,7 @@ async fn trust_check(State(local): State<Local>) -> Json<crate::doctor::Diagnost
     };
     let serial_meters = if let Some(registry) = &local.registry {
         let registry = registry.lock().await;
-        let now = time::OffsetDateTime::now_utc();
+        let now = clock::now();
         local
             .commissioning
             .serial

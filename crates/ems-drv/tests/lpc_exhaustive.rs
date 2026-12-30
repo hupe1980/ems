@@ -24,11 +24,12 @@ use std::collections::{BTreeSet, VecDeque};
 
 use ems_core::prelude::{AssetId, Power};
 use ems_drv::eebus::{FAILSAFE_DURATION_RANGE, HEARTBEAT_TIMEOUT, LimitWrite, Lpc, Use};
+use ems_drv::{Now, Steady};
 use ems_grid::LpcState;
-use time::{Duration, OffsetDateTime, macros::datetime};
+use time::{Duration, macros::datetime};
 
 /// The machine starts here.
-const T0: OffsetDateTime = datetime!(2026-01-15 00:00:00 UTC);
+const T0: Now = Now::simulated(datetime!(2026-01-15 00:00:00 UTC));
 
 /// The failsafe it is configured with — the reference household's own § 14a
 /// minimum rather than a flat 4,2 kW, which is what `hemsd` configures.
@@ -64,9 +65,14 @@ enum Action {
     ToDeadline,
     /// One second past it, which is where a `>` and a `>=` part company.
     PastDeadline,
+    /// The calendar clock is set three hours forward, past every constant.
+    ///
+    /// Leads to no state the search has not seen, or the clock would decide
+    /// when a limit ends.
+    ClockSet,
 }
 
-const ALPHABET: [Action; 7] = [
+const ALPHABET: [Action; 8] = [
     Action::Heartbeat,
     Action::LimitForever,
     Action::LimitNinetyMinutes,
@@ -74,12 +80,13 @@ const ALPHABET: [Action; 7] = [
     Action::Tick,
     Action::ToDeadline,
     Action::PastDeadline,
+    Action::ClockSet,
 ];
 
 /// The machine, the clock, and the one fact it does not publish.
 struct Node {
     machine: Lpc,
-    now: OffsetDateTime,
+    now: Now,
     /// When the last heartbeat was injected.
     ///
     /// Part of the state and not on the machine's surface: the write window
@@ -87,7 +94,7 @@ struct Node {
     /// heartbeat, so two states differing only in heartbeat freshness are **not**
     /// bisimilar. A fingerprint built from the public surface alone merges them
     /// and collapses the search.
-    last_heartbeat: Option<OffsetDateTime>,
+    last_heartbeat: Option<Steady>,
 }
 
 impl Node {
@@ -110,7 +117,7 @@ impl Node {
         match action {
             Action::Heartbeat => {
                 self.machine.on_heartbeat(self.now);
-                self.last_heartbeat = Some(self.now);
+                self.last_heartbeat = Some(self.now.steady);
             }
             Action::LimitForever => {
                 self.machine
@@ -126,7 +133,12 @@ impl Node {
                 self.machine.on_limit(&LimitWrite::deactivated(), self.now);
             }
             Action::Tick => {
-                self.now += Duration::seconds(60);
+                self.now = self.now + Duration::seconds(60);
+                self.machine.on_timeout(self.now);
+            }
+            Action::ClockSet => {
+                self.machine.on_timeout(self.now);
+                self.now.wall += Duration::hours(3);
                 self.machine.on_timeout(self.now);
             }
             Action::ToDeadline | Action::PastDeadline => {
@@ -141,6 +153,7 @@ impl Node {
                 let Some(deadline) = self
                     .machine
                     .limit_ends_at()
+                    .map(|end| self.now.steady + (end - self.now.wall))
                     .or_else(|| self.machine.deadline())
                 else {
                     return;
@@ -152,8 +165,8 @@ impl Node {
                 };
                 // Never backwards: a deadline already behind the clock would
                 // otherwise rewind it.
-                let to = (deadline + slack).max(self.now + Duration::seconds(1));
-                self.now = to;
+                let to = (deadline + slack).max(self.now.steady + Duration::seconds(1));
+                self.now = self.now.at(to);
                 self.machine.on_timeout(self.now);
             }
         }
@@ -165,18 +178,16 @@ impl Node {
         // the machine compares anything with. Beyond the cap it cannot tell one
         // age from another, so neither can this.
         let cap = 2 * 3_600 + 2;
-        let ahead = |at: Option<OffsetDateTime>| {
-            at.map(|at| (at - self.now).whole_seconds().clamp(-cap, cap))
-        };
+        let ahead = |by: Option<Duration>| by.map(|by| by.whole_seconds().clamp(-cap, cap));
         format!(
             "{:?}|{}|{:?}|{:?}|{:?}|{:?}",
             self.machine.state(),
             self.machine.is_controlled(),
             self.machine.ceiling().map(|p| p.get().round() as i64),
-            ahead(self.machine.deadline()),
-            ahead(self.machine.limit_ends_at()),
+            ahead(self.machine.deadline().map(|at| at - self.now.steady)),
+            ahead(self.machine.limit_ends_at().map(|at| at - self.now.wall)),
             self.last_heartbeat
-                .map(|at| (self.now - at).whole_seconds().clamp(0, cap)),
+                .map(|at| (self.now.steady - at).whole_seconds().clamp(0, cap)),
         )
     }
 
@@ -209,7 +220,7 @@ impl Node {
             let timeout = Duration::try_from(HEARTBEAT_TIMEOUT).unwrap_or(Duration::ZERO);
             let fresh = self
                 .last_heartbeat
-                .is_some_and(|at| self.now - at <= timeout);
+                .is_some_and(|at| self.now.steady - at <= timeout);
             if !fresh {
                 return fail("controlled without a heartbeat in the last 120 s");
             }
@@ -222,7 +233,7 @@ impl Node {
     /// The liveness half, and it is checked from **every** reachable state
     /// rather than from a scenario somebody chose.
     fn released_by_silence_alone(&mut self) -> Option<String> {
-        let started = self.now;
+        let started = self.now.steady;
         // Generous: the failsafe minimum, the heartbeat timeout, a limit's own
         // duration, and slack. The point is that it terminates at all.
         let horizon = started + Duration::hours(30);
@@ -230,14 +241,14 @@ impl Node {
             let Some(deadline) = self.machine.deadline() else {
                 return Some("restrained with no deadline, so silence never ends it".into());
             };
-            let to = (deadline + Duration::seconds(1)).max(self.now + Duration::seconds(1));
+            let to = (deadline + Duration::seconds(1)).max(self.now.steady + Duration::seconds(1));
             if to > horizon {
                 return Some(format!(
                     "not released within thirty hours of silence, still {:?}",
                     self.machine.state()
                 ));
             }
-            self.now = to;
+            self.now = self.now.at(to);
             self.machine.on_timeout(self.now);
         }
         None
@@ -265,7 +276,14 @@ fn every_reachable_state_upholds_the_invariants_and_releases_on_silence() {
             for earlier in &path {
                 node.step(*earlier);
             }
-            node.step(action);
+            if action == Action::ClockSet {
+                node.machine.on_timeout(node.now);
+                let before = node.fingerprint();
+                node.step(action);
+                assert_eq!(node.fingerprint(), before, "after {path:?}");
+            } else {
+                node.step(action);
+            }
             states += 1;
 
             let mut route = path.clone();

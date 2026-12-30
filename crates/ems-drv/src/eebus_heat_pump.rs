@@ -34,12 +34,11 @@ use eebus::usecases::monitoring::{MonitoringApplianceActor, MonitoringEvent, Uni
 use eebus::usecases::ohpcf::{self, CompressorOffer};
 use ems_core::prelude::{AssetId, Measurement, Power};
 use ems_core::setpoint::Command;
-use time::OffsetDateTime;
 
-use crate::eebus_clock::ElapsedClock;
+use crate::eebus_clock::Elapsed;
 use crate::{
     CommandOutcome, Driver, DriverCapabilities, DriverError, DriverEvent, Flexibility, LinkState,
-    eebus::SpineIdentity,
+    Now, Steady, eebus::SpineIdentity,
 };
 
 /// The entity and feature this appliance drives from.
@@ -99,7 +98,7 @@ pub struct HeatPump {
     sequence: Option<PowerSequenceId>,
     /// The last offer reported upwards, so an unchanged one is not re-emitted.
     last: Option<Flexibility>,
-    clock: ElapsedClock,
+    clock: Elapsed,
     link: LinkState,
     events: Vec<DriverEvent>,
     /// The Energy Guard: what turns a ceiling into an LPC limit.
@@ -120,7 +119,7 @@ impl HeatPump {
     /// device address, or `failsafe` is not a power of 0 W or more.
     pub fn new(
         asset: AssetId,
-        started_at: OffsetDateTime,
+        started_at: Now,
         identity: &SpineIdentity,
         failsafe: Power,
     ) -> Result<Self, DriverError> {
@@ -168,7 +167,7 @@ impl HeatPump {
             flexibility: None,
             sequence: None,
             last: None,
-            clock: ElapsedClock::starting(started_at),
+            clock: Elapsed::starting(started_at),
             link: LinkState::Down,
             events: Vec::new(),
             guard,
@@ -178,7 +177,7 @@ impl HeatPump {
     }
 
     /// Say what became of a limit.
-    fn answered(&mut self, reports: Vec<GuardEvent>, now: OffsetDateTime) {
+    fn answered(&mut self, reports: Vec<GuardEvent>, now: Now) {
         for report in reports {
             let outcome = match report {
                 GuardEvent::Ready { device, .. } => {
@@ -190,14 +189,14 @@ impl HeatPump {
                 GuardEvent::LimitAccepted { limit, .. } if limit.is_active => CommandOutcome {
                     accepted: true,
                     confirmed: Some(Power::new(limit.watts())),
-                    at: now,
+                    at: now.wall,
                     detail: None,
                 },
                 GuardEvent::LimitRefused { limit, error, .. } if limit.is_active => {
                     CommandOutcome {
                         accepted: false,
                         confirmed: None,
-                        at: now,
+                        at: now.wall,
                         detail: Some(format!(
                             "the heat pump refused {limit}, SPINE error {}",
                             error.number()
@@ -210,13 +209,13 @@ impl HeatPump {
                 } => CommandOutcome {
                     accepted: false,
                     confirmed: None,
-                    at: now,
+                    at: now.wall,
                     detail: Some("the heat pump did not answer the limit".into()),
                 },
                 GuardEvent::LimitUnavailable { .. } => CommandOutcome {
                     accepted: false,
                     confirmed: None,
-                    at: now,
+                    at: now.wall,
                     detail: Some("the heat pump lists no limit this box may write".into()),
                 },
                 _ => continue,
@@ -269,7 +268,7 @@ impl HeatPump {
         }
     }
 
-    fn consume(&mut self, elapsed: StdDuration, now: OffsetDateTime) {
+    fn consume(&mut self, elapsed: StdDuration, now: Now) {
         while let Some(event) = self.engine.poll_event() {
             let reports = self.guard.handle_event(&mut self.engine, &event, elapsed);
             self.answered(reports, now);
@@ -277,7 +276,7 @@ impl HeatPump {
         }
     }
 
-    fn follow(&mut self, event: &SpineEvent, elapsed: StdDuration, now: OffsetDateTime) {
+    fn follow(&mut self, event: &SpineEvent, elapsed: StdDuration, now: Now) {
         match event {
             SpineEvent::UseCasesUpdated { device } | SpineEvent::DiscoveryUpdated { device } => {
                 self.follow_rooms(device, elapsed);
@@ -368,7 +367,7 @@ impl HeatPump {
     }
 
     /// Fold a room's reading in and report the house's air temperature.
-    fn watch_rooms(&mut self, event: &SpineEvent, elapsed: StdDuration, now: OffsetDateTime) {
+    fn watch_rooms(&mut self, event: &SpineEvent, elapsed: StdDuration, now: Now) {
         for event in self.monitor.handle_event(&mut self.engine, event, elapsed) {
             match event {
                 MonitoringEvent::Measured { unit, .. } => self.measured(&unit, now),
@@ -384,14 +383,14 @@ impl HeatPump {
         }
     }
 
-    fn measured(&mut self, unit: &UnitId, now: OffsetDateTime) {
+    fn measured(&mut self, unit: &UnitId, now: Now) {
         if self.outdoors.as_ref() == Some(unit) {
             if let Some((degrees, stamp)) = self
                 .monitor
                 .readings(unit)
                 .and_then(|readings| readings.read_at(&mot::MEASURAND))
             {
-                let mut measurement = Measurement::at(crate::eebus::taken_at(stamp, now));
+                let mut measurement = Measurement::at(crate::eebus::taken_at(stamp, now.wall));
                 measurement.outdoor_c = Some(degrees);
                 self.events.push(DriverEvent::Measured(measurement));
             }
@@ -407,7 +406,7 @@ impl HeatPump {
         else {
             return;
         };
-        let at = crate::eebus::taken_at(stamp, now);
+        let at = crate::eebus::taken_at(stamp, now.wall);
         if let Some(room) = self.rooms.iter_mut().find(|(id, _)| id == unit) {
             room.1 = Some(degrees);
         }
@@ -427,13 +426,13 @@ impl HeatPump {
     }
 
     /// Read one payload and report what changed.
-    fn offered(&mut self, data: &eebus::model::CmdData, now: OffsetDateTime) {
+    fn offered(&mut self, data: &eebus::model::CmdData, now: Now) {
         // Phase D — "there is no process" — is a *fact* rather than a parse
         // failure, and it is the one that has to reach the planner: a compressor
         // with nothing to offer is one no plan may schedule.
         if ohpcf::is_absent(data) {
             self.sequence = None;
-            self.report(None, now);
+            self.report(None);
             return;
         }
         let Some(offer) = CompressorOffer::read(data) else {
@@ -444,31 +443,28 @@ impl HeatPump {
         // is refused every time, and blame the household's heat pump for it.
         if !offer.remote_controllable {
             self.sequence = None;
-            self.report(None, now);
+            self.report(None);
             return;
         }
         self.sequence = Some(offer.sequence);
-        self.report(
-            Some(Flexibility {
-                asset: self.asset.clone(),
-                power: offer.power_watts.map(Power::new),
-                min_run: offer.active_duration_min.and_then(as_time),
-                min_rest: offer.pause_duration_min.and_then(as_time),
-                running: matches!(
-                    offer.state,
-                    eebus::model::PowerSequenceState::Running
-                        | eebus::model::PowerSequenceState::Paused
-                ),
-                stoppable: offer.is_stoppable,
-                pausable: offer.is_pausable,
-                at: now,
-            }),
-            now,
-        );
+        self.report(Some(Flexibility {
+            asset: self.asset.clone(),
+            power: offer.power_watts.map(Power::new),
+            min_run: offer.active_duration_min.and_then(as_time),
+            min_rest: offer.pause_duration_min.and_then(as_time),
+            running: matches!(
+                offer.state,
+                eebus::model::PowerSequenceState::Running
+                    | eebus::model::PowerSequenceState::Paused
+            ),
+            stoppable: offer.is_stoppable,
+            pausable: offer.is_pausable,
+            at: now.wall,
+        }));
     }
 
     /// Emit an offer, or its absence, where it is news.
-    fn report(&mut self, offer: Option<Flexibility>, _now: OffsetDateTime) {
+    fn report(&mut self, offer: Option<Flexibility>) {
         // Compared without the timestamp: an offer restated unchanged is not
         // news, and the registry is edge-driven.
         let same = match (&self.last, &offer) {
@@ -486,11 +482,7 @@ impl HeatPump {
     }
 
     /// Write one of OHPCF's four commands against the announced sequence.
-    fn instruct(
-        &mut self,
-        data: eebus::model::CmdData,
-        now: OffsetDateTime,
-    ) -> Result<(), DriverError> {
+    fn instruct(&mut self, data: eebus::model::CmdData, now: Now) -> Result<(), DriverError> {
         let (Some(server), Some(_)) = (self.flexibility.clone(), self.sequence) else {
             return Err(DriverError::Unsupported(
                 "this compressor has not offered a controllable sequence".into(),
@@ -524,7 +516,7 @@ impl Driver for HeatPump {
         DriverCapabilities::device().on_change()
     }
 
-    fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
+    fn on_bytes(&mut self, bytes: &[u8], now: Now) -> Result<(), DriverError> {
         let datagram: eebus::model::Datagram = serde_json::from_slice(bytes)
             .map_err(|e| DriverError::Malformed(format!("not a SPINE datagram: {e}")))?;
         let elapsed = self.clock.advance(now);
@@ -533,7 +525,7 @@ impl Driver for HeatPump {
         Ok(())
     }
 
-    fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
+    fn on_link(&mut self, state: LinkState, now: Now) {
         // A session's facts go with the session. An offer kept across the gap
         // would have the planner schedule a process on a device that may have
         // been replaced, against a sequence id it no longer publishes.
@@ -566,7 +558,7 @@ impl Driver for HeatPump {
         }
     }
 
-    fn on_timeout(&mut self, now: OffsetDateTime) {
+    fn on_timeout(&mut self, now: Now) {
         let elapsed = self.clock.advance(now);
         self.engine.handle_timeout(elapsed);
         let reports = self.guard.handle_timeout(&mut self.engine, elapsed);
@@ -579,7 +571,7 @@ impl Driver for HeatPump {
     /// A ceiling is a limit, never a stop: a unit that takes no LPC limit refuses
     /// it, because aborting the compressor's process instead would turn a limit
     /// it could have respected into a stop nobody asked for.
-    fn command(&mut self, command: &Command, now: OffsetDateTime) -> Result<(), DriverError> {
+    fn command(&mut self, command: &Command, now: Now) -> Result<(), DriverError> {
         let sequence = self.sequence;
         match command {
             Command::OnOff(true) => {
@@ -645,11 +637,11 @@ impl Driver for HeatPump {
         serde_json::to_vec(&datagram).ok()
     }
 
-    fn poll_deadline(&self) -> Option<OffsetDateTime> {
+    fn poll_deadline(&self) -> Option<Steady> {
         // With nobody to limit there is no heartbeat to keep.
         let guard = (self.link == LinkState::Up && self.guard.peers().next().is_some())
             .then(|| self.guard.poll_timeout());
         let soonest = self.engine.poll_timeout().into_iter().chain(guard).min()?;
-        Some(self.clock.wall(soonest))
+        Some(self.clock.steady(soonest))
     }
 }

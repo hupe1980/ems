@@ -22,7 +22,7 @@ async fn wait_for(registry: &Shared, grid: &AssetId, test: impl Fn(&Observed) ->
             let observed = registry
                 .lock()
                 .await
-                .observe(Some(grid), OffsetDateTime::now_utc());
+                .observe(Some(grid), crate::clock::now());
             if test(&observed) {
                 return observed;
             }

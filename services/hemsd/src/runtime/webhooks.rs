@@ -22,6 +22,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use base64::Engine as _;
+use ems_core::prelude::{Now, Steady};
 use ems_events::envelope::cloudevents_kit::{self, Limits, Refusal, filter::Filters};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
@@ -509,7 +510,7 @@ pub struct Webhooks {
 /// What the emitter remembers between observations.
 #[derive(Default)]
 struct Watch {
-    reduced_since: Option<OffsetDateTime>,
+    reduced_since: Option<Steady>,
     grid: Option<Grid>,
     feed_in: Option<f64>,
     silent: std::collections::BTreeSet<String>,
@@ -781,7 +782,7 @@ impl Webhooks {
         &self,
         detected: &[(Occurrence, Option<String>)],
         home: &serde_json::Value,
-        now: OffsetDateTime,
+        now: Now,
     ) {
         let signals = Signals::of(home);
         let mut out: Vec<(
@@ -797,7 +798,7 @@ impl Webhooks {
                 let event = occurrence.event;
                 match event {
                     Detected::ReductionBegan => {
-                        watch.reduced_since = Some(now);
+                        watch.reduced_since = Some(now.steady);
                         let r = &home["reduction"];
                         out.push((
                             occurrence.id,
@@ -813,7 +814,7 @@ impl Webhooks {
                         let lasted_s = watch
                             .reduced_since
                             .take()
-                            .map(|t| (now - t).whole_seconds());
+                            .map(|t| (now.steady - t).whole_seconds());
                         out.push((
                             occurrence.id,
                             ems_events::GRID_LPC_LIMIT_RELEASED,
@@ -863,7 +864,7 @@ impl Webhooks {
             }
         }
         for (id, r#type, subject, data) in out {
-            self.owe(id, r#type, subject, data, now).await;
+            self.owe(id, r#type, subject, data, now.wall).await;
         }
     }
 
@@ -944,6 +945,29 @@ impl Webhooks {
             });
             if let Err(error) = self.put(&kept).await {
                 tracing::warn!(%error, "a webhook delivery could not be queued");
+            }
+        }
+    }
+
+    /// The calendar clock was set by `jump` since `last`: move what was owed
+    /// before, so that it is neither given up early nor held back for hours.
+    async fn follow_the_clock(&self, last: OffsetDateTime, jump: Duration) {
+        let by = jump.whole_seconds();
+        // An event queued after a jump forward already has the new time.
+        let before = last.unix_timestamp() + by / 2;
+        for kept in self.all().await.unwrap_or_default() {
+            let moved = self
+                .change(&kept.id, |k| {
+                    for owed in &mut k.owed {
+                        if by < 0 || owed.first <= before {
+                            owed.first += by;
+                            owed.next += by;
+                        }
+                    }
+                })
+                .await;
+            if let Err(error) = moved {
+                tracing::warn!(%error, "queued webhook deliveries kept their old times");
             }
         }
     }
@@ -1177,6 +1201,7 @@ async fn post_checked(
 
 /// Deliver what is owed, every few seconds, until the box stops.
 pub async fn run(hooks: Webhooks, shutdown: ems_service::Shutdown) {
+    let mut last = crate::clock::now();
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let stop = shutdown.wait();
@@ -1196,7 +1221,13 @@ pub async fn run(hooks: Webhooks, shutdown: ems_service::Shutdown) {
             () = &mut stop => return,
             _ = tick.tick() => {}
         }
-        let now = OffsetDateTime::now_utc();
+        let moment = crate::clock::now();
+        let now = moment.wall;
+        let last = std::mem::replace(&mut last, moment);
+        let jump = moment.jump_since(last);
+        if !jump.is_zero() {
+            hooks.follow_the_clock(last.wall, jump).await;
+        }
         if let Some(store) = &hooks.store {
             let latest = store
                 .lock()
@@ -1218,6 +1249,39 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_was_set_neither_drops_nor_delays_what_is_owed() {
+        let start = time::macros::datetime!(2026-01-15 12:00 UTC);
+        for jump in [Duration::days(2), Duration::hours(-3)] {
+            let hooks = Webhooks::new("home", None).allowing_loopback_for_testing();
+            let asked = Asked {
+                name: "Recorder".into(),
+                url: "http://127.0.0.1:9/".into(),
+                filters: serde_json::json!([{"prefix": {"type": "de.ems."}}]),
+                public: false,
+            };
+            hooks.subscribe(asked, start).await.unwrap();
+            let owe = async |at| {
+                let data = serde_json::json!({"lasted_s": 60});
+                let id = uuid::Uuid::new_v4();
+                hooks
+                    .owe(id, ems_events::GRID_LPC_LIMIT_RELEASED, None, data, at)
+                    .await;
+            };
+            owe(start).await;
+            let now = start + Duration::seconds(5) + jump;
+            owe(now).await;
+            hooks.follow_the_clock(start, jump).await;
+
+            let owed = &hooks.all().await.unwrap()[0].owed;
+            assert_eq!(owed[0].next, (start + jump).unix_timestamp());
+            for waiting in owed {
+                assert!(waiting.next <= now.unix_timestamp(), "due at once");
+                assert!(now.unix_timestamp() - waiting.first < GIVE_UP_AFTER.whole_seconds());
+            }
+        }
     }
 
     #[test]

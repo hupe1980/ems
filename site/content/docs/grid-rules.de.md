@@ -110,7 +110,7 @@ Die Regel kommt aus [`eeg`](https://docs.rs/eeg). [Behandlung im Tarif](@/docs/t
 
 ## Der Nachweis {#the-evidence-record}
 
-Jede Reduzierung hinterlässt einen Nachweis mit Zeitpunkt, angeforderter Grenze, steuernder Quelle und gemessener Reaktion. Ein Gerät kann schon unter seiner zulässigen Obergrenze liegen, wenn die Vorgabe eintrifft, deshalb hält der Nachweis auch fest, ob ein Befehl nötig war, wie das Gerät geantwortet hat und welche Messwerte vorlagen. Berechtigte Aufrufer lesen Ereignis- und Intervalldaten über histd. [Speicherung und Exporte in der Flotte](@/docs/services.de.md).
+Jede Reduzierung hinterlässt einen Nachweis mit Zeitpunkt, angeforderter Grenze, steuernder Quelle und gemessener Reaktion. Ein Gerät kann schon unter seiner zulässigen Obergrenze liegen, wenn die Vorgabe eintrifft, deshalb hält der Nachweis auch fest, ob ein Befehl nötig war, wie das Gerät geantwortet hat und welche Messwerte vorlagen. Wird die Uhr des Gateways währenddessen gestellt, behält der Nachweis einen Messwert pro Minute und die tatsächliche Dauer und nennt, wann und um wie viel die Uhr gestellt wurde. Berechtigte Aufrufer lesen Ereignis- und Intervalldaten über histd. [Speicherung und Exporte in der Flotte](@/docs/services.de.md).
 
 ## Modul 3: zeitvariable Netzentgelte {#modul-3-time-variable-network-charges}
 

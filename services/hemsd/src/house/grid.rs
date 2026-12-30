@@ -3,7 +3,7 @@ use super::{Physics, UNIT_METER, modbus};
 use anyhow::{Result, ensure};
 use ems_core::prelude::{AssetId, Measurement, Power};
 use ems_drv::{
-    Driver, DriverEvent, LinkState,
+    Driver, DriverEvent, LinkState, Now,
     modbus::{Cadence, SunSpec},
 };
 use std::sync::{Arc, Mutex};
@@ -47,7 +47,7 @@ impl Grid {
         socket.set_nodelay(true)?;
         let mut driver = SunSpec::new(AssetId::new("connection")?, UNIT_METER, Cadence::default())
             .listening_only();
-        driver.on_link(LinkState::Up, at);
+        driver.on_link(LinkState::Up, Now::simulated(at));
         let server = tokio::spawn(modbus::serve(listener, Arc::clone(&plant)));
         Ok(Self {
             plant,
@@ -79,7 +79,7 @@ impl Grid {
             Cadence::default(),
         )
         .listening_only();
-        reader.on_link(LinkState::Up, self.at);
+        reader.on_link(LinkState::Up, Now::simulated(self.at));
         let sample = Self::read(&mut reader, &mut self.socket, self.at).await?;
         Ok(sample
             .soc
@@ -92,7 +92,7 @@ impl Grid {
         socket: &mut TcpStream,
         at: OffsetDateTime,
     ) -> Result<Measurement> {
-        driver.on_timeout(at);
+        driver.on_timeout(Now::simulated(at));
         while let Some(request) = driver.poll_transmit() {
             socket.write_all(&request).await?;
             let mut frame = [0_u8; 260];
@@ -100,7 +100,7 @@ impl Grid {
             let len = usize::from(u16::from_be_bytes([frame[4], frame[5]]));
             ensure!((2..=254).contains(&len), "invalid Modbus reply length");
             socket.read_exact(&mut frame[6..6 + len]).await?;
-            driver.on_bytes(&frame[..6 + len], at)?;
+            driver.on_bytes(&frame[..6 + len], Now::simulated(at))?;
         }
         while let Some(event) = driver.poll_event() {
             if let DriverEvent::Measured(sample) = event {

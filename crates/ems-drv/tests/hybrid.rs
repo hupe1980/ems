@@ -2,10 +2,10 @@
 
 use ems_drv::modbus::{Cadence, Kind, SunSpec};
 use ems_drv::testing::{FakeSunSpec, offset, zeroed};
-use ems_drv::{AssetId, Driver, DriverEvent, LinkState, Measurement, Power};
+use ems_drv::{AssetId, Driver, DriverEvent, LinkState, Measurement, Now, Power};
 use time::OffsetDateTime;
 
-const T: OffsetDateTime = OffsetDateTime::UNIX_EPOCH;
+const T: Now = Now::simulated(OffsetDateTime::UNIX_EPOCH);
 
 /// A roof at 4 000 W, a house exporting 1 500 W and a battery at 55 %.
 fn hybrid(pv_inputs: bool) -> FakeSunSpec {

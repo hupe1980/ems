@@ -7,6 +7,25 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-30
+
+### Added
+
+- `ControlEvent::clock_set`: a § 14a record lists each time the gateway's clock was set while it ran, and by how much.
+- hemsd logs once when the gateway's clock was set, with the number of seconds.
+- `cargo xtask check-clock` fails where a driver would be handed a moment made from the calendar clock alone.
+
+### Changed
+
+- **`ems-drv`: every `Driver` method takes `Now`**, calendar time for stamps and a steady time for deadlines, and `poll_deadline` returns `Steady`. `Now::simulated` makes one for a simulation. Both types live in `ems_core::clock`.
+- **`ems-grid`: `EvidenceRecorder::observe` takes `Now`.**
+
+### Fixed
+
+- A gateway clock that is set forward no longer ends the § 14a failsafe or a limit early.
+- A clock set during a reduction no longer stops the per-minute samples of the § 14a record or changes its recorded duration.
+- A clock set either way no longer drops devices that answer, hides one that stopped, ends or stretches an override or an energy manager's request, raises a notification early, or drops a queued webhook event.
+
 ## [0.23.1] — 2026-12-30
 
 ### Changed

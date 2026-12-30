@@ -355,7 +355,9 @@ pub async fn run(
             }
             _ = ticker.tick() => {}
         }
-        let now = OffsetDateTime::now_utc();
+        let moment = crate::clock::now();
+        let now = moment.wall;
+        carried.follow_the_clock(moment);
         let began = std::time::Instant::now();
         let dt = last_tick.map_or(period, |last| held_for(began - last, period));
         last_tick = Some(began);
@@ -363,7 +365,7 @@ pub async fn run(
         // The same rule, one voice down: an instruction a manager has stopped
         // renewing drops out here rather than being cancelled, and the asset
         // goes back to the box's own plan. See `runtime::s2`.
-        let instructions = cem.instructions(now).await;
+        let instructions = cem.instructions(moment).await;
         let instructed = instructions
             .iter()
             .map(|(asset, (_, request))| (asset.clone(), *request))
@@ -376,7 +378,7 @@ pub async fn run(
             &overrides,
             &goals,
             instructed,
-            cem.status(now).await,
+            cem.status(moment).await,
             held.as_ref(),
             &learned,
             &prices,
@@ -384,7 +386,7 @@ pub async fn run(
             series.as_deref(),
             &mut carried,
             dt,
-            now,
+            moment,
         )
         .await;
         drop(held);
@@ -431,6 +433,7 @@ fn carried_from(started: OffsetDateTime) -> Carried {
         exposure_at: None,
         previous: BTreeMap::new(),
         phases: BTreeMap::new(),
+        last_moment: None,
         thermal: BTreeMap::new(),
         delivered: BTreeMap::new(),
         delivered_slot: Slot::containing(started),
@@ -611,7 +614,7 @@ async fn record(
     observed: &Observed,
     decision: &ems_realtime::arbiter::Decision,
     store: Option<&Arc<Mutex<crate::store::Store>>>,
-    now: OffsetDateTime,
+    now: ems_drv::Now,
 ) {
     let assets: Vec<AssetId> = decision
         .verdict
@@ -1186,11 +1189,7 @@ fn relinked(events: &[(AssetId, ems_drv::DriverEvent)]) -> BTreeSet<AssetId> {
 /// `NoDriver` is the exception. It is equally true on every tick, so it is named
 /// once at start-up and counted on the status surface instead of being logged
 /// here.
-async fn deliver(
-    registry: &Shared,
-    setpoints: &[ems_core::prelude::Setpoint],
-    now: OffsetDateTime,
-) {
+async fn deliver(registry: &Shared, setpoints: &[ems_core::prelude::Setpoint], now: ems_drv::Now) {
     let mut guard = registry.lock().await;
     for setpoint in setpoints {
         if let Err(error) = guard.command(setpoint, now)
@@ -1369,11 +1368,13 @@ struct Carried {
     /// [`Carried::refresh_exposure`].
     exposure: Option<Exposure>,
     /// When it was last built.
-    exposure_at: Option<OffsetDateTime>,
+    exposure_at: Option<ems_drv::Steady>,
     /// What every asset was told last tick, for ramping and the deadband.
     previous: BTreeMap<AssetId, Power>,
     /// The conductor policy for each switchable charge point.
     phases: BTreeMap<AssetId, PhaseState>,
+    /// The moment of the tick before.
+    last_moment: Option<ems_drv::Now>,
     /// Which way each reversible heat pump was told to run.
     thermal: BTreeMap<AssetId, ThermalMode>,
     /// Energy each asset has moved since the quarter hour began.
@@ -1462,6 +1463,29 @@ struct Carried {
 }
 
 impl Carried {
+    /// Notice a calendar clock that was set since the last tick, and move what
+    /// is timed on it along: a wallbox must not change phases early, or wait
+    /// hours to.
+    fn follow_the_clock(&mut self, now: ems_drv::Now) {
+        let jump = self
+            .last_moment
+            .replace(now)
+            .map_or(time::Duration::ZERO, |last| now.jump_since(last));
+        if jump.is_zero() {
+            return;
+        }
+        tracing::warn!(
+            seconds = jump.whole_seconds(),
+            "the clock was set; limits and the failsafe keep their duration"
+        );
+        for state in self.phases.values_mut() {
+            state.since += jump;
+            if let Some(wanted) = &mut state.wanted {
+                wanted.since += jump;
+            }
+        }
+    }
+
     fn has_forecast_actuals(&self) -> bool {
         self.pv_seen == self.seen
             && self.grid_measured_seen == self.seen
@@ -1517,12 +1541,13 @@ impl Carried {
         &mut self,
         store: Option<&Arc<Mutex<crate::store::Store>>>,
         learned: &Arc<Mutex<crate::runtime::planner::Learned>>,
-        now: OffsetDateTime,
+        moment: ems_drv::Now,
     ) {
+        let now = moment.wall;
         let Some(store) = store else { return };
         if self
             .exposure_at
-            .is_some_and(|at| now - at < Self::EXPOSURE_REFRESH)
+            .is_some_and(|at| moment.steady - at < Self::EXPOSURE_REFRESH)
         {
             return;
         }
@@ -1555,7 +1580,7 @@ impl Carried {
             busiest_frequency: busiest.map_or(0.0, |b| b.frequency),
             typical_ceiling_kw: busiest.and_then(|b| b.ceiling).map(Power::kw),
         });
-        self.exposure_at = Some(now);
+        self.exposure_at = Some(moment.steady);
     }
 }
 
@@ -1588,9 +1613,10 @@ async fn household_requests(
     evse: Option<&AssetId>,
     observed: &Observed,
     prices: Option<&ems_tariff::PriceStack>,
-    now: OffsetDateTime,
+    moment: ems_drv::Now,
 ) -> BTreeMap<AssetId, UserOverride> {
-    let mut wanted = overrides.active(now).await;
+    let now = moment.wall;
+    let mut wanted = overrides.active(moment).await;
     if let Some(id) = evse {
         let slot = Slot::containing(now);
         let cap = goals.get().car.and_then(|g| g.price_cap_ct);
@@ -1632,8 +1658,9 @@ async fn tick(
     series: Option<&crate::series::Series>,
     carried: &mut Carried,
     dt: Duration,
-    now: OffsetDateTime,
+    moment: ems_drv::Now,
 ) -> (Status, usize) {
+    let now = moment.wall;
     // A quarter hour is what a plan commits energy over, so the tally that
     // tracks it resets on the boundary rather than on a timer of its own — and
     // the boundary is also the only moment at which a quarter hour is *over*,
@@ -1659,7 +1686,7 @@ async fn tick(
         // Taken rather than merely folded: the § 14a evidence record is built
         // from exactly these, and an event nobody journals is a control action
         // nobody can prove was carried out.
-        let events = guard.drain();
+        let events = guard.drain(moment);
         for (asset, event) in &events {
             tracing::debug!(%asset, ?event, "a driver reported");
         }
@@ -1672,7 +1699,7 @@ async fn tick(
         // meters was the grid one would be inferring the most important fact in
         // the system from an asset kind.
         (
-            guard.observe(managed.grid_meter.as_ref(), now),
+            guard.observe(managed.grid_meter.as_ref(), moment),
             failsafe,
             events,
         )
@@ -1691,7 +1718,7 @@ async fn tick(
         managed.evse.as_ref(),
         &observed,
         current_prices.as_ref(),
-        now,
+        moment,
     )
     .await;
     drop(current_prices);
@@ -1724,7 +1751,7 @@ async fn tick(
 
     // ── 3. Back to the hardware ─────────────────────────────────────────────
     if !managed.shadow {
-        deliver(registry, &decision.setpoints, now).await;
+        deliver(registry, &decision.setpoints, moment).await;
     }
 
     carried.account_decision(managed, &observed, &decision, dt, now);
@@ -1737,7 +1764,7 @@ async fn tick(
     // Built as the loop runs, because a record reconstructed afterwards from
     // logs that were never kept is not a record — and what it documents is the
     // one thing a network operator may come back and ask about two years later.
-    record(managed, carried, &observed, &decision, store, now).await;
+    record(managed, carried, &observed, &decision, store, moment).await;
 
     // …and what the *house* did, which is a different question and is what the
     // forecasts are taught from. **Measured** rather than commanded: a forecast
@@ -1764,7 +1791,7 @@ async fn tick(
         tracing::warn!(%error, "some diagnostic observations could not be recorded");
     }
 
-    carried.refresh_exposure(store, learned, now).await;
+    carried.refresh_exposure(store, learned, moment).await;
 
     carried.previous.clone_from(&decision.commanded);
     carried.phases.clone_from(&decision.phases);
@@ -1994,6 +2021,37 @@ mod tariff_register_tests {
         assert!(carried.has_forecast_actuals());
         carried.pv_seen = Duration::from_secs(899);
         assert!(!carried.has_forecast_actuals());
+    }
+
+    #[test]
+    fn a_clock_that_was_set_leaves_a_phase_change_its_wait() {
+        use ems_core::prelude::PhaseMode;
+        use ems_realtime::phases::{PhaseState, Wanted};
+
+        let start = ems_drv::Now::simulated(OffsetDateTime::UNIX_EPOCH + time::Duration::DAY);
+        let car = AssetId::new("wallbox").unwrap();
+        for hours in [-3, 3] {
+            let mut carried = carried_from(start.wall);
+            carried.follow_the_clock(start);
+            let mut state = PhaseState::new(PhaseMode::Three, start.wall);
+            state.wanted = Some(Wanted {
+                mode: PhaseMode::Single,
+                since: start.wall,
+            });
+            carried.phases.insert(car.clone(), state);
+
+            let mut now = start + time::Duration::MINUTE;
+            now.wall += time::Duration::hours(hours);
+            carried.follow_the_clock(now);
+            carried.follow_the_clock(now + time::Duration::SECOND);
+
+            let state = carried.phases[&car];
+            assert_eq!(now.wall - state.since, time::Duration::MINUTE);
+            assert_eq!(
+                now.wall - state.wanted.unwrap().since,
+                time::Duration::MINUTE
+            );
+        }
     }
 
     #[test]

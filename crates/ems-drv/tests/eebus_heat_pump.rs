@@ -24,13 +24,12 @@ use ems_core::prelude::{AssetId, Power};
 use ems_core::setpoint::Command;
 use ems_drv::eebus::SpineIdentity;
 use ems_drv::eebus_heat_pump::HeatPump;
-use ems_drv::{Driver, DriverEvent, Flexibility, LinkState};
-use time::OffsetDateTime;
+use ems_drv::{Driver, DriverEvent, Flexibility, LinkState, Now};
 use time::macros::datetime;
 
-const START: OffsetDateTime = datetime!(2026-05-15 09:00:00 UTC);
+const START: Now = Now::simulated(datetime!(2026-05-15 09:00:00 UTC));
 
-fn at(seconds: i64) -> OffsetDateTime {
+fn at(seconds: i64) -> Now {
     START + time::Duration::seconds(seconds)
 }
 
@@ -253,8 +252,8 @@ impl Unit {
 struct Wire {
     pump: Unit,
     box_driver: HeatPump,
-    /// How far the box's wall clock was set back.
-    set_back: time::Duration,
+    /// How far the box's calendar clock was set.
+    clock_set: time::Duration,
     reported: Vec<DriverEvent>,
 }
 
@@ -273,8 +272,16 @@ impl Wire {
                 Power::from_kw(4.2),
             )
             .expect("the default SPINE identity is a valid device address"),
-            set_back: time::Duration::ZERO,
+            clock_set: time::Duration::ZERO,
             reported: Vec::new(),
+        }
+    }
+
+    fn now(&self, seconds: i64) -> Now {
+        let now = at(seconds);
+        Now {
+            wall: now.wall + self.clock_set,
+            ..now
         }
     }
 
@@ -284,7 +291,7 @@ impl Wire {
     }
 
     fn settle(&mut self, seconds: i64) {
-        let now = at(seconds) - self.set_back;
+        let now = self.now(seconds);
         let mono = elapsed(seconds);
         for _ in 0..64 {
             let mut moved = false;
@@ -314,7 +321,7 @@ impl Wire {
     /// Run the clock to `seconds`, both ends keeping their own deadlines.
     fn run(&mut self, from: i64, to: i64) {
         for second in from..=to {
-            self.box_driver.on_timeout(at(second) - self.set_back);
+            self.box_driver.on_timeout(self.now(second));
             self.settle(second);
         }
     }
@@ -489,23 +496,25 @@ fn a_limit_reaches_the_heat_pump_and_its_confirmation_comes_back() {
 /// The unit falls back to its failsafe after two minutes without a heartbeat,
 /// so the box owes it one whatever happens to the box's clock.
 #[test]
-fn a_clock_set_back_does_not_stop_the_heartbeat_to_the_heat_pump() {
-    let mut wire = Wire::to(Unit::built(true));
-    wire.open(0);
-    wire.settle(0);
-    wire.run(1, 15);
-    wire.box_driver
-        .command(&Command::ConsumptionCeiling(Power::from_kw(1.5)), at(16))
-        .unwrap();
-    wire.run(16, 20);
+fn a_clock_that_was_set_does_not_stop_the_heartbeat_to_the_heat_pump() {
+    for hours in [-3, 3] {
+        let mut wire = Wire::to(Unit::built(true));
+        wire.open(0);
+        wire.settle(0);
+        wire.run(1, 15);
+        wire.box_driver
+            .command(&Command::ConsumptionCeiling(Power::from_kw(1.5)), at(16))
+            .unwrap();
+        wire.run(16, 20);
 
-    wire.set_back = time::Duration::hours(1);
-    wire.run(21, 400);
-    let unit = wire.pump.limit.as_ref().unwrap();
-    assert_eq!(
-        unit.system(lpc::DIRECTION).unwrap().state(),
-        limitation::LimitationState::Limited
-    );
+        wire.clock_set = time::Duration::hours(hours);
+        wire.run(21, 400);
+        let unit = wire.pump.limit.as_ref().unwrap();
+        assert_eq!(
+            unit.system(lpc::DIRECTION).unwrap().state(),
+            limitation::LimitationState::Limited
+        );
+    }
 }
 
 /// The unit's session drops during a reduction: the limit is written again as
