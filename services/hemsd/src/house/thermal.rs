@@ -210,6 +210,9 @@ pub async fn peer(missing_close: bool) -> Result<()> {
         }
         println!("{}", serde_json::to_string(&(sampled_power, samples))?);
     }
+    // Exiting with unread acknowledgements resets the connection, and the
+    // manager loses the statuses it has not read yet.
+    while let Some(Ok(_)) = socket.next().await {}
     Ok(())
 }
 
@@ -397,6 +400,7 @@ pub(super) async fn arm_on(
         }
     }
     let received_at = OffsetDateTime::now_utc();
+    drop(socket);
     ensure!(child.wait().await?.success(), "appliance failed");
     let (room, water) = assess(&observations, &instructions, target);
     let closing_shortfall_wh = reading_for(&observations, instructions.last(), MINUTES)

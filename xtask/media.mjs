@@ -289,8 +289,8 @@ if (mode === "release-preview") {
       if (await js("document.documentElement.scrollWidth > innerWidth")) throw Error("Plan overflows at 320px in " + lang);
       console.log("320px winter keyboard journey (" + lang + "): " + sequence.join(" → "));
       const expectedPlan = lang === "de"
-        ? "Die Wärmepumpe läuft 17:30–23:45. Der Speicher versorgt das Haus 17:30–21:00. Das Warmwasser heizt 21:45–00:00."
-        : "The heat pump runs 17:30–23:45. The battery carries the house 17:30–21:00. Hot water heats 21:45–00:00.";
+        ? "Der Speicher versorgt das Haus 17:30–21:00. Die Wärmepumpe läuft 18:30–23:45. Das Warmwasser heizt 22:15–00:00."
+        : "The battery carries the house 17:30–21:00. The heat pump runs 18:30–23:45. Hot water heats 22:15–00:00.";
       const saidPlan = await js('document.querySelector(".say.plan")?.textContent ?? ""');
       if (!saidPlan.startsWith(expectedPlan)) throw Error("Unexpected winter plan in " + lang + ": " + saidPlan);
       const limit = await js('reductionChip({ceiling_kw:4.2, minimum_kw:null, failsafe:false})');

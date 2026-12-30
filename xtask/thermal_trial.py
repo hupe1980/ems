@@ -49,7 +49,7 @@ def main():
         assert departure["grid"]["import"] > 3600
     winter = json.loads(subprocess.check_output([sys.argv[1], "winter-day", "--json"]))
     assert winter["morning_fixture_sha256"] == morning["fixture_sha256"]
-    for name, imported, missing_wh in [("managed", 6475, 0), ("baseline", 6350, 295)]:
+    for name, imported, missing_wh in [("managed", 5542, 0), ("baseline", 5417, 295)]:
         day = winter[name]
         boundaries = day["boundaries"]
         assert len(boundaries) == 97
@@ -65,7 +65,7 @@ def main():
         assert boundaries[29]["import_wh"] - boundaries[28]["import_wh"] == heat["imported_wh"]
         assert boundaries[32]["import_wh"] - boundaries[29]["import_wh"] == ev["grid"]["import"]
         assert ev["stop"] - ev["start"] == 3600 and heat["closing_shortfall_wh"] == missing_wh
-        assert (day["opening_soc"], day["closing_soc"]) == (0.30, 0.0978)
+        assert (day["opening_soc"], day["closing_soc"]) == (0.30, 0.1)
     dropped = run("--disconnect")
     assert len(dropped["managed"]["instructions"]) == 1
     assert all(s["heater_w"] == 0 for s in dropped["managed"]["observations"] if s["minute"] > 5)
@@ -99,7 +99,7 @@ def main():
                 # The gateway simulates the winter day before it answers.
                 live.wait_for_url("**/thermal-trial", timeout=60_000)
                 expect(live.get_by_text("Short at minute 15")).to_be_visible()
-                expect(live.get_by_text("6475 Wh imported", exact=True)).to_be_visible()
+                expect(live.get_by_text("5542 Wh imported", exact=True)).to_be_visible()
                 expect(live.get_by_text("The baseline imported 125 Wh less.", exact=False)).to_be_visible()
                 ledger = live.get_by_text("96 metered quarters", exact=True).first
                 ledger.focus()
