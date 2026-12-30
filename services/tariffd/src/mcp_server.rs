@@ -1,27 +1,16 @@
 //! The Model Context Protocol surface of `tariffd`.
 //!
 //! Mounted at `/mcp` on the port the daemon already binds. Every tool reads the
-//! same `PriceCache` the REST routes read, so the two surfaces cannot answer
-//! differently — a second query path is a second thing to keep in step.
+//! same `PriceCache` the REST routes read, and states what is easy to misread:
 //!
-//! # What an agent needs told that a REST caller does not
+//! * a slot that is **absent** has no published price. It is not free
+//!   electricity, and a horizon that runs past tomorrow's auction is ordinary;
+//! * `coverage` is a fraction of the window asked for;
+//! * a **negative** quarter hour is the wholesale price, not a discount on
+//!   consumption. It affects the *feed-in* side (§ 51 EEG), which depends on
+//!   facts about the plant that this service does not hold.
 //!
-//! A day-ahead curve is easy to read and easy to misread, and every tool here
-//! carries the difference:
-//!
-//! * a slot that is **absent** is a slot nobody has published a price for. It is
-//!   not free electricity, and a horizon that runs past tomorrow's auction is
-//!   the ordinary case rather than a fault;
-//! * `coverage` is a fraction of the window asked for, so a plan built on a
-//!   partial answer has to know which part;
-//! * a **negative** quarter hour is not a discount on consumption. It is the
-//!   wholesale price, and what it changes for a household is the *feed-in* side
-//!   (§ 51 EEG), which depends on facts about the plant that this service does
-//!   not hold.
-//!
-//! Prices travel as **decimal strings**. A price that has been through an `f64`
-//! is one nobody can reproduce a bill from, and an agent asked to add up a day
-//! should be adding up the numbers the invoice will.
+//! Prices travel as **decimal strings**, so a bill can be reproduced from them.
 
 use std::sync::Arc;
 

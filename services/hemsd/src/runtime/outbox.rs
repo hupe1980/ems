@@ -1,29 +1,18 @@
 //! Forwarding the box's own record to the fleet.
 //!
-//! The box records first and forwards second. `[A1 7.3]` gives a network
-//! operator two years to ask about a control event, and G3 says the house is
-//! never worse off when the cloud is gone — so a record that exists only once it
-//! has been uploaded is an intention with a network dependency, and the day an
-//! operator asks about is the day the link was down.
+//! The box records first and forwards second. `[A1 7.3]` gives a network operator
+//! two years to ask about a control event, so the record must not depend on an
+//! upload (G3).
 //!
-//! What is tracked is therefore a **property of the row**: `forwarded_at` is
-//! `NULL` until `histd` has taken it. A queue table beside the record could
-//! disagree with the record it points at, which is two sources of truth about
-//! one obligation.
+//! Forwarding is a **property of the row**: `forwarded_at` is `NULL` until `histd`
+//! has taken it. A separate queue table could disagree with the record.
 //!
-//! # Two records, one link
+//! Two records leave on this loop: the `[A1 7.2]` control events, and the
+//! quarter-hour **registers** from which MiSpeL's Abgrenzung and § 42c's
+//! allocation are computed.
 //!
-//! There are **two** things the fleet's copy is for, and they leave on the same
-//! loop: the `[A1 7.2]` control events, which are what a network operator may
-//! come back and ask about, and the quarter-hour **registers**, which are what
-//! MiSpeL's Abgrenzung and § 42c's allocation are computed from. Both are
-//! tracked by `forwarded_at` on their own row.
-//!
-//! # Forwarded is not deleted
-//!
-//! The two years are the household's, not the fleet's. An acknowledgement moves
-//! a row out of the backlog and never out of the store; pruning follows the
-//! retention window alone.
+//! An acknowledgement moves a row out of the backlog and never out of the store;
+//! pruning follows the retention window alone.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

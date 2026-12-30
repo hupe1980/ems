@@ -1,34 +1,18 @@
 //! What today has already said about the roof.
 //!
-//! [`ResidualModel`] learns the roof: a ratio of what it delivers to what the
-//! model says, per hour of the day, averaged over weeks. That is climatology. On
-//! an overcast morning it still expects the afternoon it usually gets, and a
-//! planner that believes it charges the battery for sun that is not coming, then
-//! buys the shortfall at the evening price.
-//!
-//! The quarter hours already metered today know better. Cloud cover persists
-//! over hours, so the ratio the roof showed in the last hour, its **clear-sky
-//! index** against the model, is the best estimate of the next hour's. It is
-//! worth less with every hour of lead time, and nothing at all by tomorrow. So
-//! the forecast blends the two: today's index for the next slots, fading to the
-//! learned ratio with a time constant of [`DECAY`].
+//! [`ResidualModel`] learns the average ratio per hour of the day over weeks. Cloud
+//! cover persists over hours, so the ratio of the last hour, the roof's
+//! **clear-sky index** against the model, is the better estimate for the next one.
+//! The forecast blends the two, with a time constant of [`DECAY`]:
 //!
 //! ```text
 //! ratio(lead) = w · k_now + (1 − w) · k_learned,   w = exp(−lead / DECAY)
 //! ```
 //!
-//! This is the "smart persistence" of solar forecasting, with the clear-sky
-//! model replaced by whatever model the residual is learned against. Behind a
-//! weather forecast it corrects the run's error in the hours where numerical
-//! weather prediction is weakest. Without one it is the only thing that knows
-//! about today's weather at all.
-//!
-//! Measured on a California benchmark year without weather forecasts
-//! (`hemsd benchmark`), together with the arbiter holding a battery to the
-//! plan's grid figure: a January in which the planner lost to a battery left on
-//! self-consumption now beats it, and the year's share of the perfect-foresight
-//! saving rose from 81 % to 94 %. Over twelve simulated winter days it raised
-//! the mean saving by a fifth and cut the worst day's loss by a third.
+//! This is the "smart persistence" of solar forecasting, with the clear-sky model
+//! replaced by whatever model the residual is learned against. Behind a weather
+//! forecast it corrects the run's error in the next hours; without one it is the
+//! only source that knows today's weather.
 
 use ems_core::prelude::Slot;
 

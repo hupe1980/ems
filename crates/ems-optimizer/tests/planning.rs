@@ -828,13 +828,9 @@ fn a_heat_pump_no_operator_may_reduce_is_not_charged_against_the_ceiling() {
     // No battery: a discharging one is local generation and lifts the ceiling
     // for everything behind it, which would hide the difference this is about.
     //
-    // Measured on the **largest slot**, not on the day's total. A ceiling is a
-    // statement about a slot, and the total is a proxy for it that can point the
-    // other way: a plan forced to spread its heating over every slot loses more
-    // through the envelope than one allowed to put it where it is worth most, so
-    // the reduced household can quite correctly end up buying *more* kilowatt-
-    // hours than the free one. It does here — 8,0 against 7,1 — and the proxy
-    // read that as the rule not working.
+    // Measured on the **largest slot**, not on the day's total. A ceiling acts
+    // on a slot, and a plan forced to spread its heating over every slot can
+    // buy *more* kilowatt-hours in total than the free one.
     let peak = |limits: PlanningLimits| -> f64 {
         solve(
             &Problem::new(h, &p, &pv, &load)
@@ -1307,16 +1303,10 @@ fn the_site_shadow_price_is_the_price_of_energy_where_nothing_binds() {
 
 #[test]
 fn a_binding_ceiling_prices_the_relief_the_operator_did_not_give() {
-    // What a household's flexibility is actually worth, computed from its own
-    // plan. Under a § 14a reduction the car cannot be charged at the tariff — it
-    // has to give up the *next best use* of the power the household is allowed,
-    // and where there is no next best use it simply arrives short. That is what
-    // the ceiling's own shadow price says and what a tariff cannot.
-    //
-    // It is also the number a § 41e offer should be priced from. "Assume 30 % of
-    // nominal" is what aggregators do instead, and it prices a household whose
-    // car will leave short exactly like one that would have shifted its tank an
-    // hour anyway.
+    // What a household's flexibility is worth, computed from its own plan. Under
+    // a § 14a reduction the car competes for the allowed power with its *next
+    // best use*, or arrives short. The ceiling's shadow price says that and a
+    // tariff cannot. A § 41e offer should be priced from it.
     let h = horizon(8);
     let p = prices(h, &[20]);
     let pv = flat(h, 0.0);
@@ -1711,18 +1701,10 @@ fn a_single_future_is_the_model_the_planner_always_had() {
 
 #[test]
 fn a_plan_over_three_futures_commits_between_what_the_pessimist_and_the_optimist_would() {
-    // What "it prices all three" means, as a decision rather than a number.
-    //
-    // The sun is uncertain from the very first quarter hour, so the optimist and
-    // the pessimist disagree about what the battery should do *now* — and now is
-    // the one slot the plan has to commit (`non_anticipativity`). A plan built on
-    // three futures cannot take either side: its first slot lies between them,
-    // which is the whole content of reading a band as a distribution instead of
-    // picking a point on it.
-    //
-    // A single quantile, by contrast, *is* one of those sides. That is the
-    // difference between a robustness knob and a stochastic program, and it is
-    // why `ScenarioSet::Quantile` is kept only as the old behaviour.
+    // The sun is uncertain from the first quarter hour, so the optimist and the
+    // pessimist disagree about what the battery should do *now*, and now is the
+    // slot the plan commits (`non_anticipativity`). A plan built on three
+    // futures must lie between the two; a single quantile is one of them.
     let h = horizon(16);
     let ct = [30_i64; 16];
     let p = prices(h, &ct);
@@ -1935,20 +1917,13 @@ fn a_nonsense_risk_setting_falls_back_rather_than_exploding() {
 
 #[test]
 fn a_band_that_narrows_to_nothing_costs_no_premium() {
-    // The premium a scenario plan pays is a function of the **width of the
-    // band**, and this is that statement as a limit: shrink the band and the
-    // three futures become one, so there is nothing left to insure and the plan
-    // costs exactly what the deterministic one costs.
-    //
-    // It is the reason `hemsd risk` reports what it does, and why a calibrated
-    // band is a *precondition* for the scenario planner rather than an
-    // improvement to it. A band that covers 93 % of outcomes against the 80 % it
-    // promises makes the pessimistic future worse than any day that happens, and
-    // a plan that insures against it pays a premium for a claim nobody makes.
+    // The premium a scenario plan pays depends on the **width of the band**. With
+    // a band of no width the three futures are one, and the plan costs what the
+    // deterministic one costs.
     //
     // Compared on **cost**, not on a decision: with surplus in every slot there
-    // are many equally good times to charge a battery, and "the two plans chose
-    // differently" would be a statement about the solver's tie-breaking.
+    // are many equally good times to charge a battery, and the choice between
+    // them is the solver's tie-breaking.
     let h = horizon(16);
     let ct = h_ct();
     let p = prices(h, &ct);
@@ -2218,15 +2193,12 @@ fn a_blocked_tail_still_obeys_the_minimum_runtime() {
 
 #[test]
 fn the_fine_head_is_where_every_executed_slot_lives() {
-    // A receding horizon executes the first slot and throws the rest away, so
-    // the head is the only part a coarser tail may not touch. `fine()` decides
-    // every slot on its own; the default blocks the tail — and the two have to
-    // agree about the slots that will actually be commanded.
+    // The head of the plan is the part that is executed, so a coarser tail may
+    // not change it. `fine()` decides every slot on its own; the default blocks
+    // the tail.
     //
-    // The price steps on the **hour**, which is where a day-ahead curve steps
-    // and where the blocks are anchored. That is the whole claim: an hourly
-    // block over an hourly price throws nothing away. What it costs when the
-    // price moves faster than the block is the next test.
+    // The price steps on the **hour**, where the blocks are anchored, so an
+    // hourly block loses nothing. The next test covers a faster price.
     let h = horizon(48);
     let p = prices(h, &[10, 10, 10, 10, 40, 40, 40, 40]);
     let pv = flat(h, 0.0);
@@ -2277,16 +2249,10 @@ fn the_fine_head_is_where_every_executed_slot_lives() {
 
 #[test]
 fn a_price_that_moves_faster_than_the_block_is_what_blocking_costs() {
-    // The honest other half, stated as a test so nobody has to discover it: a
-    // block can only be free where the thing it is coarsening is constant
-    // across it. Alternate the price every quarter hour — four times the
-    // resolution the blocks are cut at — and the coarse plan is measurably
-    // worse, because the fine one is switching the compressor on every cheap
-    // slot and the coarse one cannot.
-    //
-    // It is not an argument against the default. It is the argument for
-    // `CommitmentHorizon::fine()` being reachable, and for the blocks being
-    // anchored to the clock the tariff steps on rather than to the plan.
+    // A block costs nothing only where the price is constant across it. With a
+    // price that alternates every quarter hour the coarse plan is measurably
+    // worse, because it cannot switch the compressor on every cheap slot. This
+    // is why `CommitmentHorizon::fine()` exists.
     let h = horizon(48);
     let p = prices(h, &[10, 40]);
     let pv = flat(h, 0.0);
@@ -2687,18 +2653,13 @@ fn an_ordinary_tariff_gets_no_direction_binary_and_the_same_plan() {
 /// The planner's counterpart to the arbiter's own theorem: **no input can make
 /// the plan report a schedule the house could not have run.**
 ///
-/// Deliberately one function, like `no_input_can_make_the_arbiter_exceed_a_grid_limit`
-/// in `ems-realtime`: the setup, the randomisation and the four properties
-/// belong together, and splitting them would make a failure harder to read.
+/// One function, like `no_input_can_make_the_arbiter_exceed_a_grid_limit` in
+/// `ems-realtime`, so that the setup, the randomisation and the properties stay
+/// together.
 ///
-/// It exists because the class of defect it catches is invisible to every other
-/// test in this file. A plan that imports its whole load *and* exports its whole
-/// roof in the same quarter hour is feasible, optimal and impossible, and every
-/// price stack written by hand keeps the feed-in tariff below the import price
-/// *on purpose* — so the case never arose. The tariffs below deliberately
-/// include the two that do arise: a day-ahead price deep enough to push the
-/// import price below zero, and a legacy roof whose feed-in tariff is above
-/// retail in every hour of the year.
+/// The tariffs include the two cases in which importing and exporting at once
+/// would pay: a day-ahead price deep enough to push the import price below zero,
+/// and a legacy roof whose feed-in tariff is above retail.
 #[test]
 fn no_tariff_or_forecast_can_make_the_plan_report_an_impossible_schedule() {
     let h = horizon(12);

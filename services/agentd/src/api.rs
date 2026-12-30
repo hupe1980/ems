@@ -1,26 +1,12 @@
-//! What an operator reads in the morning.
+//! `GET /v1/advice`, the queue an operator reads: what each specialist said,
+//! when, about which window, and the run in the journal that produced it.
 //!
-//! # One route, and it returns findings rather than a score
+//! The route asks for `hems.fleet.read` by name rather than checking a site,
+//! because every finding is about a population. A box's own token reaches its
+//! own household and must not reach a list of the households that failed to
+//! respect a network operator's reduction.
 //!
-//! `GET /v1/advice` is the queue: what each specialist said, when, about which
-//! window, and the run in the journal that produced it. There is no route that
-//! returns a health score for the fleet, and that is deliberate — a single
-//! number is what an advisory plane produces when it has stopped having anything
-//! to say, and `obsd` already answers "how are we doing" honestly.
-//!
-//! # It reads the fleet, so it needs the fleet capability
-//!
-//! Every finding here is about a population, and an aggregate is not any one
-//! household's data however wide that household's own reach. So the route
-//! asks for `hems.fleet.read` by name rather than checking a site — a box's own
-//! token reaches its own household and must not reach a list of the households
-//! that failed to respect a network operator's reduction.
-//!
-//! # Nothing here writes
-//!
-//! There is no `POST`. `Advice` is a leaf type nothing in this workspace
-//! consumes, and a route that accepted one would be the first half of the
-//! path this daemon exists not to have.
+//! There is no `POST`: nothing in this workspace takes an `Advice` in.
 
 use std::sync::Arc;
 

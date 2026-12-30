@@ -126,29 +126,16 @@ pub struct EvSession {
     /// The first slot the car is plugged in for.
     ///
     /// `None` means it is plugged in already, which is the ordinary case: a
-    /// session is created when the cable goes in. It matters when it is not —
-    /// a learned arrival distribution (§ 10), a household that says "we are
-    /// back at half past four", a plan made in the morning for the evening.
-    /// Without it the model happily charges a car that is not there, and the
-    /// resulting plan is not merely optimistic: it is a schedule the arbiter
-    /// spends the afternoon failing to follow, so the energy has to be found
-    /// again in whatever hours are left, which are the expensive ones.
+    /// session is created when the cable goes in. Set it for an expected
+    /// arrival; without it the model would charge a car that is not there.
     #[cfg_attr(feature = "serde", serde(default))]
     pub arrival: Option<Slot>,
-    /// The first slot the car is **gone**.
+    /// The first slot the car is **gone**. Half-open, like
+    /// [`TimedLimit::until`].
     ///
-    /// Half-open, like [`TimedLimit::until`], and that is not a presentation
-    /// choice. Read the other way — "the last slot it can charge in" — a car
-    /// leaving at eight is planned as though it could still be charging at
-    /// 08:14, and a plan with a loose enough ceiling to defer will happily put
-    /// the last quarter hour of a session into a slot the cable is out for. At
-    /// 11 kW that is 2,75 kWh the car never receives, and it is invisible
-    /// wherever a limit was tight enough to force the charging earlier: the
-    /// reference evening lost **more** of its charge with no reduction at all
-    /// than under one.
-    ///
-    /// The target must therefore be met by the end of the slot **before** this
-    /// one, which is [`EvSession::deadline`].
+    /// The target must be met by the end of the slot **before** this one, which
+    /// is [`EvSession::deadline`]. Reading this as the last charging slot would
+    /// plan a quarter hour of charging with the cable out.
     pub departure: Slot,
 }
 
@@ -171,27 +158,9 @@ impl EvSession {
     /// it ran flat out for every quarter hour the cable is in. Zero is a car
     /// that is already full; one is a session with no slack at all.
     ///
-    /// # What it is for
-    ///
-    /// It is the cheap answer to "is this household at risk today", and the
-    /// reason it exists is a measurement. Planning against three futures instead
-    /// of one median is worth €0,38 a day on the evening a car arrives *as* a
-    /// § 14a reduction starts, cuts the charge the median plan leaves
-    /// undelivered from €0,14 to €0,03, and takes that evening's **worst**
-    /// weather from −€1,19 to −€0,26. On an ordinary winter day, where nothing
-    /// is at stake, the same machinery costs €0,08 a day at about three times
-    /// the solve.
-    /// Something has to decide which day it is.
-    ///
-    /// Those figures are against a baseline that owns the same battery. Against
-    /// a batteryless one they read the other way round on the worst day.
-    ///
-    /// The obvious candidate — ask the plan whether it expects a shortfall —
-    /// **does not work**, and the way it fails is worth stating: a plan that has
-    /// looked only at the median cannot know it is at risk. On the reference
-    /// evening it predicts it will make the target, the weather disappoints, and
-    /// the trigger never fires. Asking it is asking the wrong oracle. A property
-    /// of the *session*, which needs no solve at all, is not blind in that way.
+    /// It decides whether planning against several futures is worth its longer
+    /// solve on this day. The median plan cannot answer that: it expects to make
+    /// its target and does not see the risk.
     #[must_use]
     pub fn tightness(&self, now: Slot) -> f64 {
         let owed = (self.energy_target - self.energy_now)
@@ -213,29 +182,13 @@ impl EvSession {
     }
 }
 
-/// An appliance that runs a fixed programme, placed in a window.
+/// An appliance that runs a fixed programme, placed in a window: a washing
+/// machine, a dishwasher, a tumble dryer. S2 calls the pattern `PPBC`.
 ///
-/// The washing machine, the dishwasher, the tumble dryer — S2 calls the pattern
-/// `PPBC`, and it is the one piece of household flexibility a household can
-/// actually see happening. It is also the only flexible thing in the model that
-/// is **atomic**: a battery can be charged a little, a heat pump turned down a
-/// little, and a dishwasher cannot be run a little. Either the whole programme
-/// goes in somewhere, or it does not go in.
-///
-/// # Why this is a start time and not a power
-///
-/// The obvious model — a load that may be moved between slots — is wrong in the
-/// way that matters. A dishwasher's programme is *shaped*: two kilowatts while
-/// it heats, two hundred watts while it washes, two kilowatts again to dry. A
-/// planner allowed to smear that over six hours will schedule 400 W of
-/// dishwasher into every sunny slot, which no dishwasher will do, and the
-/// household's day arrives with the machine still full. So the decision is a
-/// single binary per feasible start, the programme follows it exactly, and what
-/// the model reports is a schedule the appliance can carry out.
-///
-/// One binary per **feasible** start, not per slot: a two-hour programme that
-/// must finish by six leaves a few dozen, which costs the solver nothing next to
-/// the charge point's own integrality.
+/// It is **atomic**: the whole programme runs or none of it does. The decision is
+/// a single binary per feasible start, and the programme follows it exactly. A
+/// freely movable load would let the planner smear the programme into a low power
+/// no appliance runs at.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShiftableRun {
@@ -330,26 +283,14 @@ pub struct HeatPumpModel {
     pub max_electrical: Power,
     /// The lowest electrical power at which the unit runs at all.
     ///
-    /// # It bounds an on/off unit and not a modulating one, and that is physics
+    /// It binds only where [`HeatPumpModel::modulating`] is `false`: there the
+    /// binary says the unit is on for the whole slot, and
+    /// [`HeatPumpModel::min_on_slots`] limits the cycling.
     ///
-    /// A compressor that cannot go below 30 % of its rating still delivers a
-    /// *quarter-hour average* below that, by running for four minutes of the
-    /// fifteen — which is exactly what an on/off unit does all winter. So at the
-    /// resolution this model works in, a modulation floor is not a constraint on
-    /// the slot average, and imposing one would forbid a plan the hardware can
-    /// carry out.
-    ///
-    /// What the floor does constrain is a unit whose *cycling* is being
-    /// scheduled, and that is [`HeatPumpModel::modulating`] `== false`: there the
-    /// binary says the unit is on for the whole slot, so the floor applies to it
-    /// and [`HeatPumpModel::min_on_slots`] prices the cycling. Reading this field
-    /// for a modulating unit would be modelling a machine nobody sells.
-    ///
-    /// The cost of a modulating unit spending a slot below its floor is
-    /// therefore compressor starts rather than infeasibility, and it is priced
-    /// nowhere — an honest gap, and a small one: a modulating unit under an MPC
-    /// spends most of the day at a steady output, which is the reason to buy
-    /// one.
+    /// A modulating unit can still deliver a *quarter-hour average* below its
+    /// floor by running for part of the slot, so a floor on the average would
+    /// forbid a plan the hardware can carry out. The extra compressor starts
+    /// this costs are not priced.
     pub min_electrical: Power,
     /// Whether the unit modulates.
     ///
@@ -416,19 +357,10 @@ impl HeatPumpModel {
 
     /// An on/off air-source unit of `max_electrical`, idle.
     ///
-    /// The unit a minimum runtime is *for*: it has one output and the plan
-    /// decides when it runs, so cycling is a decision the planner makes rather
-    /// than one the unit's own controller hides.
-    ///
-    /// The binary commits the **slot**, and
-    /// [`HeatPumpModel::min_electrical`] is the lowest average the unit can hold
-    /// across one by short-cycling inside it — which is what a single-speed
-    /// compressor's own controller does and why the floor is a third of the
-    /// rating rather than all of it. Pinning the floor *to* the rating was
-    /// tried: it is arguably more literal, and it turns a comfort band into a
-    /// packing problem in five-kilowatt pulses that did not solve a 48-slot day
-    /// in twelve minutes. The unit hardware actually ships is the one modelled
-    /// here.
+    /// The binary commits the **slot**. [`HeatPumpModel::min_electrical`] is the
+    /// lowest average the unit can hold across one by short-cycling inside it,
+    /// so it is a third of the rating. Pinning the floor to the rating makes the
+    /// problem too slow to solve.
     #[must_use]
     pub fn on_off(max_electrical: Power) -> Self {
         Self {
@@ -491,29 +423,13 @@ impl HeatPumpModel {
 
 /// What a plan committed its discrete decisions to, ready to start the next one.
 ///
-/// # Why a receding horizon should hand one to itself
+/// Consecutive plans differ by one slot of new information, so the previous plan,
+/// shifted forward by the elapsed slots, is a good incumbent for branch and bound.
+/// Only the **discrete** decisions are carried: a simplex recovers the continuous
+/// ones cheaply once the integers are decided.
 ///
-/// A box re-plans every quarter of an hour over a horizon of a day. Consecutive
-/// plans therefore differ by **one slot of new information** and agree about
-/// almost everything else — and a branch-and-bound solver, handed the second
-/// problem cold, rediscovers the whole schedule from nothing every time.
-///
-/// A mixed-integer solver given a feasible incumbent can prune against its
-/// objective from the first node instead. The previous plan, shifted forward by
-/// the slots that have elapsed, is exactly such an incumbent and costs nothing
-/// to produce: the plan was solved anyway.
-///
-/// Only the **discrete** decisions are carried. The continuous ones are cheap
-/// for a simplex to recover once the integers are decided, and a stale
-/// continuous value is a worse starting point than none — the weather has moved.
-///
-/// # It cannot make a plan wrong
-///
-/// An initial solution is a *hint*. It is checked by the solver and discarded if
-/// it is not feasible, so a commitment that has gone stale — the car left early,
-/// the network operator sent a limit — costs one feasibility check and nothing
-/// else. Nothing here relaxes a constraint or changes an objective, which is why
-/// a warm-started plan and a cold one are the same plan.
+/// It is a *hint*. The solver checks it and discards it if it is infeasible, so a
+/// stale commitment relaxes no constraint and changes no objective.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Commitment {
@@ -627,16 +543,10 @@ pub struct DhwModel {
     /// kilowatt-hours of heat above the lowest acceptable temperature as
     /// [`DhwModel::capacity`].
     ///
-    /// Read by the **baseline** rather than by the plan, and that is the whole
-    /// of what it is for. A managed tank is a store the optimiser moves between
-    /// its bounds; an unmanaged one sits at its set point all day and never uses
-    /// the store as a store, which is what makes it a baseline worth comparing
-    /// against.
-    ///
-    /// It is a field because it is a fact about the *installation* —
-    /// `DhwTank::t_set_c`, which an installer sets and the household feels in
-    /// the shower. A baseline that held its water hotter than the household
-    /// asks for would credit the difference to the manager.
+    /// Read by the **baseline** only: an unmanaged tank sits at its set point
+    /// all day. It comes from the installation (`DhwTank::t_set_c`), because a
+    /// baseline with hotter water than the household asks for would credit the
+    /// difference to the manager.
     pub thermostat_set: Energy,
     /// What a kilowatt-hour of hot water the household asked for and did not get
     /// is worth avoiding, €/kWh.
@@ -687,19 +597,9 @@ impl DhwModel {
 
 /// What the plan should be good at, priced so the terms can be added up.
 ///
-/// # Why this is not an enum of goals
-///
-/// An enum of goals — `Cost`, `Carbon`, `SelfSufficiency` — is a unit error
-/// wearing a design. Battery wear, curtailment and discomfort are all in euros;
-/// switching the objective to "carbon" replaces the energy price with grams of
-/// CO₂ and leaves the other three alone, so the plan minimises a sum of euros
-/// and grams. It behaves, because 400 g/kWh and €0,30/kWh are numbers of a
-/// similar size. That is not a reason.
-///
-/// So every preference is expressed as **what the household is willing to pay to
-/// avoid one unit of it**, and the objective stays in one currency. Setting a
-/// weight to zero switches a concern off; setting it high makes it lexicographic
-/// in practice without the machinery of a lexicographic solve.
+/// Every preference is **what the household is willing to pay to avoid one unit
+/// of it**, so the objective stays in euros alongside battery wear, curtailment
+/// and discomfort. Zero switches a concern off; a high weight makes it dominate.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Objective {
@@ -791,24 +691,14 @@ impl Objective {
 
 /// A ceiling that applies over part of the horizon.
 ///
-/// # Why a window and not a number
+/// A § 14a reduction has a **duration**: `[LPC-909]` lets the Energy Guard send
+/// one with the limit. A flat limit would constrain the car at three in the
+/// morning under a ceiling that lapsed the evening before.
 ///
-/// A § 14a reduction has a **duration** — `[LPC-909]` lets the Energy Guard send
-/// one with the limit, and the box knows when its own failsafe releases — and
-/// applying today's ninety-minute reduction to a forty-eight-hour plan is a
-/// different plan from the one the network operator asked for. It makes the
-/// household charge its car at three in the morning under a ceiling that lapsed
-/// at half past six the previous evening, and it hides the *opposite* error too:
-/// once the event ends, a flat limit has no way to say that another one is
-/// expected at teatime tomorrow.
-///
-/// The window is also what an *anticipated* reduction needs, and the source for
-/// one is **not** `[A1 8.4]`. That publication — monthly on VNBdigital since
-/// 01.03.2025, in the BDEW's own format — is a per-Netzbereich **aggregate**:
-/// `Eingriffsdauer [h im Kalendermonat]` and `Eingriffsintensität [%]`, with no
-/// timestamps in it at all. It says how exposed an area is, not when. The only
-/// window-shaped record of when a household was actually reduced is its own
-/// `[A1 7.2]` evidence, which the box keeps for two years anyway.
+/// The window also carries an *anticipated* reduction. Its source is the
+/// household's own `[A1 7.2]` evidence, **not** `[A1 8.4]`: that publication is a
+/// monthly aggregate per Netzbereich, `Eingriffsdauer [h im Kalendermonat]` and
+/// `Eingriffsintensität [%]`, with no timestamps.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TimedLimit {
@@ -882,19 +772,13 @@ pub struct PlanningLimits {
     /// The ceiling **one** controllable device faces while a `steuve` limit is
     /// in force, under direct control `[A1 4.4.a]`.
     ///
-    /// This is not a constraint on the plan — the plan is addressed as an energy
+    /// It binds the **baseline**, not the plan, which is addressed as an energy
     /// management system `[A1 4.4.b]` and gets one number for everything behind
-    /// it. It is what the **baseline** lives under. Leaving it out measures the
-    /// saving against a household that ignored the network operator, which is
-    /// not a lawful household and not one anybody can buy: a house with no
-    /// energy manager cannot be addressed as one, so its Steuerbox turns each
-    /// device down on its own and may not go below the minimum of
-    /// `[A1 4.5.1]`.
+    /// it. Without a manager the Steuerbox turns each device down on its own,
+    /// not below the minimum of `[A1 4.5.1]`.
     ///
-    /// `None` leaves the baseline unlimited, which is right only where no
-    /// § 14a limit applies at all. `ems-grid` owns the number
-    /// (`para14a::MINDESTLEISTUNG`); this crate does not restate a regulation it
-    /// does not depend on.
+    /// `None` leaves the baseline unlimited, which is right only where no § 14a
+    /// limit applies. `ems-grid` owns the number (`para14a::MINDESTLEISTUNG`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub direct_control_ceiling: Option<Power>,
     /// Which of the planner's own devices a § 14a ceiling actually binds.
@@ -910,16 +794,11 @@ pub struct PlanningLimits {
 /// A § 14a ceiling binds the netzwirksamer Leistungsbezug *of the controllable
 /// devices*, and a device is one only if it passes the 4,2 kW of `[A1 2.4.1]` —
 /// individually for a charge point and a battery, summed per Fallgruppe and
-/// operator for heat pumps. That is a fact about a site's nameplates and its commissioning dates,
-/// which `ems_grid::classify_at` answers and this crate cannot: it sees a
-/// `BatteryModel`, an `EvSession` and a `ThermalModel`, none of which carries a
-/// Fallgruppe.
+/// operator for heat pumps. `ems_grid::classify_at` answers that from the site's
+/// nameplates and commissioning dates.
 ///
-/// It matters only where there is no surplus. In the other branch a device that
-/// *spends* the surplus and a device the ceiling *binds* carry the same `+1` on
-/// the same row; on a winter evening the row is `Σ SteuVE − b⁻ ≤ ceiling`, and a
-/// 3 kW heat pump no operator may reduce charged against it leaves the house
-/// colder than the Festlegung asks for.
+/// It matters only in slots without a surplus. With one, a device that *spends*
+/// the surplus and a device the ceiling *binds* enter the row the same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SteuVeDevices {
@@ -1061,22 +940,13 @@ pub struct Problem<'a> {
     /// How much of the community's generation this member may be allocated in
     /// each slot, in watts — the § 42c share.
     ///
-    /// The community's own generation times this member's Aufteilungsschlüssel
-    /// (§ 42c Abs. 3 Nr. 2), which `ems_grid::sharing` settles exactly after the
-    /// fact and which is a **forecast** here like any other. A short slice is
-    /// read as "nothing to share after this", which is the reading that stops a
-    /// missing forecast from inventing a neighbour's roof.
+    /// A **forecast** of the community's generation times this member's
+    /// Aufteilungsschlüssel (§ 42c Abs. 3 Nr. 2); `ems_grid::sharing` settles it
+    /// after the fact. A short slice means nothing to share after its end.
     ///
-    /// The allocation is capped at what the member actually draws, so it can only
-    /// ever discount **grid import** — the electricity reaches it over the public
-    /// grid, and a kilowatt-hour the household made on its own roof was never
-    /// allocated to it. What the planner does with that is the whole behavioural
-    /// point of joining a community: move the flexible load into the quarter
-    /// hours where the share is, because that is where a kilowatt-hour is
-    /// cheaper.
-    ///
-    /// The price of an allocated kilowatt-hour is a *price* and lives in the
-    /// tariff ([`ems_tariff::SlotPrice::shared_import_ct`]).
+    /// The allocation is capped at what the member draws from the grid, so it
+    /// discounts **grid import** only. Its price is
+    /// [`ems_tariff::SlotPrice::shared_import_ct`].
     pub community_share: &'a [f64],
     /// Outdoor temperature in each slot, °C.
     ///
@@ -1101,16 +971,12 @@ pub struct Problem<'a> {
     /// What failing to deliver a kilowatt-hour the car was promised is worth
     /// avoiding, €/kWh.
     ///
-    /// A **hard** deadline returns no plan at all when the target cannot be
-    /// met, which leaves the arbiter on self-consumption and may charge the car
-    /// less than the best achievable schedule would have. "I could not do all
-    /// of it" is a better answer than "I could not do any of it".
+    /// The deadline is soft, because a **hard** one returns no plan at all when
+    /// the target cannot be met.
     ///
-    /// The default is far above any electricity price, so the deadline is
-    /// lexicographic in practice: the plan gives up a kilowatt-hour of charge
-    /// only when there is genuinely no way to deliver it. Setting it lower makes
-    /// the target a preference the plan may trade; setting it to zero makes it
-    /// no target at all.
+    /// The default is far above any electricity price, so the plan gives up
+    /// charge only when it cannot be delivered. A lower value makes the target a
+    /// preference; zero makes it no target.
     pub unmet_charge_eur_per_kwh: f64,
     /// What curtailing a kilowatt-hour of production is worth avoiding, €/kWh.
     ///
@@ -1128,11 +994,8 @@ pub struct Problem<'a> {
     /// What a kilowatt-hour still in the battery at the end of the horizon is
     /// worth, as a multiple of the mean import price over the horizon.
     ///
-    /// Without this the plan empties the battery into the last few slots —
-    /// stored energy has no value after the horizon ends, so selling it at any
-    /// price beats keeping it. That is an artefact of where the horizon happens
-    /// to stop, not a decision anybody wants, and in a receding-horizon
-    /// controller it repeats at every re-plan.
+    /// Without it the plan empties the battery into the last few slots, because
+    /// stored energy has no value after the horizon ends.
     ///
     /// `1.0` values the remaining charge at what it would cost to buy back.
     /// Below 1 makes the plan slightly keener to sell, above 1 keener to hold.
@@ -1171,22 +1034,13 @@ pub struct Problem<'a> {
     /// The longest the solver may take, in seconds. Zero or infinite means no
     /// limit.
     ///
-    /// When it runs out the best plan found so far is used. A late plan is worse
-    /// than a slightly suboptimal one: the arbiter falls back to self-consumption
-    /// while it waits.
-    ///
-    /// # It costs reproducibility, and that is not free
+    /// When it runs out the best plan found so far is used, because the arbiter
+    /// falls back to self-consumption while it waits.
     ///
     /// A **wall-clock** budget makes the answer depend on how busy the machine
-    /// was. Two runs of the same day on the same inputs can then differ, which
-    /// is exactly what "replay the day and compare" needs not to happen.
-    ///
-    /// So a box in the field keeps the budget, because a plan that arrives late
-    /// is worse than one that is half a per cent off; and anything that has to be
-    /// *reproducible* — a replay, a regression suite, a saving figure a customer
-    /// can check — sets it to zero and waits. The relative gap of
-    /// [`Problem::mip_gap`] is not affected: it is a property of the search, not
-    /// of the clock.
+    /// was. Anything that has to be reproducible, such as a replay or a
+    /// regression suite, sets it to zero. [`Problem::mip_gap`] does not depend
+    /// on the clock.
     pub solve_budget_s: f64,
     /// How finely the compressor's on/off decision is made across the horizon.
     ///
@@ -1198,47 +1052,17 @@ pub struct Problem<'a> {
 /// How far ahead a compressor is committed slot by slot, and how coarsely after
 /// that.
 ///
-/// # The problem it solves
+/// A single-speed heat pump needs one binary per slot, which makes a long horizon
+/// slow to solve. So its on/off decision is made slot by slot over
+/// [`CommitmentHorizon::fine_slots`] and per block of
+/// [`CommitmentHorizon::block_slots`] after that. The **continuous** power stays
+/// per slot throughout.
 ///
-/// A single-speed heat pump is one binary per slot, and a two-day horizon at
-/// quarter-hour resolution is ninety-six of them — in every one of ninety-six
-/// re-plans. That is a genuine mixed-integer problem and it took **ten minutes
-/// and fifty-two seconds** of solver time to plan one simulated day, against
-/// nine seconds for the same day on a modulating unit. Three numerical
-/// approaches were measured and none of them closed the gap: the tighter
-/// Rajan–Takriti rows, the warm start, and pinning the slots the compressor's
-/// own history has already decided.
+/// Only the head of a plan is executed before the next re-plan; the tail prices
+/// the consequences, and does not need quarter-hour starts for that.
 ///
-/// # Why coarsening the tail is exact where it matters
-///
-/// A receding-horizon controller executes the **first** slot of a plan and
-/// throws the rest away. The tail exists to price the consequences of the first
-/// slot — the house it leaves behind, the store it leaves full — and a
-/// consequence measured to the hour is the same consequence measured to the
-/// quarter hour, because the building's slow mass has a time constant of days
-/// and its fast one of thirteen minutes. What the tail does *not* need is the
-/// power to say which quarter of an hour, thirty hours from now, a compressor
-/// starts in: that decision will be re-made a hundred and twenty times before it
-/// is executed.
-///
-/// So the decision is made slot by slot over [`CommitmentHorizon::fine_slots`]
-/// and per block of [`CommitmentHorizon::block_slots`] after that — the same
-/// construction utility-scale unit commitment uses, where the day ahead is
-/// hourly and the week after it is not. The **continuous** power stays per slot
-/// throughout, so a blocked hour is still free to modulate between the unit's
-/// floor and its rating; what a block fixes is only whether the compressor is
-/// running at all.
-///
-/// The head stays fine, which is where every property that has to hold holds:
-/// the minimum runtime across the re-plan boundary, the § 14a ceiling that
-/// arrives at teatime, the comfort band this afternoon.
-///
-/// # It cannot make a plan unlawful
-///
-/// Blocking only ever *removes* schedules from the feasible set — it is a
-/// restriction, never a relaxation — so no constraint the model states can be
-/// escaped by coarsening. The cost is optimality in the tail, and it is
-/// measured on the reference day rather than assumed.
+/// Blocking only *removes* schedules from the feasible set, so no constraint can
+/// be escaped by it. The cost is optimality in the tail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CommitmentHorizon {
@@ -1305,20 +1129,9 @@ impl CommitmentHorizon {
     /// so a caller declares one variable where `blocks[k] == k` and reuses that
     /// variable everywhere else.
     ///
-    /// # The blocks are aligned to the clock, not to the plan
-    ///
-    /// A block that started wherever the fine head happened to end would slide
-    /// by one slot at every re-plan, and would therefore straddle the hour the
-    /// tariff steps at three times out of four. Anchoring them to the local
-    /// quarter-hour index instead puts every boundary on the boundary the price
-    /// already has, which is where the decision the block is coarsening actually
-    /// lives: on the reference days the day-ahead curve is constant within the
-    /// hour, so an hourly block throws nothing away at all.
-    ///
-    /// It also makes consecutive plans agree about *where* the blocks are, which
-    /// is what lets the previous plan's commitment warm-start the next one
-    /// ([`Commitment`]) instead of being a hint about a partition that has
-    /// moved.
+    /// Blocks are aligned to the local clock, not to the plan. Their boundaries
+    /// then fall where an hourly price steps, and they do not move between
+    /// re-plans, so the previous [`Commitment`] can warm-start the next plan.
     #[must_use]
     pub fn blocks(&self, horizon: Horizon, unit: &HeatPumpModel) -> Vec<usize> {
         let mut out: Vec<usize> = (0..horizon.len).collect();
@@ -1343,33 +1156,16 @@ impl CommitmentHorizon {
 
 /// How the plan is asked to treat the fact that the forecast is wrong.
 ///
-/// # Why a scenario set and not a quantile
+/// A **scenario set** gives the plan several futures and their probabilities, and
+/// the plan minimises a weighted sum of the mean and the **tail**. A single
+/// pessimistic quantile would instead hedge on every day, whatever the hedge is
+/// worth.
 ///
-/// Planning against one quantile is a *robustness knob*: it says "assume the
-/// weather disappoints and act on that", and the plan it produces is optimal
-/// against a world nobody expects. The household then pays the hedge on every
-/// ordinary day and gets no credit for it on the bad one, because the model
-/// never priced the bad one — it only ever saw a single, pessimistic future.
-///
-/// A **scenario set** says the honest thing instead: here are three futures and
-/// what each is worth. The plan minimises a weighted sum of the mean and the
-/// **tail**, so the hedge is bought exactly where the tail is expensive — a car
-/// that will leave short, a tank that will be cold at seven — and not where it
-/// is merely inconvenient.
-///
-/// # What is decided once and what is decided later
-///
-/// Only the **first slot's controllable decisions** are shared across scenarios
-/// (non-anticipativity): they are what the arbiter is about to commit, and a plan
-/// that gave three different answers for the next fifteen minutes would not be a
-/// plan. Everything after it is *recourse* — the plan is allowed to say "and if
-/// the afternoon is dull I do this instead", which is what makes the hedge cheap.
-///
-/// The **discrete** commitments are shared over the whole horizon: whether the
-/// charge point runs at all in a slot, whether an on/off heat pump is on, when
-/// the dishwasher starts. Those are things a household does once, and letting
-/// them differ per scenario would triple the integrality — the expensive part —
-/// to buy a schedule nobody can carry out.
+/// Shared by all scenarios: the **first slot's** controllable decisions, which
+/// the arbiter is about to commit (non-anticipativity), and the **discrete**
+/// commitments over the whole horizon, such as whether the charge point runs or
+/// when the dishwasher starts. Everything else is *recourse* and may differ per
+/// scenario.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Risk {
@@ -1421,15 +1217,9 @@ impl Risk {
 
     /// Three futures, priced at their **expected** cost — no weight on the tail.
     ///
-    /// The middle policy, and it is not the same thing as a single median:
-    /// three futures are *priced*, so a plan can say "and if the afternoon is
-    /// dull I do this instead" and the recourse is worth what it is worth. What
-    /// it does not do is pay anything extra to avoid the bad one, which is
-    /// [`Risk::hedged`]'s job.
-    ///
-    /// It exists as a constructor because two callers had written the same
-    /// `Risk { cvar_weight: 0.0, ..hedged() }` literal in two files, and two
-    /// spellings of one policy are two things that can disagree about it.
+    /// Unlike a single median, the plan may take a different recourse in each
+    /// future. Unlike [`Risk::hedged`], it pays nothing extra to avoid the bad
+    /// one.
     #[must_use]
     pub const fn expected() -> Self {
         Self {
@@ -1507,22 +1297,13 @@ pub enum ScenarioSet {
     /// weighted by **Swanson's rule** — 0,3 / 0,4 / 0,3 on the 10th, 50th and
     /// 90th percentiles.
     ///
-    /// Swanson's rule is the standard three-point discretisation of a continuous
-    /// distribution from its P10/P50/P90, and using it means the scenario set
-    /// costs *nothing to produce*: it is the band `ems-forecast` already
-    /// publishes, read as three paths rather than as three numbers per slot.
-    ///
     /// The pairing is **comonotone in the household's misfortune**: the
     /// pessimistic future is low production *and* high load together, the
-    /// optimistic one is the reverse. Sampling the two independently would put
-    /// most of the probability on the bland middle and never generate the day the
-    /// hedge exists for — and a household's bad day is precisely the correlated
-    /// one, because a dull cold afternoon is both at once.
+    /// optimistic one the reverse. Independent sampling would rarely produce the
+    /// day the hedge is for.
     ///
-    /// Three, not thirty: the error is correlated across a day (a front three
-    /// hours late, not a coin flip per quarter hour), so the useful variation is
-    /// between *paths* rather than within them, and three paths already contain
-    /// the decision — hedge or do not.
+    /// Forecast error is correlated across a day, so the useful variation is
+    /// between *paths*, and three are enough.
     #[default]
     Swanson,
 }
@@ -1820,19 +1601,14 @@ impl<'a> Problem<'a> {
             .unwrap_or(10.0)
     }
 
-    /// The heat the building gets for nothing in slot `k`, kW.
+    /// The heat the building gets for nothing in slot `k`, kW: the sun through
+    /// the glazing plus the household's own waste heat.
     ///
-    /// The sun through the glazing plus the household's own waste heat. It is a
-    /// **known constant** in each slot rather than a decision, so it enters the
-    /// state equation exactly where the heat pump's kilowatts do and the
-    /// programme stays linear.
+    /// A **known constant** in each slot, so the programme stays linear.
     ///
     /// A slot past the end of the irradiance series takes **zero sun**, not the
-    /// last value — the opposite of [`Problem::outdoor_at`], and deliberately.
-    /// Carrying the last outdoor temperature forward keeps a plan from
-    /// pre-heating for a night at absolute zero; carrying the last *irradiance*
-    /// forward would light the small hours of tomorrow morning with this
-    /// afternoon's sun.
+    /// last value as [`Problem::outdoor_at`] does: carrying an afternoon's
+    /// irradiance forward would put sun into the night.
     #[must_use]
     pub fn free_heat_at(&self, k: usize) -> f64 {
         self.thermal.map_or(0.0, |t| {

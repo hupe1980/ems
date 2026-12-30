@@ -1,33 +1,25 @@
-//! The box's two outbound questions: what does electricity cost, and what will
-//! the sky do.
+//! The box's two outbound questions: what electricity costs, and what the sky
+//! will do.
 //!
 //! `tariffd` serves a reconciled day-ahead curve and says how much of a horizon
 //! it covers; `forecastd` serves ICON-D2 irradiance and temperature per quarter
-//! hour. The reference days supply their own from `ems-sim`, which is right for
-//! a *test* and is why this is the only caller.
+//! hour.
 //!
-//! # Neither is a trust anchor, and the design says so twice
+//! # Neither is needed for safety
 //!
-//! Prices and weather only ever make a plan **better** (G3). A box that cannot
-//! reach either keeps the house safe and lawful — the guard and the arbiter need
-//! nothing but measurements — and loses the plan, which is a cost in euros
-//! rather than in compliance. So:
+//! Prices and weather only make a plan **better** (G3). The guard and the arbiter
+//! need nothing but measurements. So:
 //!
-//! * every fetch is allowed to fail, and a failure is a `None` with a log line
-//!   rather than an error that stops a loop;
-//! * what came back last is **kept**, because a day-ahead curve fetched an hour
-//!   ago is still tomorrow's auction result, and refusing to plan because the
-//!   network is down would throw away a perfectly good answer.
+//! * a failed fetch is a `None` with a log line, never an error that stops a
+//!   loop;
+//! * what came back last is **kept**, because a day-ahead curve stays valid while
+//!   the network is down.
 //!
-//! # What is deliberately *not* asked for
+//! # The roof is modelled locally
 //!
-//! `forecastd` serves `/v1/production` — what a named roof would make of the
-//! sky. This module asks for `/v1/weather` instead and models the roof locally,
-//! because the correction that turns a *model* into a *forecast* is a property
-//! of **this** roof and only the box's own meter can teach it
-//! (`ems_forecast::residual`). A route called `/forecast` is one somebody
-//! eventually plans against uncorrected; asking for the sky makes that mistake
-//! unavailable.
+//! This module asks `forecastd` for `/v1/weather`, not `/v1/production`: the
+//! correction that turns a model into a forecast of **this** roof can only be
+//! learned from the box's own meter (`ems_forecast::residual`).
 
 use std::collections::BTreeMap;
 

@@ -7,6 +7,16 @@ break anything, and says so here.
 
 ## [Unreleased]
 
+## [0.23.1] — 2026-12-30
+
+### Changed
+
+- Shorter field descriptions in the API contract and the day report's schema. No field changed.
+
+### Fixed
+
+- A gateway clock that is set back no longer delays the § 14a failsafe, the reported end of a limit or the heartbeat to a heat pump.
+
 ## [0.23.0] — 2026-12-30
 
 ### Added
@@ -691,7 +701,8 @@ hardware.
 - `rmcp` 3.11 (RUSTSEC-2026-0457, -0461) and `ctutils` 0.4.8 (RUSTSEC-2026-0385).
 - Every override and S2 instruction is logged with the credential that made it.
 
-[Unreleased]: https://github.com/hupe1980/ems/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/hupe1980/ems/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/hupe1980/ems/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/hupe1980/ems/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/hupe1980/ems/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/hupe1980/ems/compare/v0.20.0...v0.21.0

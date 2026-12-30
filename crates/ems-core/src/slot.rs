@@ -1,23 +1,18 @@
 //! The 15-minute planning grid.
 //!
-//! # Why quarter hours, and why they are pure UTC
-//!
 //! Fifteen minutes is the settlement grain of the German market and, since the
-//! SDAC move to 15-minute market time units on 1 October 2025, also the grain of
-//! the day-ahead price. So it is the grain the planner works in.
+//! SDAC move to 15-minute market time units on 1 October 2025, of the day-ahead
+//! price.
 //!
-//! Every offset Europe/Berlin has ever used is a whole number of hours
-//! (UTC+1 / UTC+2). A quarter-hour boundary in UTC is therefore also a
-//! quarter-hour boundary in local time, and slot arithmetic can be plain UTC
-//! arithmetic that stays correct across both DST transitions. What genuinely
-//! needs the time zone is
+//! Europe/Berlin's offsets are whole hours (UTC+1 / UTC+2), so a quarter-hour
+//! boundary in UTC is one in local time, and slot arithmetic is plain UTC
+//! arithmetic across both DST transitions. Only two things need the time zone:
 //!
 //! * which **local day** a slot belongs to (a day has 92, 96 or 100 slots), and
-//! * the **wall-clock time** a slot starts at, which is what a § 14a Modul 3
-//!   time window or a heat-pump comfort schedule is written in.
+//! * the **wall-clock time** a slot starts at, which a § 14a Modul 3 time window
+//!   or a comfort schedule is written in.
 //!
-//! Both go through [`metering::time::calendar`], so hems and the metering layer can
-//! never disagree about what a quarter hour is.
+//! Both go through [`metering::time::calendar`], the metering layer's calendar.
 
 use core::fmt;
 
@@ -300,16 +295,10 @@ mod tests {
 
 /// The kind of day a slot falls on.
 ///
-/// It lives here rather than beside the load profile that first needed it,
-/// because two independent estimators bucket by it — a household's own quarter
+/// Shared by the two estimators that bucket by it: a household's own quarter
 /// hours (`ems_forecast::LoadProfile`) and the § 14a reductions its network
-/// operator sends (`ems_grid::stress`) — and two definitions of "is this a
-/// working day" are two things that can disagree about Fronleichnam.
-///
-/// Three classes, because that is what the data supports: a household's Saturday
-/// differs from its Tuesday, and a public holiday behaves like a Sunday. Using
-/// the metering layer's holiday calendar means hems and the settlement layer
-/// never disagree about which days those are.
+/// operator sends (`ems_grid::stress`). A public holiday counts as a Sunday, by
+/// the metering layer's holiday calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]

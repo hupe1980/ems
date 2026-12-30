@@ -1,31 +1,18 @@
 //! Which statutory breaches share a cause.
 //!
-//! # The lists are `obsd`'s; the correlation is the agent's
+//! `obsd` reports every breach as a finding with a site and a date. This
+//! specialist reads those lists and adds the pattern across them:
 //!
-//! `obsd` reports every breach as a named finding with a site and a date, and it
-//! is right to: one household in ten thousand is an incident with a name, and a
-//! percentage reads as success. This specialist does not re-implement that rule;
-//! it reads the same lists and adds the pattern across them.
-//!
-//! **A breach on a box that was on the fallback is a different fault.** A
-//! household with no plan the arbiter would follow was held by the guard's
-//! conservative assumptions rather than by a plan, so the breach points at the
-//! planner's inputs — no prices, no sky, no history — and not at the device that
-//! overshot. An operator sent to a contactor when the cause is an expired
-//! `forecastd` URL loses a day. It is a set intersection on `(site, date)`,
-//! which two independent lists cannot state and a reader of both can.
-//!
-//! **A ceiling below the `[A1 4.5]` minimum is not the box's fault.** hems
-//! applies such a command, because refusing a network operator is not a decision
-//! a box takes — but the minimum is the customer's entitlement. Grouped by
-//! **date**: one command reaching many households on one day is one operator's
-//! mistake.
-//!
-//! **A roof over its § 9 EEG ceiling is grouped the other way.** Same connection
-//! point, different rule and a different party to ask: § 9 Abs. 2 applies by
-//! force of law to one plant's installed capacity and does not move, so the
-//! grouping is by **site** — a roof that crosses it repeatedly met the same
-//! misconfiguration each time, and that is an installer's visit.
+//! * **A § 14a breach on a box that was on the fallback** points at the planner's
+//!   inputs (prices, weather, history) and not at the device that overshot. It
+//!   is an intersection of two lists on `(site, date)`.
+//! * **A ceiling below the `[A1 4.5]` minimum** is grouped by **date**: one
+//!   command reaching many households on one day is one operator's mistake. hems
+//!   applies such a command, because refusing a network operator is not a box's
+//!   decision, but the minimum is the customer's entitlement.
+//! * **A roof over its § 9 EEG ceiling** is grouped by **site**: the ceiling
+//!   follows from one plant's installed capacity and does not move, so repeated
+//!   crossings indicate a misconfiguration.
 
 use agentplane::prelude::*;
 use serde_json::Value;

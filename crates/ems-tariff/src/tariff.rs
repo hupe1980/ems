@@ -204,22 +204,14 @@ pub enum Remuneration {
     },
 }
 
-/// What exporting earns, and the one statutory fact that reaches both schemes.
+/// What exporting earns, and what § 51 EEG does to it.
 ///
-/// # Why § 51 is a field of the struct and not of the variant
-///
-/// *"Für Zeiträume, in denen der Spotmarktpreis negativ ist, verringert sich der
-/// **anzulegende Wert** auf null"* (§ 51 Abs. 1 EEG). The anzulegender Wert is
-/// what the Einspeisevergütung is calculated from (§ 53 Abs. 1) **and** what the
-/// Marktprämie is calculated from (Anlage 1 zu § 23a Nr. 1, *"AW der anzulegende
-/// Wert unter Berücksichtigung der §§ 19 bis 54"*), so the rule reaches both and
-/// zeroes both.
-///
-/// Carrying it inside one variant is how it reached only one. A household in
-/// Direktvermarktung was priced at `spot + Prämie` in a negative quarter hour —
-/// which is the household being told it still earns the premium in exactly the
-/// hours the statute is paying it to stop, so the plan feeds in where it should
-/// absorb or curtail. That is the whole behavioural point of § 51, inverted.
+/// § 51 sits here and not in one [`Remuneration`] variant because it reaches
+/// both schemes: *"Für Zeiträume, in denen der Spotmarktpreis negativ ist,
+/// verringert sich der **anzulegende Wert** auf null"* (§ 51 Abs. 1 EEG). The
+/// anzulegender Wert is the basis of the Einspeisevergütung (§ 53 Abs. 1) and of
+/// the Marktprämie (Anlage 1 zu § 23a Nr. 1, *"AW der anzulegende Wert unter
+/// Berücksichtigung der §§ 19 bis 54"*).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FeedIn {
@@ -338,21 +330,11 @@ pub struct Tariff {
     pub sharing: Option<SharingTariff>,
     /// The grid's carbon intensity in each quarter hour, g CO₂/kWh.
     ///
-    /// Empty on most tariffs, and then the planner falls back to a flat annual
-    /// average — which makes a carbon price algebraically identical to an
-    /// autarky premium, because every hour is equally dirty.
+    /// Empty on most tariffs. The planner then uses a flat annual average, and a
+    /// carbon price acts like an autarky premium. With a series it can move load
+    /// to hours that are cleaner and not cheaper.
     ///
-    /// It is worth having because the intensity and the price **disagree**. A
-    /// still winter evening is dear *and* dirty and both signals point the same
-    /// way; a windy night is cheap and only moderately clean, while a sunny
-    /// midday is cheap *and* clean. So a household that prices carbon moves
-    /// flexible load out of the night and into the middle of the day, which no
-    /// price signal on its own would ask for — and where the two agree, the
-    /// dial correctly changes nothing.
-    ///
-    /// Not `rust_decimal`: grams per kilowatt-hour is a physical estimate that
-    /// nobody is billed on, and P3 puts the exact arithmetic where money and a
-    /// Nachweis are.
+    /// `f64` and not `Decimal`: a physical estimate nobody is billed on.
     #[cfg_attr(feature = "serde", serde(default))]
     pub carbon_g_per_kwh: BTreeMap<Slot, f64>,
     /// The supplier's annual standing charge, euros.
@@ -400,30 +382,16 @@ impl Tariff {
 /// What a § 42c allocation costs this household, as a *price*.
 ///
 /// § 42c Abs. 3 Nr. 3 EnWG makes the price of the shared electricity a term of
-/// the written agreement between the members. What the household then pays for
-/// an allocated kilowatt-hour is that price **instead of its supplier's energy
-/// price** — and nothing else changes, because the electricity crosses the
-/// public grid to reach it:
+/// the members' written agreement. It replaces the supplier's energy price only:
 ///
 /// ```text
 /// shared_import = VAT × (community_energy + network + levies)
 /// ```
 ///
-/// against the supplier's `VAT × (energy + network + levies)`. Network charges,
-/// the Stromsteuer, the KWKG and § 19 levies, the Konzessionsabgabe and value
-/// added tax are all untouched by § 42c, and a model that forgot that would tell
-/// a household that joining a community makes its kilowatt-hours nearly free.
-/// It does not. On the reference winter day the community sells at **12 ct/kWh
-/// net** and the kilowatt-hour still arrives at the meter at **32,5 ct** —
-/// against 47,9 ct from the supplier — because 10 ct of network charge, 5,3 ct
-/// of levies and 19 % of value added tax do not care where the electron came
-/// from. That is a third off the allocated kilowatt-hours, which is a great
-/// deal and is not the ninety per cent somebody imagining "free solar from the
-/// neighbours" would price.
-///
-/// A community whose contract *also* carries a reduced Netzentgelt says so
-/// through [`SharingTariff::network_ct_per_kwh`], because that is a different
-/// agreement with a different counterparty.
+/// Network charges, the Stromsteuer, the KWKG and § 19 levies, the
+/// Konzessionsabgabe and value added tax still apply, because the electricity
+/// crosses the public grid. A reduced Netzentgelt is a separate agreement:
+/// [`SharingTariff::network_ct_per_kwh`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SharingTariff {

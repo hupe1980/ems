@@ -1,15 +1,8 @@
 //! One socket and the drivers behind it, for as long as the process lives.
 //!
-//! The drivers are sans-I/O: bytes and a clock in, events and bytes out. This is
-//! the other half — the task that owns a socket, gives each driver the bytes
-//! that arrived for it, wakes it when nothing did, writes back whatever it
-//! produced, and reconnects when the connection goes.
-//!
 //! Drivers at the same address share the socket, because a hybrid inverter is
-//! several assets and its communication module takes few connections. What keeps
-//! their requests apart is [`ems_drv::modbus::line::Line`].
-//!
-//! # The loop, and the two things that are easy to get wrong
+//! several assets and its communication module takes few connections.
+//! [`ems_drv::modbus::line::Line`] keeps their requests apart.
 //!
 //! ```text
 //! loop {
@@ -26,25 +19,15 @@
 //! }
 //! ```
 //!
-//! **A reconnect is told to the driver.** Nothing in a stream of bytes says the
-//! socket underneath it is a new one, and the first bytes of a fresh connection
-//! look exactly like the continuation of the old one — so a half-frame left over
-//! from before the drop makes the whole stream decode at an offset. That is what
-//! [`ems_drv::Driver::on_link`] is for, and it is why the transport calls it on
-//! both edges rather than only on failure.
+//! **A reconnect is told to the driver** through [`ems_drv::Driver::on_link`], on
+//! both edges. Otherwise a half-frame from before the drop would shift the
+//! decoding of the new stream.
 //!
-//! **A deadline that has already passed is not a sleep.** `poll_deadline` is a
-//! wall-clock instant, and a driver whose deadline is in the past wants waking
-//! *now*. Computing `deadline − now` as an unsigned duration and sleeping for it
-//! is how a timeout becomes a seventy-year wait; this saturates at zero instead.
+//! **A deadline that has already passed wakes at once**: `deadline − now`
+//! saturates at zero.
 //!
-//! # Why it never gives up
-//!
-//! A household gateway box is not a request that can fail. An inverter that is
-//! off overnight, a wallbox on a switched socket, a Wi-Fi bridge somebody
-//! unplugged — all of them come back, and a driver task that exited on the third
-//! attempt would leave the guard assuming a nameplate for the rest of the year.
-//! So the backoff is bounded and the loop is not.
+//! **It never gives up**: devices that are off overnight come back, so the backoff
+//! is bounded and the loop is not.
 
 use std::sync::Arc;
 
@@ -166,22 +149,15 @@ async fn reconnecting(
 /// Give a driver its clock, and nothing else.
 ///
 /// For an EEBUS Controllable System with no session yet: nothing has been
-/// approved, or this build has no SHIP. Leaving such a driver alone until there
-/// is a socket for it is exactly what would make its state a lie.
+/// approved, or this build has no SHIP.
 ///
-/// The LPC machine has five states and every transition out of the first one is
-/// a **timer**. A Controllable System nobody ticks stays in `Init` for ever —
-/// where `effective_limit` is the failsafe value — so a box would hold the
-/// household at its `[A1 4.5.2]` minimum indefinitely on the strength of an
-/// implementation accident, and no rule asks for that. Given its clock, the same
-/// machine does what the specification says: with no Energy Guard ever in
-/// contact it goes `UnlimitedAutonomous` after the heartbeat window
-/// (`[LPC-922]` — a limit nobody is maintaining does not last for ever), and it
-/// **reports** that, which is what the evidence record and the screen need.
+/// Every transition out of the LPC machine's `Init` state is a **timer**. Without
+/// a clock it would stay there, with the failsafe value as `effective_limit`, and
+/// hold the household at its `[A1 4.5.2]` minimum indefinitely. With one it goes
+/// `UnlimitedAutonomous` after the heartbeat window (`[LPC-922]`) and reports
+/// that.
 ///
-/// It is not a substitute for the transport, and nothing here pretends it is:
-/// the readiness probe says the box cannot hear a reduction. What it buys is
-/// that the state the box reports is the state the machine is actually in.
+/// The readiness probe still says the box cannot hear a reduction.
 pub async fn clock_only(registry: Shared, driver: DriverId, shutdown: Shutdown) {
     loop {
         let deadline = registry.lock().await.deadline_of(driver);

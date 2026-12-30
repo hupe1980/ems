@@ -1,47 +1,20 @@
-//! What a specialist may say, and the reason it cannot say anything else.
+//! What a specialist may say: observations and a suggestion for a human.
 //!
-//! # Advisory only, as a property rather than a promise
+//! [`Advice`] is a leaf type. It has no method that returns a `Setpoint`, a
+//! `Plan`, a `GuardVerdict` or an override, and nothing in this workspace
+//! consumes one, so an agent's answer cannot reach a device.
 //!
-//! Every agent in this daemon **proposes**. The control planes decide: the guard
-//! bounds what a household may draw, the arbiter chooses a setpoint inside that
-//! bound, and neither of them reads anything in this module. Nothing an agent
-//! says moves a watt.
+//! A specialist runs under an authority derived from an operator's by
+//! [`ems_service::Authority::attenuate`], which refuses to widen. [`advisory`]
+//! is the only constructor, and a test asserts what is not reachable from it.
 //!
-//! Written down, that is a promise somebody has to keep. Two things make it a
-//! property instead.
+//! `ems_service::auth::EXPORT_READ` is deliberately absent from [`ADVISORY`]:
+//! the export under Article 4 of Regulation (EU) 2023/2854 is a right of the
+//! **user**, and an advisory agent is not one.
 //!
-//! **The output type is a leaf.** [`Advice`] carries observations and a
-//! suggestion for a human. It has no method that returns a `Setpoint`, a `Plan`,
-//! a `GuardVerdict` or an override, and nothing in this workspace consumes one —
-//! so there is no path from an agent's answer into a device. A reviewer checks
-//! that by looking at what `Advice` can be turned into, which is nothing.
-//!
-//! **The principal cannot hold a capability that writes.** A specialist runs
-//! under an authority derived from an operator's by
-//! [`ems_service::Authority::attenuate`], which refuses to widen either axis,
-//! and [`advisory`] is the only constructor here. A test asserts what is not
-//! reachable from it.
-//!
-//! # And it may not read the household's Data Act export
-//!
-//! The sharper of the two exclusions, and the one worth stating on its own.
-//! `ems_service::auth::EXPORT_READ` opens everything the product generated:
-//! when the shower ran, when the car charged, which fortnight nobody was in.
-//! Article 4 of Regulation (EU) 2023/2854 is a right of the **user**, and an
-//! advisory agent is not one — so it is absent from [`ADVISORY`] deliberately
-//! rather than by omission, and the test says so.
-//!
-//! # Why the advice is ranked by a quantity and not by a score
-//!
-//! A triage that returns "high, medium, low" has invented a scale. The
-//! quantities here are the workspace's own — households, minutes on the
-//! fallback, days of record — so an operator comparing two findings is comparing
-//! the same units they will be asked about.
-//!
-//! And **households are counted, never averaged**, which is the same rule
-//! `obsd` follows for the same reason: one household in ten thousand that failed
-//! to respect a network operator's reduction is an incident with a name, and
-//! "99,99 %" is the same fact and reads as success.
+//! Advice is ranked by a quantity (households, minutes without a plan, days of
+//! record), not by a severity score. Households are counted, never averaged, as
+//! in `obsd`.
 
 use ems_service::auth::{FLEET_READ, RECORD_READ};
 use ems_service::{Authority, Capabilities};
@@ -146,15 +119,9 @@ impl Proposal {
     /// The evidence for a finding about `sites`, and how many households it
     /// stands for.
     ///
-    /// **Distinct, and counted from the same list.** [`Advice::evidence`] and
-    /// [`Advice::covers`] describe one set, so deriving them from two different
-    /// quantities is how a queue comes to say *2 households at stake across 4*
-    /// with one household named twice. `obsd` lists a finding per **day**, so
-    /// the caller's list repeats a household that breached on three of them.
-    ///
-    /// One place rather than three call sites, and order is first-seen — the
-    /// order the days were read, which is the one somebody looking for the
-    /// earliest wants.
+    /// Both are derived from the **distinct** sites, in first-seen order. `obsd`
+    /// lists a finding per day, so the caller's list repeats a household that
+    /// breached on several days.
     #[must_use]
     pub fn evidence_for(sites: &[String]) -> (Vec<String>, usize) {
         let mut seen = std::collections::BTreeSet::new();
@@ -199,14 +166,10 @@ pub const ADVISORY: &[&str] = &[RECORD_READ, FLEET_READ];
 /// An authority a specialist may run under, derived from an operator's own.
 ///
 /// `None` when the operator does not itself hold every advisory capability,
-/// because [`Authority::attenuate`] refuses to widen — and a delegation that
-/// quietly granted less than it was asked for is a permission error that
-/// surfaces somewhere else entirely.
+/// because [`Authority::attenuate`] refuses to widen.
 ///
-/// This is where "advisory only" stops being a promise. An agent that wanted to
-/// write a household's § 14a record would need an authority holding
-/// `ems_service::auth::RECORD_WRITE`, and the only constructor in this daemon
-/// is this one.
+/// This is the only constructor in this daemon, and it never grants
+/// `ems_service::auth::RECORD_WRITE`.
 #[must_use]
 pub fn advisory(operator: &Authority) -> Option<Authority> {
     operator

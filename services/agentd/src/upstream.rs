@@ -1,28 +1,12 @@
-//! Where the days come from.
+//! Where the days come from: `obsd`'s `GET /v1/fleet`.
 //!
-//! # The specialists read `obsd`'s summary, and they read it over the wire
+//! `agentd` reads the API and not the database, because the predicate that keeps
+//! one tenant's rows out of another tenant's answer lives in `obsd`'s store. The
+//! credential it presents holds `hems.fleet.read` and nothing that writes.
 //!
-//! `obsd` holds the fleet's days and is the only thing that does. `agentd`
-//! could have read the same database — two daemons on one schema — and that is
-//! the shape this deliberately does not take: the scope predicate that keeps one
-//! tenant's rows out of another tenant's answer lives in `obsd`'s store,
-//! and a second reader with its own `SELECT` is a second place for that rule to
-//! be got wrong. So the boundary is `obsd`'s own `GET /v1/fleet`, authorised as
-//! whatever credential `agentd` presents — which holds `hems.fleet.read` and
-//! nothing that writes.
-//!
-//! # It reads the **summary**, not the days, and that is a bound
-//!
-//! [`ems_core::report::Summary`] is bounded by **findings**: every compliance
-//! answer in it is already a list with a site and a date, because `obsd`'s whole
-//! design is *lists, never rates*, and the rest are counts. So a fleet in good
-//! order is a handful of numbers whatever its size. The rows would be
-//! `keep_days × sites` documents — sixty days of ten thousand households is six
-//! hundred thousand — with no bound on the body at all.
-//!
-//! The correlation stays here. `obsd` says *which* households breached and
-//! *which* spent time on the fallback; whether those are the same `(site, date)`
-//! pairs is the question no exact answer contains, and it is the agent's.
+//! It reads the **summary** and not the days. [`ems_core::report::Summary`] is
+//! counts plus the named findings, so its size follows the number of findings;
+//! the rows would be `keep_days × sites` documents.
 
 use ems_core::report::Summary;
 

@@ -142,6 +142,10 @@ q = "How does the household gateway use a Steuerbox?"
 a = "The Steuerbox sends the network operator’s limit over EEBUS. The household gateway enforces it across controllable devices and records the event."
 
 [[extra.faq]]
+q = "What happens when the Steuerbox goes silent?"
+a = "After two minutes without a heartbeat the household gateway limits the controllable devices to a stored failsafe value. It holds that until the Steuerbox is back and sends its limit, or until the failsafe duration of 2 to 24 hours has passed."
+
+[[extra.faq]]
 q = "How do I test a home energy manager with ems?"
 a = "Install emstest with pip install emstest. It runs a simulated household (PV inverter, battery and grid meter over SunSpec Modbus TCP) and a § 14a Steuerbox that sends limits over EEBUS LPC. pytest then asserts what any HEMS does with them, ems's own gateway or another."
 

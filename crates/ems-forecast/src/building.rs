@@ -1,49 +1,22 @@
 //! Which house this actually is.
 //!
-//! The planner solves a heating schedule against [`ems_core::thermal::Rc2`],
-//! and starts from `Rc2::house()` — a well-insulated 150 m² German single-family
-//! house, which is a reasonable *prior* and is wrong for every specific building. The error is not a rounding one: the fabric capacity
-//! is what decides whether pre-heating into a cheap hour pays at all, and it
-//! differs by a factor of three between a 1970s solid-wall house and a new
-//! timber frame. A plan that pre-heats a building with a third of the assumed
-//! inertia over-heats it and then pays the comfort slack for the overshoot.
+//! The planner starts from a prior [`Rc2`], normally `Rc2::house()`. This module
+//! fits the model to the site's own record: indoor and outdoor temperature,
+//! irradiance and the heat put in.
 //!
-//! A house tells you what it is if you watch it. Indoor temperature, outdoor
-//! temperature and the heat put in are all measured on any site with a heat pump
-//! the manager can talk to, and four parameters is few enough to identify from a
-//! week of them.
+//! The criterion is the **one-step-ahead** error on the air node, under the same
+//! exact step the planner uses ([`Rc2::discretise`]). A multi-step criterion is
+//! dominated by the slow mode and would accept a wrong air capacity.
 //!
-//! # How the fit works, and why this way
+//! The search is a deterministic **pattern search** in log space: every excited
+//! parameter and every signed pair of them, halving the step whenever no direction
+//! improves. The pairs are needed because the error surface has a **ridge**: a
+//! heavier fabric with a tighter coupling predicts almost the same next quarter
+//! hour as a lighter one with a looser coupling.
 //!
-//! The criterion is **one-step-ahead** prediction error on the air node under
-//! the same exact zero-order-hold step the planner will use
-//! ([`Rc2::discretise`]). One step ahead rather than a whole simulated
-//! trajectory, because a multi-step criterion is dominated by the slow mode and
-//! will happily accept an air capacity that is badly wrong; and the *same* step,
-//! because a model identified under one discretisation and deployed under
-//! another is fitted to the discretisation error as much as to the house.
-//!
-//! The search is a deterministic **pattern search** in log space: a step is
-//! tried along each of the four axes and along every signed pair of them, and
-//! the step is halved whenever no direction improves. Log space because every
-//! parameter is a positive scale, so a 10 % change means the same thing at
-//! either end of its range. The pairs are what make it work rather than a
-//! nicety: the error surface of an RC pair has a long **ridge** — a heavier
-//! fabric with a tighter coupling to the air predicts almost the same next
-//! quarter hour as a lighter one with a looser coupling — and pure coordinate
-//! descent walks up to the ridge and then stops, three quarters of the way to
-//! the answer. Four parameters, thirty-two directions and no dependencies: a
-//! household box has no business linking a nonlinear least-squares library for
-//! this.
-//!
-//! # What it refuses to do
-//!
-//! Identification needs **excitation**: a week in which the heating never
-//! changed says nothing about the response to heating. [`identify`] returns
-//! `None` where the record is too short, where the heat input never moved, or
-//! where the fit is not clearly better than the prior it started from — and the
-//! planner then goes on using the prior — refusing to answer in the one place where
-//! guessing is genuinely worse than admitting ignorance.
+//! Identification needs **excitation**. [`identify`] returns `None` where the
+//! record is too short, the heat input never moved, or the fit is not clearly
+//! better than the prior.
 
 use ems_core::prelude::{Rc2, Slot, ThermalState};
 use time::Duration;
@@ -256,22 +229,13 @@ fn spread(samples: &[ThermalSample], of: impl Fn(&ThermalSample) -> f64) -> f64 
 
 /// Which parameters this record can say anything about.
 ///
-/// Identification needs **excitation**, and the two halves of the model need
-/// different excitation. Without variation in the heat input the fit is watching
-/// a free response and the capacities become unidentifiable from the
-/// resistances — that is the refusal [`identify`] has always made. The solar
-/// aperture needs the same thing from the *irradiance*: a record taken through a
-/// fortnight of unbroken cloud, or one whose caller has no irradiance to give
-/// and passes zero, says nothing about how much sun this house lets in.
+/// Without variation in the heat input the capacities cannot be separated from
+/// the resistances, and the answer is `None`. Without variation in the irradiance
+/// the solar aperture stays at the prior while the fabric is still fitted; left
+/// free, it would absorb whatever else the model gets wrong.
 ///
-/// The answer there is not to refuse the whole identification — the fabric is
-/// still learnable and is the valuable half — but to leave the aperture at the
-/// prior and not walk it. A parameter the data cannot constrain, left free in a
-/// search, does not stay where it started: it absorbs whatever else the model
-/// gets wrong.
-///
-/// The internal gain is always walked. It is a constant offset in the heat
-/// input, so any record that excites the fabric at all constrains it.
+/// The internal gain is always walked: it is a constant offset in the heat input,
+/// so any record that excites the fabric constrains it.
 fn excited(samples: &[ThermalSample]) -> Option<Vec<usize>> {
     // Half a kilowatt of movement in the heating, or there is no fabric to fit.
     if spread(samples, |s| s.heat_kw) <= 0.5 {
@@ -364,20 +328,13 @@ pub fn identify(samples: &[ThermalSample], dt: Duration, prior: Rc2) -> Option<I
 /// re-learned by April.
 pub const WINDOW: usize = 96 * 14;
 
-/// A house watching itself.
+/// A house watching itself: the record [`identify`] is run on.
 ///
-/// [`identify`] takes a record and answers; this is what keeps the record. The
-/// two are separate because identification is a pure function of a slice and
-/// belongs to whoever wants to run it — a laboratory fit on a CSV, a simulator,
-/// or this — and because the awkward part of the job is not the fit at all. It
-/// is that a sample spans **two** observations: the box sees an indoor
-/// temperature now and learns what it predicts only a quarter hour later.
-///
-/// So an observation is held open until the next one closes it, and a gap —
-/// a restart, a sensor that dropped out, a box that was off for a day — closes
-/// nothing and starts again. A pair stitched across a gap would teach the model
-/// that four hours of cooling happened in fifteen minutes, which is a house made
-/// of tissue paper.
+/// A sample spans **two** observations, because the indoor temperature a slot
+/// leads to is known only a quarter hour later. An observation is held open until
+/// the next one closes it. After a gap (a restart, a sensor that dropped out) it
+/// is discarded, because a pair stitched across the gap would show hours of
+/// cooling in one slot.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Record {

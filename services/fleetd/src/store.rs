@@ -1,43 +1,18 @@
 //! Durable enrolments and configuration reports.
 //!
-//! # Why there is a database here at all
+//! Two facts cannot be re-derived from the daemon's configuration:
 //!
-//! Two of the facts this daemon holds cannot be re-derived from its
-//! configuration, and losing either breaks a property the daemon claims:
+//! * the **credential** a box was issued. Without it, every box presents a token
+//!   nothing recognises until somebody re-commissions it by hand;
+//! * that a site **has** enrolled. Without it, a restart would make a spent
+//!   enrolment secret usable again.
 //!
-//! * the **credential** a box was issued. It exists nowhere else — the box holds
-//!   the other copy — so a registry that forgot it is a fleet of boxes
-//!   presenting a token nothing recognises, on every route, until somebody
-//!   re-commissions each one by hand;
-//! * the fact that a site **has** enrolled. The enrolment secret is single-use
-//!   because a secret that still works once the box is in the field is a
-//!   credential sitting in an installer's notes. If "already enrolled" lives
-//!   only in memory then a restart makes every one of those secrets usable
-//!   again, and the property is a comment rather than a mechanism.
+//! The configured half (sites, their secrets, the configuration each should run
+//! and its signature) is **not** stored here. It is declared in the daemon's
+//! configuration, which is its only source.
 //!
-//! What is deliberately **not** here is the configured half — which sites exist,
-//! their secrets, the configuration each should run and the signature over it.
-//! That is the operator's *intent*, it is declared in the daemon's own
-//! configuration, and copying it into a database would give two answers to one
-//! question with no rule for which wins.
-//!
-//! # Why PostgreSQL for something this small
-//!
-//! It is a handful of rows per box, and the old argument for SQLite was
-//! exactly that: an enrolment is a few hundred bytes written once in a box's
-//! life. What that argument left out is that **size is not why a fleet service
-//! needs a server**. `fleetd` is the daemon a box talks to first, so it
-//! is the one that must be up while another is being deployed — and a service
-//! whose state is a file on one node cannot run a second replica, cannot fail
-//! over, and cannot be upgraded without every box in the field losing the
-//! endpoint it enrols against.
-//!
-//! The single-use enrolment makes it sharper. That property is a primary-key
-//! collision, and a primary key is only single-use across the *whole* service:
-//! two replicas with a file each would each accept the same enrolment secret
-//! once. Under SQLite the daemon could not be replicated, so the hole did not
-//! exist; making it replicable is what makes the shared database load-bearing
-//! rather than a matter of taste.
+//! Single-use enrolment is a primary-key collision, so it holds across replicas
+//! only because they share one PostgreSQL database.
 
 use std::collections::BTreeMap;
 

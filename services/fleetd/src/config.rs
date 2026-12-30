@@ -25,16 +25,11 @@ pub struct SiteEntry {
     pub config_version: String,
     /// The Ed25519 signature over `(site, version, config)`, hexadecimal.
     ///
-    /// Produced **elsewhere**, like a release's: `fleetd` holds signatures and
-    /// never a signing key, so a `fleetd` an attacker owns can serve no
-    /// configuration any box will accept. That is the whole of what "the fleet
-    /// is not the trust anchor" means, and without this it was a claim about the
-    /// update channel alone — while a configuration decides which assets a site
-    /// has, what its comfort band is, and where it reports.
+    /// Produced **elsewhere**, like a release's: `fleetd` never holds a signing
+    /// key, so a compromised one can serve no configuration a box will accept.
     ///
-    /// Empty is allowed and means **this site's configuration is unsigned**, so
-    /// `/v1/config` refuses to serve it. An operator who has not signed a
-    /// document has not published it.
+    /// Empty means **this site's configuration is unsigned**, and `/v1/config`
+    /// refuses to serve it.
     #[serde(default)]
     pub config_signature: String,
 }
@@ -66,42 +61,28 @@ pub struct Settings {
     /// already carries here — an operator, or one site.
     #[serde(default)]
     pub mcp: ems_service::McpSettings,
-    /// Who may read the fleet roster.
-    ///
-    /// `/v1/fleet` lists every enrolled household, the version each is on and
-    /// when it was last heard from. That is not a box's own data and it is not
-    /// public: it says which households exist, which are on an old build and
-    /// which are currently unreachable, which is a target list. A box's own
-    /// routes authenticate with its enrolment credential; this one needs an
-    /// operator's.
-    ///
-    /// Empty means the roster is not served at all, for the same reason an
-    /// empty credential set on `histd` serves nothing.
     /// Which households each tenant covers.
     ///
-    /// A shared deployment hosting several operators names each one's
-    /// households here, and an operator credential names the tenant it belongs
-    /// to. A single-tenant deployment leaves this empty and writes
-    /// `tenant = "*"` on its credential, which is the same reach stated out
-    /// loud rather than arrived at by omission.
+    /// A shared deployment names each operator's households here, and an
+    /// operator credential names its tenant. A single-tenant deployment leaves
+    /// this empty and writes `tenant = "*"` on its credential.
     #[serde(default)]
     pub tenants: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// The operator credentials, each scoped to a tenant.
+    ///
+    /// `/v1/fleet` needs one: it lists every enrolled household, its version and
+    /// when it was last heard from, which is not any one box's data. Empty means
+    /// the roster is not served.
     #[serde(default)]
     pub operators: Vec<ems_service::OperatorCredential>,
     /// Where the enrolments and the running reports are kept.
     ///
-    /// Not optional. The credential a box was issued exists in exactly two
-    /// places — the box and this database — and the enrolment secret that could
-    /// mint a replacement is single-use and spent. A `fleetd` with nowhere to
-    /// write is one restart away from a fleet of households it cannot
-    /// recognise, so there is no in-memory mode to fall into by accident.
+    /// Not optional, and there is no in-memory mode. A box's credential exists
+    /// only on the box and here, and the enrolment secret that could mint a
+    /// replacement is single-use.
     ///
-    /// PostgreSQL rather than a file, because this is the daemon a box talks to
-    /// **first**: it has to stay up while another is deployed, which needs a
-    /// second replica, which needs a database two processes can share.
-    /// It is also what makes the single-use enrolment single-use across the
-    /// whole service rather than per replica.
+    /// PostgreSQL lets replicas share it, which also makes the enrolment
+    /// single-use across the whole service.
     #[serde(default)]
     pub database: ems_service::DbSettings,
     /// How long a box may be quiet before the roster calls it silent, seconds.

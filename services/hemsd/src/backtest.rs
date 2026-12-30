@@ -1,33 +1,17 @@
-//! The same day, several weathers: the only evaluation that can judge a hedge.
+//! One day under several seeded weathers, to judge a hedge.
 //!
-//! # Why a single day cannot
+//! A reference day runs a single seeded realisation. A hedge pays its premium on
+//! every day and earns it back on a few, so one realisation cannot say whether it
+//! is worth buying.
 //!
-//! A reference day runs **one** seeded realisation. That is enough to say what a
-//! controller did and what it cost, and it is exactly the wrong instrument for a
-//! plan that buys insurance: the premium is paid on every day and the claim is
-//! made on one in ten. Measured on a realisation near the median, a hedge is a
-//! pure loss — which is not a finding about the hedge, it is a property of
-//! having looked once.
-//!
-//! It is the same failure the perfect-foresight bug had, wearing the other face.
-//! There, a day whose forecast could not be wrong could not tell a good planner
-//! from one shown the answer. Here, a day that happens once cannot tell a plan
-//! that is *robust* from one that is merely lucky. Both are the harness deciding
-//! the result before the controller does.
-//!
-//! So this runs the day under `n` seeds and reports the **distribution**: what
-//! the household saves on an average day, what it saves on its worst, and how
-//! far apart those are. A hedge that is worth buying shows up as a worse mean
-//! and a better worst; one that is not shows up as a worse mean and nothing
-//! else, and the number says so.
-//!
-//! # It is not a fleet back-test
+//! This runs the day under `n` seeds and reports the **distribution**: the mean
+//! saving, the worst day and the spread between them. A hedge worth buying shows
+//! a worse mean and a better worst day.
 //!
 //! Every realisation comes from `ems-sim`'s own generator, so the days share
-//! their statistics with the model that forecasts them. What this measures
-//! is the **difference between two controllers on the same set of days**, which
-//! is a fair comparison and survives that objection; what it may not be used for
-//! is an absolute saving figure shown to a customer.
+//! their statistics with the model that forecasts them. The result is valid as
+//! the **difference between two controllers on the same set of days**. It is not
+//! an absolute saving figure to show a customer.
 
 use ems_forecast::Calibration;
 
@@ -47,20 +31,11 @@ pub struct Spread {
     pub seconds: f64,
     /// How the production band did across every day of the sweep.
     ///
-    /// # Why it lives here and not on a day
-    ///
-    /// A day already scores its own forecasts, and a day's coverage figure is
-    /// worth almost nothing: forecast error is correlated across a day, so
-    /// ninety-six quarter hours of one Tuesday are close to **one** draw, and
-    /// [`Calibration::is_well_calibrated`] refuses to answer on fewer than
-    /// [`ems_forecast::CALIBRATION_DAYS`] of them.
-    ///
-    /// This sweep is the only thing in the workspace that produces independent
-    /// days, and it was computing a `Calibration` per day and throwing it away.
-    /// Merging them is what turns "the band looks wide on the June day" — a
-    /// statement about one realisation — into a coverage figure that can be
-    /// compared with the 80 % it promises. Run it with `--days 20` and
-    /// `is_well_calibrated` becomes answerable rather than structurally false.
+    /// Forecast error is correlated across a day, so one day is close to **one**
+    /// draw, and [`Calibration::is_well_calibrated`] does not answer on fewer than
+    /// [`ems_forecast::CALIBRATION_DAYS`]. The sweep produces independent days;
+    /// merging their calibrations gives a coverage figure that can be compared with
+    /// the 80 % the band promises. `--days 20` is enough for an answer.
     pub pv_forecast: Calibration,
     /// The same for the load band.
     pub load_forecast: Calibration,

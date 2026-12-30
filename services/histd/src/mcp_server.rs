@@ -1,29 +1,16 @@
 //! The Model Context Protocol surface of `histd`.
 //!
 //! Mounted at `/mcp` on the port the daemon already binds, over the same store
-//! the REST routes read, with the same off-the-runtime discipline: `rusqlite` is
-//! synchronous, so a query left on a runtime thread occupies one for the whole
-//! of it.
+//! the REST routes read. It serves the § 14a Nachweis: the record of what the
+//! *network operator* commanded and what the connection point drew.
 //!
-//! # What it will not serve
+//! Two documents are deliberately not served, because they are the household's
+//! and sit behind `Authority::may_read_everything`:
 //!
-//! There is no Data Act export here. Article 4 of Regulation (EU) 2023/2854 is a
-//! right of the **user** — the household — and an agent holding a fleet token is
-//! not one. The § 14a Nachweis is a different thing and is served: it is the
-//! record of what the *network operator* itself commanded and what the
-//! connection point drew, and it is theirs to check.
-//!
-//! **Nor is the MiSpeL settlement**, and for the same reason rather than a
-//! second one. `/v1/sites/{site}/mispel` is the household's own levy privilege
-//! and the flows behind it — how full the store was, when it was charged from
-//! the grid, what the roof earned — which the Festlegung has the
-//! *Anlagenbetreiber* produce and submit. It sits behind
-//! `Authority::may_read_everything` beside the Data Act export, so the same
-//! credential that cannot reach one cannot reach the other, and leaving it out
-//! here is that decision honoured rather than an unbuilt tool.
-//!
-//! That split is `ems_service::Authority`'s, not this module's; what this
-//! module does is refuse to route around it.
+//! * the Data Act export, a right of the **user** under Article 4 of Regulation
+//!   (EU) 2023/2854;
+//! * the MiSpeL settlement, which the Festlegung has the *Anlagenbetreiber*
+//!   produce and submit.
 
 use std::sync::Arc;
 

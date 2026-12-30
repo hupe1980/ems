@@ -1,50 +1,18 @@
-//! The fleet's database: one PostgreSQL pool, configured the same way three
-//! times.
+//! The fleet's database: one PostgreSQL pool, configured alike in every daemon
+//! that has one.
 //!
-//! # Why the fleet is PostgreSQL and the box is not
+//! The box itself stores in an embedded `redb`. A fleet service needs concurrent
+//! writers, replicas and an exact decimal type, so it uses PostgreSQL.
 //!
-//! `hemsd` keeps its own two years in an embedded `redb`: one process, one
-//! writer, no network, and a file an installer can copy off a failed box. Every property
-//! that makes that right on a gateway makes it wrong for a service holding the
-//! § 14a evidence of a whole fleet — one write lock puts every
-//! household's forwarded evidence behind a mutex, a file cannot be replicated so
-//! the service cannot run two replicas or outlive its node, and there is no
-//! exact decimal type, so a settlement quantity becomes a string to parse back.
+//! Here live the connection settings (a `url` that may be an `env:` reference,
+//! pool size, an acquire timeout that fails a request instead of queueing it, an
+//! `application_name` visible in `pg_stat_activity`), the session settings, the
+//! migration runner and a **bounded** readiness ping.
 //!
-//! # What the daemons need identically, and therefore what lives here
-//!
-//! A connection string that is a *reference* to a credential, a pool with bounds
-//! that suit a container, a statement timeout so one abandoned query cannot hold
-//! a backend for ever, the migrations, and a readiness probe that says whether
-//! the database is actually reachable. Written three times those thirty lines
-//! diverge, and the copy that is wrong is the one whose readiness probe lies.
-//!
-//! The **schema** is deliberately not here: each daemon `include_str!`s its own
-//! `migrations/` directory and hands the set to [`migrate`], because a shared
-//! schema would be three daemons that cannot be deployed apart.
-//!
-//! # The shape is `mako-service`'s; the driver is not
-//!
-//! G4 says a mako engineer should be productive here on day one, so the shape
-//! below is `mako_service::config::DatabaseConfig`'s: a `url` that may be an
-//! `env:` reference, a `pool_size`, an acquire timeout that fails a request
-//! rather than queueing it, an `application_name` on every connection so a
-//! session is attributable in `pg_stat_activity`, a migration step that must
-//! succeed before anything is served, and a **bounded** readiness ping so a dead
-//! database marks a pod `NotReady` instead of hanging its probe.
-//!
-//! The **driver** did not agree, and the reason was cargo rather than taste:
-//! `sqlx` declares `sqlx-sqlite` as an optional dependency, `links = "sqlite3"`
-//! uniqueness is enforced during *resolution* over optional dependencies that
-//! may never be enabled, and the box carried `rusqlite` with `bundled`. That is
-//! history — the box moved to `redb`, so `sqlx` resolves here now, and so
-//! does `meterstore`, which is built on it.
-//!
-//! What keeps `tokio-postgres` is that it is written, tested and deployed, and
-//! that what `sqlx` would add over it is a compile-time `query!` this module
-//! does not use and a `migrate!` macro [`migrate`] already replaces with eighty
-//! lines that carry an advisory lock, a checksum and a refusal to run backwards.
-//! Nothing forbids the alternative any more; nothing asks for it either.
+//! The **schema** is not here: each daemon `include_str!`s its own `migrations/`
+//! directory and hands the set to [`migrate`], so the daemons can be deployed
+//! apart. [`migrate`] takes an advisory lock, verifies checksums and refuses to
+//! run backwards.
 
 use std::time::Duration;
 
@@ -287,32 +255,14 @@ where
 
 /// The two session settings every connection in this workspace is opened with.
 ///
-/// # `statement_timeout`
+/// `statement_timeout` bounds a query whose client has gone away; without it such
+/// a query holds a backend and its locks.
 ///
-/// The only bound that survives a client that has already gone away: a Data Act
-/// export over two years of a large site is a long query, and one that has lost
-/// its reader holds a backend and its locks until PostgreSQL is told otherwise.
-///
-/// # `plan_cache_mode = force_custom_plan`
-///
-/// This one is not a tuning preference, it is a correctness property of *these*
-/// queries, and the way it fails is worth writing down.
-///
-/// `tokio-postgres` prepares and caches statements, and PostgreSQL switches a
-/// prepared statement to a **generic** plan after five executions if the generic
-/// plan does not look worse on average. A generic plan has no parameter values,
-/// so it cannot compare selectivities — and every hot query here is one whose
-/// right plan *depends* on the parameters. `histd`'s window query is the same
-/// statement whether a caller asks for one day (96 rows) or a Data Act export
-/// (two years, 70 080), and with a generic plan it chose the retention index on
-/// `slot_start` and filtered the site out afterwards: a one-day question reading
-/// every household's rows in that range.
-///
-/// Forcing a custom plan makes PostgreSQL re-plan with the actual values, which
-/// turns both into an index-only scan on the primary key. It costs a planning
-/// pass per execution — microseconds, against queries that read thousands of
-/// rows — and this workload is settlements and exports rather than a
-/// thousand-per-second point lookup.
+/// `plan_cache_mode = force_custom_plan` re-plans with the actual parameters.
+/// PostgreSQL may otherwise switch a prepared statement to a generic plan after
+/// five executions, and the right plan here depends on the parameters: `histd`'s
+/// window query serves one day and a two-year export alike, and its generic plan
+/// reads every household's rows in the range.
 ///
 /// # Errors
 /// Whatever the server said.
@@ -457,20 +407,12 @@ async fn apply(
             None => {}
         }
         let transaction = client.transaction().await.map_err(fail)?;
-        // **A migration is not a request, and the serving bound does not apply
-        // to it.** Every pooled connection carries `statement_timeout` so an
-        // abandoned query cannot hold a backend for ever, and this connection
-        // came out of that pool — so without this line a migration that took
-        // longer than a *request* may take would be killed half way, and the
-        // daemon would refuse to start against a schema it had just failed to
-        // apply. Adding a column to a fleet's `quarter_hour` is exactly that
-        // shape of statement.
+        // A migration may take longer than a request may, and this connection
+        // carries the pool's `statement_timeout`, which would kill it half way.
         //
-        // `SET LOCAL` rather than `SET`, and that is the load-bearing half:
-        // `RecyclingMethod::Fast` does not reset a session, so a plain `SET`
-        // here would hand the connection back to the pool **unbounded** and the
-        // next Data Act export to be given it would have no timeout at all.
-        // `SET LOCAL` reverts when this transaction commits.
+        // `SET LOCAL`, not `SET`: `RecyclingMethod::Fast` does not reset a
+        // session, so a plain `SET` would return the connection to the pool with
+        // no timeout. `SET LOCAL` reverts when this transaction commits.
         transaction
             .batch_execute("SET LOCAL statement_timeout = 0")
             .await
@@ -512,17 +454,10 @@ fn checksum(sql: &str) -> String {
 
 /// Whether the database is answering.
 ///
-/// `SELECT 1` through the pool, which exercises the whole path a request takes —
-/// acquiring a connection, the network, the server — rather than asking the pool
-/// whether it believes it is connected. A probe that read a cached flag would
-/// report a healthy daemon for exactly as long as the flag was stale, which is
-/// the window an operator needs it not to.
-///
-/// It is **bounded**, which is the half that matters. A probe with no timeout
-/// against a database that has stopped answering does not fail — it *hangs*, and
-/// an orchestrator waiting on it neither restarts the pod nor takes it out of
-/// rotation. Two seconds, as in `mako_service`, so a dead database is `NotReady`
-/// rather than a request that never returns.
+/// `SELECT 1` through the pool, which exercises the path a request takes:
+/// acquiring a connection, the network and the server. It is bounded by
+/// `PROBE_TIMEOUT`, because a probe that hangs neither restarts a pod nor takes
+/// it out of rotation.
 ///
 /// # Errors
 /// A string, because what a caller does with it is log it.
@@ -546,19 +481,12 @@ pub async fn is_reachable(pool: &Db) -> Result<(), String> {
 
 /// Keep the readiness surface honest about the database.
 ///
-/// A loop rather than a check inside the probe handler, because
-/// [`crate::Health`] is a registry a daemon *writes to* — the readiness body
-/// names every dependency and when it was last good, and a probe that computed
-/// its answer inline would be the one dependency with no history.
+/// A loop that writes to [`crate::Health`], so the readiness body can say when
+/// the database was last good. The daemon leaves the rotation when the database
+/// stops answering and returns with it.
 ///
-/// The daemon is taken **out of rotation** when the database stops answering and
-/// put back when it returns: a `histd` that cannot reach PostgreSQL can serve
-/// nothing at all, and one that reported itself ready would collect a fleet's
-/// day reports and drop every one of them.
-///
-/// Spawn it through [`crate::Health::vital`], like every other background loop
-/// in this workspace — `cargo xtask check-vital` fails the build otherwise, and
-/// a watchdog that has silently died is worse than none.
+/// Spawn it through [`crate::Health::vital`]; `cargo xtask check-vital` fails the
+/// build otherwise.
 pub async fn watch(pool: Db, health: crate::Health, name: &'static str, shutdown: crate::Shutdown) {
     loop {
         match is_reachable(&pool).await {

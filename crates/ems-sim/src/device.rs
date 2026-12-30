@@ -256,22 +256,14 @@ impl TankSim {
     }
 }
 
-/// An appliance that runs a fixed programme once somebody starts it.
+/// An appliance that runs a fixed programme once somebody starts it: a
+/// dishwasher, a washing machine, a tumble dryer.
 ///
-/// The dishwasher, the washing machine, the tumble dryer. It is the only device
-/// in this simulator with **no** dial: it is off, or it is at whatever quarter
-/// hour of its programme it has reached, and the only decision anybody makes
-/// about it is *when* — which is exactly what S2's `PPBC` says about it and what
-/// the planner's start binary decides.
+/// It is off, or at whatever quarter hour of its programme it has reached. The
+/// only decision is *when* it starts, as in S2's `PPBC`.
 ///
-/// # It ignores a stop, and that is the point
-///
-/// A controller that has changed its mind can command zero, and this keeps
-/// running. That is what the hardware does: a dishwasher interrupted mid-cycle
-/// is not one that resumes later, it is one somebody has to restart with the
-/// dishes still dirty. A simulator that let a controller pause it for free would
-/// let the planner shed a kilowatt from the one device that cannot give one, and
-/// the day would report a saving nobody could reproduce in a kitchen.
+/// It ignores a stop: commanded to zero, it keeps running, because an appliance
+/// interrupted mid-cycle does not resume by itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplianceSim {
     /// The shape it draws once started.
@@ -349,25 +341,13 @@ impl ApplianceSim {
 
 /// An inverter that answers a curtailment command.
 ///
-/// Small, and it closes the loop on every feed-in limit: the guard, the planner
-/// and the § 9 EEG module can all decide that a roof must be curtailed, and
-/// without something on the other end of that decision none of them is testable
-/// end to end and the day's own `curtailed` figure is structurally zero.
+/// It closes the loop on every feed-in limit the guard, the planner or the § 9
+/// EEG module sets. It follows a new ceiling with a lag, as a real DC/DC stage
+/// does.
 ///
-/// A real inverter follows a new ceiling in a second or two rather than
-/// instantly (the DC/DC stage has to walk off the maximum power point), so this
-/// one does too. It is the smallest way of saying no that keeps a controller
-/// honest.
-///
-/// # The lag is a time constant, not a fraction of a step
-///
-/// [`PvSim::settling`] is a first-order time constant, and the fraction of the
-/// gap closed in a step of `dt` is `1 − exp(−dt/τ)`. A fraction *per call* would
-/// make the inverter's speed a property of the caller's tick length instead: at
-/// the one-minute cadence the reference days run, a constant calibrated as "two
-/// seconds of settling" describes a machine that takes four minutes to obey a
-/// feed-in limit. A day at one cadence only says something about a box at
-/// another if the hardware is the same hardware.
+/// [`PvSim::settling`] is a first-order time constant: a step of `dt` closes
+/// `1 − exp(−dt/τ)` of the gap. A fixed fraction per call would make the
+/// inverter's speed depend on the caller's tick length.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PvSim {
     /// What the inverter is feeding in now, as a non-negative magnitude.
@@ -640,23 +620,16 @@ pub struct BuildingSim {
     pub compressor: Option<CompressorSim>,
 }
 
-/// A single-speed compressor: on at its rating or off, with the two facts that
+/// A single-speed compressor: on or off, with the minimum run and rest times that
 /// decide whether it may change state.
 ///
-/// The only configuration in which a planner's minimum runtime constrains
-/// anything, so the only one in which a day can be watched obeying it — and a
-/// constraint nobody can watch being obeyed is one nobody can watch being broken
-/// It refuses a change its minimum has not earned, the way the hardware
-/// does, and counts its starts.
+/// It refuses a change its minimum has not earned, as the hardware does, and
+/// counts its starts.
 ///
-/// # It counts in minutes and reports in slots
-///
-/// A minimum runtime is a fact about a machine, so it is held as a [`Duration`]
-/// and advanced by however long a tick actually was. The planner works in
-/// quarter hours, so [`CompressorSim::state`] divides — **rounding down**, which
-/// is the safe direction: a unit fourteen minutes into a run is reported as
-/// having run no whole slot, so the plan believes it still owes the full minimum
-/// and will not ask for a stop the hardware would refuse.
+/// Time is held as a [`Duration`], while the planner works in quarter hours.
+/// [`CompressorSim::state`] rounds **down**, the safe direction: a unit fourteen
+/// minutes into a run reports no whole slot, so the plan does not ask for a stop
+/// the hardware would refuse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompressorSim {
     /// Whether it is running.
@@ -676,17 +649,11 @@ pub struct CompressorSim {
     /// How long it stayed on against a command to stop, because its minimum
     /// runtime had not run.
     ///
-    /// A **duration**, not a count of occasions, and the distinction is the
-    /// whole point: the control loop ticks once a minute, so a single blocked
-    /// stop refuses fourteen times in a row. Counting those as fourteen
-    /// disagreements reads like a broken controller and is really one piece of
-    /// hardware doing exactly what it says on its datasheet.
+    /// A **duration**, not a count: the control loop ticks once a minute, so one
+    /// blocked stop is refused many times in a row.
     ///
-    /// It is not by itself a defect. The guard may lawfully command zero in the
-    /// middle of a run — a § 14a reduction does not wait for a compressor — and
-    /// the unit's own inertia then overrides it, which is a fact about the house
-    /// rather than a fault in the plan. What it measures is how much of the
-    /// manager's authority the hardware takes back.
+    /// Not by itself a defect. The guard may lawfully command zero in the middle
+    /// of a run, and the unit then holds on until its minimum has passed.
     pub held_against_command: Duration,
 }
 
@@ -796,32 +763,19 @@ impl BuildingSim {
     /// Run the building for `dt` with the heat pump given a ceiling of
     /// `electrical`.
     ///
-    /// Returns the electrical power actually drawn, which is **not** always what
-    /// was asked for. A heat pump is a device an energy manager can only
-    /// *limit*: EEBUS LPC sends it a consumption ceiling and the unit's own
-    /// controller decides what to do underneath it. So this one does too, and
-    /// the boundary between the two is where a real ceiling stops being one:
+    /// Returns the electrical power actually drawn, which may differ from what
+    /// was asked for:
     ///
-    /// * a ceiling **at or above the nameplate** is not a ceiling. The unit runs
-    ///   its own thermostat — on below [`BuildingSim::thermostat_set_c`], off
-    ///   half a kelvin above it — which is what an absent instruction means for
-    ///   a device like this. Reading it as "draw your full rating" cooks the
-    ///   house to 64 °C on a June day.
-    /// * a ceiling **below the nameplate** is the manager asking for something,
-    ///   and the unit takes it — which is what lets a plan pre-heat into a cheap
-    ///   hour rather than waiting for the thermostat to notice the cold.
-    ///
-    /// Above [`BuildingSim::thermostat_max_c`] nothing can make it hotter. That
-    /// is a safety limit rather than a control one, and it is the third way this
-    /// simulator says no.
+    /// * a ceiling **at or above the nameplate** is no ceiling. The unit runs its
+    ///   own thermostat: on below [`BuildingSim::thermostat_set_c`], off half a
+    ///   kelvin above it.
+    /// * a ceiling **below the nameplate** is a request, and the unit takes it, so
+    ///   a plan can pre-heat.
+    /// * at or above [`BuildingSim::thermostat_max_c`] it does not heat.
     ///
     /// `window_w_per_m2` is the irradiance on the building's glazing over the
-    /// step. It is what the sun and the household put into the house whether or
-    /// not the compressor runs — on a clear shoulder-season noon it is the whole
-    /// of the demand — and it is here rather than folded into the caller's
-    /// `electrical` because it is **not** electrical: it neither costs anything
-    /// nor appears at the meter, and a simulator that let it do either would
-    /// invent both a bill and a § 14a quantity.
+    /// step. It heats the house and is not electrical, so it is not part of the
+    /// returned power.
     pub fn step(
         &mut self,
         electrical: Power,

@@ -1,37 +1,18 @@
 //! The Data Act export, the § 14a Nachweis, and the MiSpeL settlement.
 //!
-//! Three exports with three different readers, and they are not the same
-//! document.
+//! * **The household's export.** Regulation (EU) 2023/2854 Article 4 gives a user
+//!   the data their connected product generates, "in a comprehensive, structured,
+//!   commonly used and machine-readable format", free of charge. It is one JSON
+//!   document with everything.
+//! * **The network operator's Nachweis**, `[A1 7.2]`: what was commanded, when,
+//!   and the minute-resolution trace of what the connection point drew.
+//! * **The MiSpeL settlement.** From 01.10.2026 a storage system that has ever
+//!   been charged from the grid, or a bidirectional charge point, keeps its levy
+//!   privileges (§ 21 EnFG) and its EEG support only if green and grey energy are
+//!   separated per quarter hour. `ems-grid::mispel` is the arithmetic.
 //!
-//! **The household's** — Regulation (EU) 2023/2854 Article 4 gives a user the
-//! right to the data their connected product generates, "in a comprehensive,
-//! structured, commonly used and machine-readable format", and free of charge.
-//! So it is JSON, it is everything, and it is one request.
-//!
-//! **The network operator's** — `[A1 7.2]` asks a narrower question about a
-//! wider window: what did you command, when, and what did the connection point
-//! draw while it lasted. It is one event at a time and it carries the whole
-//! minute-resolution trace, because an operator checking a reduction is checking
-//! the trace.
-//!
-//! **The MiSpeL settlement** — from 01.10.2026 a storage system that has ever
-//! been charged from the grid, or a bidirectional charge point, keeps its levy
-//! privileges (§ 21 EnFG) and its EEG support only if the energy through it is
-//! *separated*: which quantity was green, which grey, quarter hour by quarter
-//! hour, summed over a calendar month. `ems-grid::mispel` is that arithmetic
-//! and this is the document it produces.
-//!
-//! # Why both are generated rather than stored
-//!
-//! A stored export is a third copy that drifts. Both of these are a query over
-//! the same two tables, and the tables are the record.
-//!
-//! # And why neither of them writes SQL
-//!
-//! Both go through [`Store`]'s own reads and serialise the domain
-//! types, so a Nachweis is the record rather than a second rendering of it.
-//! Assembling the document column by column would make it a second rendering,
-//! and the two would agree until one of them was changed.
+//! All three are generated on request through [`Store`]'s own reads and serialise
+//! the domain types, so none is a second copy of the record.
 
 use ems_grid::mispel::{
     Assignment, Basisfall, Conditions, Governed, MispelOption, PauschalPeriod, PauschalPlant,
@@ -239,19 +220,13 @@ impl Completeness {
 #[derive(serde::Serialize)]
 struct SettlementCutoff(#[serde(with = "time::serde::rfc3339::option")] Option<OffsetDateTime>);
 
-/// The Ausschließlichkeitsoption's Nachweis: nothing to settle, and a figure
-/// that says so.
+/// The Ausschließlichkeitsoption's Nachweis: nothing to settle, and the figure
+/// that proves it.
 ///
-/// The claim is a **statement about the registers** — a store that is never
-/// charged from the grid — and `(1)¼ = MIN[Z1NB¼ ; Z2V¼]` is what measures it
-/// `[MiSpeL A1 2.1.5]`: the option holds exactly while that is zero in every
-/// quarter hour of the period.
-///
-/// So this computes it. Returning the declaration alone made the one option
-/// whose Nachweis is a *promise* the one option nothing checked, and a household
-/// would have learnt that its levy privilege had lapsed from its network
-/// operator rather than from its own box. The planner refuses to schedule a
-/// simultaneous charge; this is what says none happened.
+/// A store is never charged from the grid exactly while
+/// `(1)¼ = MIN[Z1NB¼ ; Z2V¼]` `[MiSpeL A1 2.1.5]` is zero in every quarter hour
+/// of the period, so this computes it from the registers rather than returning
+/// the declaration alone.
 ///
 /// # Errors
 /// [`MispelExportError`] where the window is not a real calendar period, or the
@@ -326,25 +301,13 @@ async fn exclusivity(
 ///
 /// `month` is required for the Abgrenzungsoption, which settles per calendar
 /// month, and refused for the Pauschaloption, which settles per calendar year.
-/// The window is built from `metering::time::calendar`, not from the caller: the
-/// arithmetic requires exactly one calendar period and says it cannot check
-/// that for you, so the one thing to do is take the ability to get it wrong
-/// away from whoever is asking. A month boundary at a fixed `+01:00` would
-/// lose an hour every March and double one every October — on the two months a
-/// settlement is most likely to be queried.
+/// The window comes from `metering::time::calendar`, because the arithmetic
+/// requires exactly one calendar period and cannot check it.
 ///
-/// # Reproducing a settlement that has already been handed over
-///
-/// `as_of` is the **second** axis, and it is what makes a disputed Nachweis
-/// answerable. Registers are restated after the fact — a substitute value
-/// replaced by a real one, a correction from the metering point operator weeks
-/// later — and by then the month has been settled and the document sent. Two
-/// questions follow: *what did we hand over*, and *what does the correction
-/// change*. Passing the instant the original document was produced at answers
-/// the first; the difference from `None` answers the second.
-///
-/// `None` settles from the registers as they stand now, which is what every
-/// first settlement of a period wants. An explicit cutoff is echoed in RFC 3339 with fractional seconds.
+/// `as_of` selects the register versions known at that instant, so a settlement
+/// already handed over can be reproduced after the registers were restated.
+/// `None` settles from the registers as they stand now. An explicit cutoff is
+/// echoed in RFC 3339 with fractional seconds.
 ///
 /// # Errors
 /// [`MispelExportError`] where the site has declared no option, the window does
@@ -515,15 +478,9 @@ fn period_for(
 
 /// The Abgrenzungsoption's figures, `[MiSpeL A1 (1)]`–`(32)`.
 ///
-/// The domain type is **serialised**, not transcribed field by field. Its own
-/// names are the Festlegung's — `Z1NB¼`, `Z2V¼`, the numbered intermediates —
-/// and a document that re-listed them here would be a second rendering that
-/// agrees with the arithmetic until one of the two is changed. That is the same
-/// argument the module header makes about the other two exports.
-///
-/// The one addition is [`Abgrenzung::levy_relief_share`], which is a method
-/// rather than a field: the share of the month's grid draw that escaped the
-/// levies, and the one number a household actually wants out of all of this.
+/// The domain type is **serialised**, not transcribed field by field; its names
+/// are the Festlegung's. The one addition is [`Abgrenzung::levy_relief_share`],
+/// a method: the share of the month's grid draw that escaped the levies.
 fn abgrenzung_figures(
     fall: Basisfall,
     rules: RuleSet,

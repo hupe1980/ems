@@ -1,34 +1,20 @@
 //! `obsd` — what the fleet is actually doing.
 //!
 //! Every box reports its day as a [`ems_core::report::DayKpis`]; this service
-//! keeps them and answers the three questions a fleet operator has.
+//! keeps them and answers three questions:
 //!
-//! # The questions are not the same shape, and that is the design
+//! * **"How are we doing?"** The saving, the self-sufficiency and the forecast
+//!   scores are averages over many days.
+//! * **"Who is broken?"** [`fleet::Summary`] carries failures as a list of sites
+//!   and never as a rate. One household that failed to respect a § 14a reduction
+//!   is a compliance incident with a name and a date.
+//! * **"Is the forecast honest?"** Forecast error is correlated across a day, so
+//!   a day counts as one draw. Only the merge of many days can be compared with
+//!   the 80 % the band promises.
 //!
-//! **"How are we doing?"** is an average — the saving, the self-sufficiency, the
-//! forecast scores — and an average over enough days is the only honest way to
-//! quote any of them.
-//!
-//! **"Who is broken?"** is a *count*, and averaging it is how a real finding
-//! disappears. One household in ten thousand that failed to respect a § 14a
-//! reduction is a compliance incident with a name and a date; the same fact
-//! expressed as "99,99 % compliance" is a number that reads as success. So
-//! [`fleet::Summary`] carries the failures as a list of sites and never as a
-//! rate.
-//!
-//! **"Is the forecast honest?"** is neither: forecast error is correlated across
-//! a day, so ninety-six quarter hours of one Tuesday are close to **one** draw.
-//! A single day's coverage figure is a coin toss reported to three significant
-//! figures, and only the merge of many days can be compared with the 80 % the
-//! band promises — which is exactly why a box reports its scores rather than
-//! judging them.
-//!
-//! # It holds a window, not a history
-//!
-//! The *record* is `histd`'s: the § 14a evidence `[A1 7.3]` keeps for two years
-//! and the quarter-hour registers a settlement is computed from. What lives here
-//! is derived, bounded and rebuildable, and losing it costs a dashboard rather
-//! than a Nachweis.
+//! It holds a bounded window, not the record. The § 14a evidence `[A1 7.3]` keeps
+//! for two years and the quarter-hour registers a settlement is computed from are
+//! `histd`'s.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::pedantic)]

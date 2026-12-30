@@ -1,39 +1,22 @@
 //! Every reachable state of the § 14a machine a real box runs, with an
 //! assertion in each.
 //!
-//! # Why breadth-first over an alphabet rather than random walks
-//!
-//! The exploration is exhaustive **up to bisimulation**, not a sample of paths.
-//! A random walk of two thousand steps can sample past a write-window defect
-//! that a breadth-first run finds. Nothing here reads an absolute instant —
-//! every decision compares a *difference* against a constant — so two states
-//! whose differences agree are the same state, and the frontier is deduplicated
-//! on a fingerprint of exactly those differences, capped just past the largest
-//! constant any of them is compared with.
-//!
-//! The time grains land **on** each constant as well as either side of it,
-//! because a boundary the alphabet steps over is one no test can see: `[LPC-906]`
-//! means the release happens on the stroke of 120 s, and that second is where a
-//! certification laboratory measures.
+//! The search is breadth-first and exhaustive **up to bisimulation**. The machine
+//! compares only *differences* between instants with constants, so states are
+//! deduplicated on a fingerprint of those differences, capped just past the
+//! largest constant. The time steps land **on** each deadline as well as past it:
+//! `[LPC-906]` puts the release on the stroke of 120 s.
 //!
 //! # The invariants
 //!
-//! 1. **`limited` names a limit.** A machine in [`LpcState::Limited`] always has
-//!    a ceiling.
-//! 2. **`init` and `failsafe` hold the failsafe value** (`[LPC-901]`,
-//!    `[LPC-021]`) — the household restraining *itself* for want of an Energy
-//!    Guard, which the evidence record has to tell from being reduced.
-//! 3. **A restrained machine always has a deadline.** Wherever there is a
-//!    ceiling there is something to wake for: the `[LPC-922]` release valve as
-//!    an invariant, so no reachable state holds a household down while waiting
-//!    on nothing.
-//! 4. **A controlled machine has heard a heartbeat within 120 s** (`[LPC-906]`).
+//! 1. A machine in [`LpcState::Limited`] always has a ceiling.
+//! 2. `init` and `failsafe` hold the failsafe value (`[LPC-901]`, `[LPC-021]`).
+//! 3. Wherever there is a ceiling there is a deadline: the `[LPC-922]` release
+//!    valve is always reachable.
+//! 4. A controlled machine has heard a heartbeat within 120 s (`[LPC-906]`).
 //!
-//! And one **liveness** property, checked from every reachable state rather than
-//! asserted on a scenario: with no further help from the Energy Guard — only
-//! time passing — the machine stops restraining the household. That is the whole
-//! of *a broken Steuerbox must not block a heat pump for ever*, quantified over
-//! everything that can happen first.
+//! One **liveness** property is checked from every reachable state: with only
+//! time passing, the machine stops restraining the household.
 
 #![cfg(feature = "eebus")]
 

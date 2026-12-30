@@ -249,12 +249,9 @@ mod open_bodies_tests {
 
 /// Every `uses:` in a workflow names a full 40-hex commit, or a local `./` action.
 ///
-/// The failure it prevents: a tag is a pointer its owner can move. A release
-/// workflow that says `actions/checkout@v4` runs whatever `v4` points at on the
-/// day it runs, which includes the day somebody else's account is compromised —
-/// and the release it builds carries a provenance attestation that would vouch
-/// for it. A commit cannot move. The tag stays beside it as a comment, so a
-/// reader still sees which release it is.
+/// A tag is a pointer its owner can move, so a workflow pinned to one could run
+/// code from a compromised account and attest the release it builds. The tag
+/// stays beside the commit as a comment for the reader.
 fn check_actions(root: &Path) -> Result<()> {
     let dir = root.join(".github/workflows");
     if !dir.exists() {
@@ -497,19 +494,12 @@ fn check_notes(root: &Path) -> Result<()> {
 /// Identifiers the **current-state** notes name that the workspace does not
 /// define.
 ///
-/// A note that describes what exists is a map, and a map naming a road that was
-/// renamed is worse than one that leaves it out.
+/// The corpus is the workspace's Rust sources and root manifests, **without**
+/// `xtask/`: including this file would hide any name its own comments quote.
 ///
-/// The corpus is `crates/` and `services/` — **not** `xtask/`. Including this
-/// file would make the guard blind to any name its own doc comments quote.
-///
-/// **Snake-case only**, and that is the whole of the precision. A field or a
-/// function is almost always this workspace's own and is exactly what gets
-/// renamed; a `CamelCase` name in these notes is as often a type in an upstream
-/// crate or one that is designed and not written. The registers that legitimately
-/// name what does *not* exist — the decision log's rejected alternatives, the
-/// risks, the roadmap, the market comparison — are skipped wholesale rather than
-/// annotated, because naming the unbuilt is their job.
+/// **Snake-case only.** Such a name is almost always this workspace's own, while
+/// a `CamelCase` name in these notes is as often an upstream type. The registers
+/// that legitimately name what does *not* exist are skipped wholesale.
 fn stale_names(root: &Path, wrong: &mut Vec<String>) -> Result<usize> {
     /// Named in a current-state note and deliberately not ours.
     const FOREIGN: [(&str, &str); 3] = [
@@ -1059,13 +1049,8 @@ fn check_examples(root: &Path) -> Result<()> {
     bail!("a shipped example is wrong")
 }
 
-/// Whether a URL in a shipped example is one the daemon will actually accept.
-///
-/// The parse check says an example matches its struct; this says it describes a
-/// deployment that can start. An example recommending `http://histd.internal`
-/// recommends that a household's § 14a evidence and the token that writes it
-/// cross a network in the clear, and it looks as authoritative as the line above
-/// it.
+/// Whether a URL in a shipped example is one the daemon will actually accept:
+/// anything but plain `http://` to a host that is not loopback.
 ///
 /// The same rule as `ems_service::http::confidential`, spelled out rather than
 /// called: `xtask` guards the workspace and so may not depend on it.
@@ -1465,25 +1450,15 @@ fn string_literals(text: &str) -> Vec<String> {
 
 /// Every quantity, instant and date that can be serialised says how it travels.
 ///
-/// A quantity that becomes money or a Nachweis is `rust_decimal::Decimal`, and
-/// the impl it inherits is not good enough for one: it reads
-/// with `deserialize_any`, which accepts a JSON *number* — a value that has
-/// already lost digits to an `f64` before it arrives — and which a format with
-/// no self-describing wire cannot answer at all. `postcard` and `bincode` are
-/// exactly what an embedded store speaks.
+/// A quantity that becomes money or a Nachweis is `rust_decimal::Decimal`. Its
+/// inherited impl reads with `deserialize_any`, which accepts a JSON *number*
+/// that has already lost digits to an `f64`, and which `postcard` and `bincode`
+/// cannot answer. `serde(with = "rust_decimal::serde::str")` fixes it per field.
+/// The `serde-str` feature is no alternative for a *library*: Cargo features are
+/// global to a build graph.
 ///
-/// `serde(with = "rust_decimal::serde::str")` fixes it per field. The
-/// alternative is `rust_decimal`'s `serde-str` feature, and a *library* may not
-/// reach for it: Cargo features are global to a build graph, so it would change
-/// how every `Decimal` deserialises in a crate that never named hems — and a
-/// feature any other crate sets would decide how hems's own quantities travel.
-///
-/// The same argument applies to a `time::Date`: its inherited impl writes the
-/// compact `(year, ordinal)` tuple unless `serde-human-readable` is on, so a
-/// commissioning date lands in a configuration file as `[2024, 1]`.
-///
-/// Which is why this is a guard rather than a convention. One forgotten
-/// attribute is silent.
+/// The inherited impl of `time::Date` writes `(year, ordinal)` unless
+/// `serde-human-readable` is on, so a date would land in a file as `[2024, 1]`.
 fn check_wire(root: &Path) -> Result<usize> {
     let checked = wire_fields(root)?;
     println!("check-wire: {checked} quantities and instants, all naming their wire form");

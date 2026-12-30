@@ -2,7 +2,7 @@
 
 The household portal: a browser app, behind [OIDC sign-in](../../deploy/oidc/README.md), where a household sees its energy history and charging receipts. portald serves the app and reads each household's data from `obsd` with a server-side credential; the browser never holds one.
 
-Compare import, export and generation over 7 or 30 calendar days ending on the latest report. Jump to the highest reported day or latest gap. All three measures use the same vertical scale for the selected period. Open the daily readings for exact kWh, or inspect the simulated charging receipt and its outlet registers.
+The page compares import, export and generation over 7 or 30 calendar days ending on the latest report, on one vertical scale. It lists the daily readings in kWh and shows the simulated charging receipt with its outlet registers.
 
 <img src="../../site/static/screens/household-portal.png" width="560" alt="Household portal showing a week of energy history and a charging receipt 1.25 kWh short">
 
@@ -33,7 +33,7 @@ Run `just portal-trial` for the automated browser rehearsal with Docker, Chromiu
 
 For a local preview, run `npm --prefix web/portal run dev:fixtures`. Set `EMS_PORTAL_FIXTURE` to `met`, `short`, `partial` or `empty` before starting Vite to choose the simulated departure. The preview includes synthetic daily energy reports.
 
-Deploy the binary with `web/portal/dist` and set `assets_dir` and `collector_origin`. Both customer endpoints, `/v1/me/history` and `/v1/me/departure`, derive the site from the credential on each request.
+Deploy the binary with `web/portal/dist` and set `assets_dir` and `collector_origin`. `obsd` derives the site from the credential on each request.
 
 ## Licence
 

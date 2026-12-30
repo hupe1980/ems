@@ -217,23 +217,14 @@ pub struct DhwDescription {
 
 /// Describe a hot-water tank as a store with one direction.
 ///
-/// The same shape as a battery and deliberately so — that is S2's whole
-/// argument, and it is why a Customer Energy Manager that has never heard of a
-/// Brauchwasserwärmepumpe can plan one. Three differences, and each is a fact
-/// about water rather than about the encoding:
+/// It differs from a battery in three ways:
 ///
-/// * **one operation mode, not two.** A tank cannot give its heat back to the
-///   house's electricity, so there is no discharge to describe. It empties on
-///   its own — by standing loss and by somebody having a shower — which is
-///   `provides_leakage_behaviour`.
-/// * **the fill rate carries the coefficient of performance.** A tank told to
-///   draw 500 W of electricity gains 1,5 kW of heat, and a manager that plans on
-///   the electrical figure will think the tank fills three times more slowly
-///   than it does.
-/// * **the fill level is heat above the lowest acceptable temperature**, in
-///   kilowatt-hours like every other store here — the same quantity
-///   [`DhwTank::usable_heat`] defines, so the description and the planner cannot
-///   disagree about how full "full" is.
+/// * **One operation mode.** A tank cannot give electricity back. It empties by
+///   standing loss and use, which is `provides_leakage_behaviour`.
+/// * **The fill rate includes the coefficient of performance**: at a COP of 3,
+///   500 W of electricity is 1,5 kW of heat.
+/// * **The fill level is heat above the lowest acceptable temperature**, in
+///   kilowatt-hours, as [`DhwTank::usable_heat`] defines it.
 #[must_use]
 pub fn describe_dhw(tank: &DhwTank, valid_from: OffsetDateTime) -> DhwDescription {
     let usable = NumberRange {
@@ -313,20 +304,13 @@ pub struct ProgrammeDescription {
 
 /// Describe a shiftable appliance as the one profile it is loaded with.
 ///
-/// PPBC's container is a set of **alternatives** a manager may choose between —
-/// eco versus intensive, 40 °C versus 60 °C. A machine reports the programme it
-/// was actually set to, so hems sends one, and the manager's only decision is
-/// *when*. Offering alternatives is a capability of the appliance rather than of
-/// the energy manager: nothing in a house lets a HEMS change the wash.
+/// A PPBC container can hold alternatives. An appliance reports the programme it
+/// was set to, so there is one, and the manager decides only *when* it runs.
+/// `is_interruptible` is `false`: a dishwasher stopped halfway does not resume by
+/// itself.
 ///
-/// `is_interruptible` is `false` and that is the whole point of the control
-/// type. A dishwasher stopped halfway is not a dishwasher that resumes; it is a
-/// dishwasher somebody has to restart, and a manager told otherwise will pause
-/// one to shed a kilowatt.
-///
-/// The window is `[valid_from, deadline)`: `start_time` is the first moment the
-/// household will let the programme begin and `end_time` the moment it must
-/// already be finished — half-open, like every other window in this workspace.
+/// The window is `[valid_from, deadline)`: the programme may start at
+/// `start_time` and must be finished by `end_time`.
 #[must_use]
 pub fn describe_programme(
     load: &FlexibleLoad,
@@ -434,23 +418,14 @@ impl EvDescription {
 
 /// Describe a charge point with a car on it as a store.
 ///
-/// This is the whole argument for S2 in one function. The same wallbox is a
-/// [power envelope](describe_evse) when nothing is plugged in and a **store**
-/// when something is, because what a Customer Energy Manager needs to be able to
-/// say has changed — and a manager that has never heard of a car can plan this
-/// one with exactly the code it plans a battery with.
+/// With nothing plugged in the same charge point is a
+/// [power envelope](describe_evse). Two things differ from a battery:
 ///
-/// Two things a battery's description does not have to carry:
-///
-/// * **the power range starts at the minimum, not at zero.** A charge point
-///   below the 6 A of IEC 61851 is not charging slowly, it is idle, and S2's
-///   `PowerRange` is where that fact belongs. A manager handed a range from zero
-///   will ask for 2 kW on three conductors and believe a car is charging.
-/// * **the fill level range is the whole battery**, and the household's own
-///   target is not in it. A target is a `FillLevelTargetProfile`, which is a
-///   message rather than a description, and folding it into the range would tell
-///   a manager the car physically cannot hold more — which is how a manager
-///   stops offering the surplus that would have filled it.
+/// * **The power range starts at the minimum, not at zero.** Below the 6 A of
+///   IEC 61851 a charge point is idle, not charging slowly.
+/// * **The fill level range is the whole battery.** The household's target is a
+///   `FillLevelTargetProfile`, a separate message; in the range it would say the
+///   car cannot hold more.
 #[must_use]
 pub fn describe_ev(
     evse: &Evse,

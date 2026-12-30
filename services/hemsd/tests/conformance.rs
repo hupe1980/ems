@@ -1,33 +1,20 @@
 //! The **device-level** EEBUS conformance procedures, run against this box.
 //!
-//! `eebus`'s catalogue holds 203 abstract test cases and that crate answers the
-//! 189 about the protocol. Fourteen are properties of *this process* — a factory
-//! reset, a power cut, a start-up duration, what the appliance draws — so
-//! nothing in the library can answer them. Seven procedures cover the fourteen;
-//! `eebus::conformance::harness` is the judge and this is what drives it.
+//! `eebus`'s catalogue holds 203 abstract test cases. That crate answers the 189
+//! about the protocol; fourteen are properties of *this process*, such as a
+//! factory reset, a power cut or a start-up duration. Seven procedures cover
+//! them, judged by `eebus::conformance::harness`.
 //!
-//! # What a "power cut" is here
+//! A "power cut" destroys everything in memory and rebuilds it from the store
+//! file, which is why the store is a real file and not `:memory:`.
 //!
-//! Everything in memory destroyed and rebuilt from what survived on disk, which
-//! is the whole of what a power cut does to a box: the `Lpc` driver, its SPINE
-//! engine and its session go, and the next one is built from the same store
-//! file. That is why the store is a real file and not `:memory:` — a persistence
-//! case against an in-memory store asserts that a value survived nothing.
+//! `StartUpDur` is a declared parameter and is not measured here. The opening
+//! exchange is measured against `[E-DT60]`, from when the bindings settled.
 //!
-//! It is **not** a stopwatch. `StartUpDur` is a declared parameter of the
-//! product and the harness judges observations against what was declared; the
-//! physical article is the laboratory's to measure. The one figure genuinely
-//! measured here is the opening exchange against `[E-DT60]`, taken from when the
-//! bindings settled rather than from a number this script chose.
-//!
-//! # No socket
-//!
-//! Datagrams move as the JSON a SHIP data frame carries, as in
-//! `ems-drv/tests/eebus_spine.rs` — both ends are the real engines, and a
-//! message either side refuses to encode does not arrive. `steuerbox_session.rs`
-//! is what puts TCP, TLS and the handshake under the same seam. A virtual clock
-//! is what makes a two-hour failsafe window and a 120-second heartbeat timeout
-//! assertions rather than an afternoon of waiting.
+//! There is no socket: datagrams move as the JSON a SHIP data frame carries, and
+//! both ends are the real engines. `steuerbox_session.rs` covers TCP, TLS and the
+//! handshake. A virtual clock runs the two-hour failsafe window and the
+//! 120-second heartbeat timeout.
 
 use core::time::Duration as StdDuration;
 

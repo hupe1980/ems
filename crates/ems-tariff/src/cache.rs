@@ -1,40 +1,18 @@
-//! What the box still knows when the WAN is gone.
+//! The day-ahead prices the box still knows when the WAN is gone.
 //!
-//! `tariffd` fetches a day-ahead curve from one of five sources
-//! ([`crate::source`]). Between fetches, and for as long as an outage lasts, the
-//! planner still has to be given prices — so what has arrived is kept, and this
-//! module is the part of keeping it that is a *decision* rather than a socket.
+//! `tariffd` fetches curves from the publishers in [`crate::source`]; this module
+//! decides which of them to keep. The same quarter hour arrives more than once,
+//! and the publishers do not always agree, so in this order:
 //!
-//! # A curve arrives twice, and the two disagree
+//! 1. a **more trusted** source ([`trust`]) replaces a less trusted one, whenever
+//!    it arrives;
+//! 2. at equal trust, a **finer** publication replaces a coarser one;
+//! 3. at equal trust and resolution, the **later** observation wins, because a
+//!    restatement is a correction.
 //!
-//! The day-ahead auction clears once, but a box asks for it more than once: at
-//! 13:00 when it is published, again at 14:00 because the first request timed
-//! out, again at midnight from a different source because the first one is down.
-//! Three answers for the same quarter hour, and they will not all be equal —
-//! ENTSO-E publishes to the cent, aWATTar rounds, SMARD restates.
-//!
-//! So the reconciliation rule is written down rather than left to whichever
-//! write happened last:
-//!
-//! 1. a **more trusted** source replaces a less trusted one, always;
-//! 2. at equal trust, the **later** observation wins, because a restatement is a
-//!    correction;
-//! 3. a **finer** publication wins over a coarser one at the same trust, because
-//!    four quarter hours that were really one hour are not four observations.
-//!
-//! Rule 1 is the one that matters and it is the one "last write wins" gets
-//! wrong: an aWATTar curve that arrives after an ENTSO-E one is not a correction
-//! of it, it is a different number computed for a different purpose, and letting
-//! it overwrite makes the plan follow whichever source answered most recently.
-//!
-//! # Why it holds two days and not one
-//!
-//! `[§ 41a EnWG]` tariffs are day-ahead: tomorrow's curve is published in the
-//! early afternoon of today. A box that kept one day would have nothing for
-//! tomorrow morning until the afternoon fetch succeeded, and a planner with a
-//! 24-hour horizon asks about tomorrow from the moment it is past midnight. Two
-//! days is also what an outage needs: a WAN that comes back within 48 hours
-//! never costs the household a plan.
+//! Prices are kept for two days ([`RETENTION`]). `[§ 41a EnWG]` tariffs are
+//! day-ahead: tomorrow's curve is published in the early afternoon of today, and
+//! a planner with a 24-hour horizon asks about tomorrow from midnight on.
 
 use std::collections::BTreeMap;
 
@@ -424,25 +402,14 @@ mod tests {
     }
 }
 
-/// The grid's carbon intensity, kept the way the prices are.
+/// The grid's carbon intensity in g CO₂/kWh, kept per quarter hour.
 ///
-/// # Why it is a cache of its own and not a column on the price one
+/// Separate from the price cache because it has another unit, and one publisher
+/// (Energy-Charts), so there is no trust to reconcile.
 ///
-/// It arrives from a different source on a different cadence and means a
-/// different thing. Energy-Charts publishes g CO₂/kWh for the German bidding
-/// zone; the four price sources publish €/MWh. Putting grams in the price cache
-/// would need `Observed` to carry an optional quantity in another unit, and the
-/// reconciliation rules that cache exists for — a more trusted source wins, then
-/// a finer publication — are about a curve that arrives twice from *competing*
-/// publishers. There is one intensity publisher, so there is nothing to
-/// reconcile, and inventing a trust order for a set of one would be machinery
-/// that decides nothing.
-///
-/// # Why it is a series and not a number
-///
-/// With a flat annual intensity every hour is equally dirty, which makes a
-/// carbon price algebraically identical to an autarky premium. The points reach
-/// the objective through [`crate::SlotPrice::co2_g_per_kwh`] and
+/// A series and not an annual figure: with a flat intensity a carbon price is the
+/// same as an autarky premium. The points reach the objective through
+/// [`crate::SlotPrice::co2_g_per_kwh`] and
 /// [`crate::tariff::Tariff::carbon_g_per_kwh`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CarbonCache {

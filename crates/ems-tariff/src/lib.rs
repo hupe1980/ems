@@ -1,8 +1,5 @@
 //! What a kilowatt-hour costs, quarter hour by quarter hour.
 //!
-//! A German household bill is a stack, and every layer moves for its own
-//! reasons:
-//!
 //! | Layer | Moves with | Where it comes from |
 //! |---|---|---|
 //! | Energy | the market, every 15 minutes since 01.10.2025 | § 41a EnWG dynamic tariffs, EPEX day-ahead |
@@ -10,22 +7,14 @@
 //! | Levies and taxes | the calendar year | StromStG, KWKG, § 19 StromNEV, offshore, Konzessionsabgabe |
 //! | Feed-in | the support regime, and whether the price went negative | EEG §§ 19, 51 |
 //!
-//! [`source`] reads the published day-ahead curve out of whatever ENTSO-E,
-//! SMARD, aWATTar or Energy-Charts sent — a `&str` in, a series out, so
-//! the crate still does no I/O and every source is tested against a captured
-//! response including the two days a year that have 92 and 100 quarter hours.
-//!
-//! The optimiser needs one number per direction per slot, but the household
-//! needs to see the stack, and the advisor ([`advisor`]) needs to take it apart
-//! again to answer "would Modul 2 be cheaper for us?". So the layers stay
-//! separate all the way through and are only summed at the edge.
-//!
-//! # Money is exact
+//! The layers stay separate and are summed only at the edge: the optimiser needs
+//! one number per direction and slot, the household and the [`advisor`] need the
+//! stack. [`source`] parses the published day-ahead curves; the crate does no
+//! I/O.
 //!
 //! Prices and costs are [`rust_decimal::Decimal`] in cents per kilowatt-hour.
-//! Optimisation runs on `f64` — a solver has no use for exact arithmetic — but
-//! anything a household is shown or billed comes back through `Decimal`, and
-//! the conversion happens once, at [`SlotPrice::import_f64`].
+//! Only the optimiser gets `f64`, through conversions such as
+//! [`SlotPrice::import_f64`].
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::pedantic)]

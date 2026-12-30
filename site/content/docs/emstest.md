@@ -183,7 +183,7 @@ box.events                           # what the box saw, with times
 ```
 
 The box trusts only the SKI it is given. `accept_first=True` trusts the first
-peer instead and is allowed only on loopback.
+peer instead; such a box may dial any address but listens only on loopback.
 
 ## The clock
 
@@ -199,7 +199,7 @@ suits a HEMS written in Python and stepped by the test.
 | `--emstest-host` | `emstest_host` | `127.0.0.1` |
 | `--emstest-clock` | `emstest_clock` | `wall` |
 | `--emstest-hems` | `emstest_hems` | none: the `steuerbox` fixture skips |
-| `--emstest-hems-ski` | `emstest_hems_ski` | the first peer, loopback only |
+| `--emstest-hems-ski` | `emstest_hems_ski` | the first peer; a listening box then needs loopback |
 | `--emstest-identity` | `emstest_identity` | `~/.emstest/steuerbox.pem` |
 
 The simulated devices accept writes from anyone who reaches them, so binding

@@ -253,6 +253,8 @@ impl Unit {
 struct Wire {
     pump: Unit,
     box_driver: HeatPump,
+    /// How far the box's wall clock was set back.
+    set_back: time::Duration,
     reported: Vec<DriverEvent>,
 }
 
@@ -271,6 +273,7 @@ impl Wire {
                 Power::from_kw(4.2),
             )
             .expect("the default SPINE identity is a valid device address"),
+            set_back: time::Duration::ZERO,
             reported: Vec::new(),
         }
     }
@@ -281,7 +284,7 @@ impl Wire {
     }
 
     fn settle(&mut self, seconds: i64) {
-        let now = at(seconds);
+        let now = at(seconds) - self.set_back;
         let mono = elapsed(seconds);
         for _ in 0..64 {
             let mut moved = false;
@@ -311,7 +314,7 @@ impl Wire {
     /// Run the clock to `seconds`, both ends keeping their own deadlines.
     fn run(&mut self, from: i64, to: i64) {
         for second in from..=to {
-            self.box_driver.on_timeout(at(second));
+            self.box_driver.on_timeout(at(second) - self.set_back);
             self.settle(second);
         }
     }
@@ -481,6 +484,28 @@ fn a_limit_reaches_the_heat_pump_and_its_confirmation_comes_back() {
         .config()
         .failsafe_watts();
     assert!((failsafe - 4_200.0).abs() < 1e-9, "got {failsafe}");
+}
+
+/// The unit falls back to its failsafe after two minutes without a heartbeat,
+/// so the box owes it one whatever happens to the box's clock.
+#[test]
+fn a_clock_set_back_does_not_stop_the_heartbeat_to_the_heat_pump() {
+    let mut wire = Wire::to(Unit::built(true));
+    wire.open(0);
+    wire.settle(0);
+    wire.run(1, 15);
+    wire.box_driver
+        .command(&Command::ConsumptionCeiling(Power::from_kw(1.5)), at(16))
+        .unwrap();
+    wire.run(16, 20);
+
+    wire.set_back = time::Duration::hours(1);
+    wire.run(21, 400);
+    let unit = wire.pump.limit.as_ref().unwrap();
+    assert_eq!(
+        unit.system(lpc::DIRECTION).unwrap().state(),
+        limitation::LimitationState::Limited
+    );
 }
 
 /// The unit's session drops during a reduction: the limit is written again as

@@ -171,29 +171,18 @@ pub const REFERENCE_COMMISSIONING: time::Date = time::macros::date!(2025 - 03 - 
 
 /// What an installer declares about one asset, and no datasheet carries.
 ///
-/// # Why every one of these has to be asked rather than assumed
+/// Two statutes depend on the commissioning date.
 ///
-/// Two statutes read a commissioning date and reach opposite conclusions from
-/// silence, and both of them decide money.
+/// **§ 9 EEG**: a system commissioned from 2027 is capped at 50 %, one from
+/// 25.02.2025 at 60 %, one from 01.01.2023–24.02.2025 not at all (§ 100 Abs. 3b),
+/// and one from before 2023 at 70 % only if that is how it met its obligation.
 ///
-/// **§ 9 EEG** ties its feed-in limitations to one: a system commissioned from
-/// 2027 is capped at 50 %, one from 25.02.2025 at 60 %, one from the window
-/// 01.01.2023–24.02.2025 is capped at nothing at all by § 100 Abs. 3b, and one
-/// from before 2023 is at 70 % only if that is how it met its obligation. A box
-/// that assumed the newest of those would curtail a 2024 roof that the statute
-/// never reached — every sunny midday, for the life of the installation.
+/// **§ 14a EnWG**: `[A1 3.1.b]` binds devices commissioned after 31.12.2023;
+/// `[A1 10]` leaves an older one out of scope, on the old reduced network fee
+/// until 31.12.2028, or, for a Nachtspeicherheizung, on it indefinitely.
 ///
-/// **§ 14a EnWG** goes the other way: `[A1 3.1.b]` binds devices commissioned
-/// after 31.12.2023, and `[A1 10]` leaves an older one either out of scope, on
-/// the old reduced network fee until 31.12.2028, or — a Nachtspeicherheizung —
-/// on it indefinitely. Treating such a device as a controllable one hands the
-/// network operator a share of its power it has no right to reduce *and* counts
-/// its consumption as netzwirksamer Leistungsbezug when it is ordinary load.
-///
-/// So the facts are configured, defaulted to the reference household's, and
-/// named at start-up — see `crate::runtime::check_the_declarations` — because an
-/// installer standing in a cellar is the only person who can correct them and
-/// the last person who will ever be asked.
+/// The facts default to the reference household's and are logged at start-up for
+/// the installer to check.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Declared {
     /// The date of technical commissioning.
@@ -321,16 +310,11 @@ impl Default for HouseholdConfig {
                     180.0,
                 )
                 .expect("the reference roof is a valid plant"),
-                // The ordinary German § 14a household of 2026, and the two
-                // halves are deliberately different answers. An intelligent
-                // metering system has been in since 2024 — every § 14a
-                // household has one, because the Steuerungseinrichtung the
-                // network operator writes limits through comes with it — so
-                // § 51 EEG has been taking the negative quarter hours since the
-                // roof was commissioned. And the § 9 Abs. 2 cap is **still
-                // on**, because that one runs until the operator's first
-                // successful Ansteuerbarkeit test and nobody has run it.
-                // `--imsys` is that test happening.
+                // The ordinary German § 14a household of 2026. Its intelligent metering system
+                // has been in since 2024, because the Steuerungseinrichtung comes with it, so
+                // § 51 EEG applies to negative quarter hours. The § 9 Abs. 2 cap is **still on**,
+                // because it runs until the operator's first successful Ansteuerbarkeit test.
+                // `--imsys` declares that test done.
                 para9: Para9Status::default().with_imsys_since(REFERENCE_IMSYS_SINCE),
             }),
             battery: Some(BatteryConfig {
@@ -718,15 +702,12 @@ fn assets_of(
 
 /// The meter at the connection point.
 ///
-/// `[A1 2.3]` measures the netzwirksamer Leistungsbezug *there* and nowhere
-/// else, so this is the one asset whose absence changes what every other one is
-/// allowed to do: without it the guard closes its balance from the sub-meters
-/// alone, which understates the rest of the house by exactly the loads nobody
-/// instrumented — and understating the house overstates the surplus, which is
-/// the one direction a § 14a budget may never be wrong in.
+/// `[A1 2.3]` measures the netzwirksamer Leistungsbezug *there*. Without it the
+/// guard closes its balance from the sub-meters alone, which misses the
+/// uninstrumented loads and so overstates the surplus and the § 14a budget.
 ///
-/// It measures and nothing else. A meter is not a device the arbiter may
-/// command, and the capability set is what says so.
+/// It measures and nothing else; its capability set says the arbiter may not
+/// command it.
 fn grid_meter(circuit: &CircuitId, fuse: Current) -> anyhow::Result<Asset> {
     Ok(Asset::Meter(ems_core::asset::Meter {
         meta: AssetMeta::new(
@@ -794,21 +775,15 @@ fn slot_from(instant: OffsetDateTime) -> Slot {
 
 /// What the planner is allowed to do, slot by slot.
 ///
-/// The § 14a ceiling carries the **window it applies in**. A reduction has a
-/// duration — `[LPC-909]` sends one with the limit, and the failsafe releases
-/// after its own minimum `[LPC-022]` — and stretching today's ninety minutes
-/// across a forty-eight-hour horizon plans the house under a limit that lapsed
-/// before teatime. It costs money in both directions: the plan charges the car
-/// at three in the morning as if the network operator were still asking for
-/// something, and it never sees the reduction coming when one is announced ahead.
+/// The § 14a ceiling carries the **window it applies in**: `[LPC-909]` sends a
+/// duration with the limit, and the failsafe releases after its own minimum
+/// `[LPC-022]`. Stretched across the whole horizon, a short reduction would limit
+/// hours it does not cover.
 ///
 /// An operator's feed-in limit is timed the same way. The ceiling of § 9 EEG is
-/// not: it applies until an intelligent metering system with a control device is
-/// in operation, which is a change of installation rather than a change of hour.
+/// not, because it changes only with the installation.
 ///
-/// Shared by the simulated day and the running box, because they are the same
-/// translation and a second copy of it would be a second place for a § 14a
-/// ceiling to be read one slot short.
+/// Shared by the simulated day and the running box.
 pub fn planning_limits(
     limits: &GridLimits,
     ends: &BTreeMap<LimitDirection, OffsetDateTime>,
@@ -870,17 +845,12 @@ fn steuve_devices(site: &Site, now: OffsetDateTime) -> SteuVeDevices {
 
 /// The § 14a network-charge modules this household could choose between.
 ///
-/// The first is the reference — what it is on today — and the rest are what
+/// The first is the reference, what it is on today; the rest are what
 /// [`ems_tariff::compare_moduls`] prices against it.
 ///
-/// **Modul 3 appears only where the household has a calendar.** It is not a
-/// module anybody can be advised into in the abstract: its value is the shape of
-/// one network operator's own windows, and a comparison against invented ones
-/// would be a recommendation computed from a guess. Where the box *has* been
-/// given the operator's calendar — transcribed by whoever commissioned it, and
-/// refused at start-up unless it conforms — the comparison is real and is worth
-/// making, because shifting out of the Hochtarif is the one flexibility a
-/// household knows about a year in advance.
+/// **Modul 3 appears only where the household has a calendar**, because its value
+/// depends on one network operator's own windows. The calendar is checked for
+/// conformity at start-up.
 #[must_use]
 pub fn modul_choices(current: &Tariff) -> Vec<ems_tariff::ModulChoice> {
     let arbeitspreis = Decimal::new(1000, 2);
@@ -999,36 +969,18 @@ pub fn para51_missing(site: &Site) -> Option<String> {
 
 /// The German grid's own carbon intensity through a day, g CO₂/kWh.
 ///
-/// # Why the reference day needs one at all
+/// With a flat annual figure a **carbon price would act like an autarky premium**,
+/// a constant adder on every imported kilowatt-hour. The shape follows residual
+/// load and disagrees with the price where it matters:
 ///
-/// Without it every quarter hour is equally dirty — the planner falls back to a
-/// flat annual figure — and a **carbon price then does exactly what an autarky
-/// premium does**, because a constant intensity times a price is a constant
-/// adder on every imported kilowatt-hour. Two dials, one behaviour, and no way
-/// to tell whether either works.
+/// * **night**: cheap and only moderately clean, ~330 g/kWh;
+/// * **midday**: cheap *and* clean, ~180 g/kWh;
+/// * **evening peak**: dear *and* dirty, ~520 g/kWh.
 ///
-/// # The shape, and why it is not the price curve
+/// A carbon price therefore moves flexible load from the night to midday.
 ///
-/// The whole value of a carbon signal is where it **disagrees** with the price.
-/// The German grid's intensity follows residual load rather than the merit
-/// order alone:
-///
-/// * **night** — cheap, and only moderately clean: demand is low but so is
-///   solar, and lignite runs through it. ~330 g/kWh.
-/// * **midday** — cheap *and* clean, because that is when solar is on the
-///   system. ~180 g/kWh.
-/// * **the evening peak** — dear *and* dirty: solar is gone and gas and coal
-///   cover the ramp. ~520 g/kWh.
-///
-/// So a household that prices carbon moves flexible load out of the **cheap
-/// night** and into the **cheap middle of the day** — which the price signal
-/// alone does not ask for, because both are cheap. Where the two agree, in the
-/// evening peak, the dial correctly changes nothing.
-///
-/// A shape rather than a recorded series, and deliberately: it is the reference
-/// *day*, and it has to be a pure function of the slot so the day still replays
-/// to the last cent. A real box takes the real series from `tariffd`,
-/// which fetches it from Energy-Charts.
+/// It is a pure function of the slot, so the reference day replays exactly. A real
+/// box takes the series from `tariffd`, which fetches it from Energy-Charts.
 #[must_use]
 pub fn german_grid_intensity(horizon: Horizon) -> BTreeMap<Slot, f64> {
     horizon

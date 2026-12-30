@@ -88,19 +88,15 @@ pub enum Direction {
     Out,
 }
 
-/// The raw decision inside an `FRBC.Instruction`: which mode, which way, how
-/// hard.
+/// The raw decision inside an `FRBC.Instruction`: its identifier, the direction
+/// and the operation mode factor.
 ///
-/// The bottom of the decode, and the reason it is public: [`battery_power`] and
-/// [`dhw_power`] multiply it by a *rating* they get from the asset, and
-/// [`crate::session`] multiplies it by one it is handed — but the arithmetic
-/// that turns a message into "charge, four fifths" must not be written twice, or
-/// a session and a planner will one day disagree about what a factor of zero in
-/// the discharge mode meant.
+/// The one place an actuator, a mode and a factor are decoded, so a session and
+/// a planner read them alike.
 ///
-/// `discharge` is `None` for a one-way resource — a hot-water tank, a
-/// unidirectional charge point — and naming its mode is then the same error as
-/// naming somebody else's.
+/// `discharge` is `None` for a one-way resource (a hot-water tank, a
+/// unidirectional charge point); an instruction naming such a mode is refused as
+/// unknown.
 ///
 /// # Errors
 /// [`InstructError`] when the instruction names an actuator or a mode this
@@ -232,19 +228,13 @@ pub fn check_envelopes(instruction: &pebc::Instruction) -> Result<(), InstructEr
 
 /// Every step a PEBC instruction sets for `asset`, from its `execution_time`.
 ///
-/// S2's envelope is **two-sided** and so is hems's [`Envelope`]: a
-/// `PowerEnvelopeElement` carries a lower and an upper limit in watts with
-/// consumption positive, which is this workspace's convention exactly. So an
-/// inverter's permitted production is the floor and a wallbox's permitted draw
-/// is the ceiling, and neither needs the asset kind named on the way in.
+/// The envelope is **two-sided**, in watts with consumption positive, like
+/// [`Envelope`]: an inverter's permitted production is the floor, a wallbox's
+/// permitted draw the ceiling. Each element holds for its own duration, and after
+/// the last one the resource is unbounded again.
 ///
-/// An envelope is a **timeline**, and each element holds for its own duration.
-/// Reading only the first would hold a manager's whole afternoon at its first
-/// quarter hour. After the last step S2 leaves the resource unbounded again.
-///
-/// The phase mode decides which commodity quantity is read, because a charge
-/// point on one conductor is bounded in `ElectricPower.L1` and the same charge
-/// point on three is bounded symmetrically.
+/// The phase mode selects the commodity quantity: `ElectricPower.L1` on one
+/// conductor, the symmetric three-phase quantity on three.
 ///
 /// # Errors
 /// [`InstructError::NoMatchingEnvelope`] when the instruction carries nothing for

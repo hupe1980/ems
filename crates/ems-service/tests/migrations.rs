@@ -159,25 +159,13 @@ async fn a_statement_timeout_is_set_on_every_connection() {
 
 #[tokio::test]
 async fn a_migration_runs_without_the_serving_timeout_and_does_not_leak_that() {
-    // Two halves of one trap, and both are invisible until the day they matter.
+    // A migration may take longer than a request may, so its transaction clears
+    // the pool's `statement_timeout`. It must do so with `SET LOCAL`:
+    // `RecyclingMethod::Fast` does not reset a session, so a plain `SET` would
+    // return the connection to the pool unbounded.
     //
-    // Every pooled connection carries `statement_timeout` so an abandoned query
-    // cannot hold a backend for ever — and `migrate` takes its connection from
-    // that same pool. A migration is not a request: adding a column to a
-    // fleet's two years of registers legitimately takes longer than any *query*
-    // may, and killed half way it leaves a daemon refusing to start against a
-    // schema it just failed to apply. So the migration transaction clears the
-    // bound.
-    //
-    // The second half is why it is `SET LOCAL`. `RecyclingMethod::Fast` does
-    // not reset a session, so a plain `SET` would hand that connection back to
-    // the pool **unbounded** — and the next two-year export to be given it
-    // would have no timeout at all. That is strictly worse than the bug being
-    // fixed, because it fails only under load and only sometimes.
-    //
-    // The first assertion is inside the migration, in the transaction it
-    // actually runs in, because that is the only place the question can be
-    // asked honestly.
+    // The first half is asserted inside the migration, in the transaction it
+    // runs in; the second on the connection afterwards.
     const CHECKS_ITS_OWN_TIMEOUT: &str = "DO $$ BEGIN \
          IF current_setting('statement_timeout') <> '0' THEN \
              RAISE EXCEPTION 'a migration ran under the serving statement_timeout: %', \

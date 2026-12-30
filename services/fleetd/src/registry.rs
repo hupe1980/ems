@@ -106,13 +106,10 @@ pub struct Registry {
 impl Registry {
     /// A registry over the configured sites, and what the store remembers.
     ///
-    /// The two halves come from different places on purpose. The **sites** are
-    /// the operator's intent, declared in configuration; the **enrolments** and
-    /// **reports** are facts about the running world, which only the store has.
-    /// A site the store knows and the configuration no longer names keeps its
-    /// row — deleting a household's credential because somebody edited a TOML
-    /// file is not a decision this constructor gets to take — but it is not
-    /// served a configuration, because there is none to serve.
+    /// The **sites** are the operator's intent, declared in configuration. The
+    /// **enrolments** and **reports** are facts only the store has. A site that
+    /// the configuration no longer names keeps its enrolment, but there is no
+    /// configuration to serve it.
     #[must_use]
     pub fn restore(
         sites: BTreeMap<String, SiteEntry>,
@@ -207,13 +204,10 @@ impl Registry {
     /// Which site a token belongs to.
     ///
     /// A map lookup, **not** the constant-time comparison
-    /// [`Registry::may_enrol`] uses on the enrolment secret, and the difference
-    /// is the entropy rather than an inconsistency. An enrolment secret is
-    /// chosen by whoever provisions the fleet and written on a job sheet, so it
-    /// can be short, guessable and worth attacking a byte at a time. A token is
-    /// [`mint_token`]'s 256 bits from the operating system's own entropy: there
-    /// is no prefix to walk towards, and a linear constant-time scan would make
-    /// every authenticated request on the fleet O(boxes).
+    /// [`Registry::may_enrol`] uses. An enrolment secret is chosen by a person
+    /// and can be short and guessable. A token is [`mint_token`]'s 256 bits from
+    /// the operating system's entropy, and a constant-time scan would make every
+    /// authenticated request O(boxes).
     ///
     /// [`mint_token`]: crate::api
     ///

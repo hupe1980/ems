@@ -1,41 +1,19 @@
 //! When the car comes home, when it leaves, and how empty it is.
 //!
 //! The planner's charging model takes an **arrival**, a **departure** and an
-//! **energy target** (`ems_optimizer::model::EvSession`). On the evening the
-//! cable goes in, all three are facts. Every plan made *before* that — the one
-//! that decides whether to keep the battery full for the car or sell it into the
-//! evening peak, which is the decision worth money — needs them as forecasts.
+//! **energy target** (`ems_optimizer::model::EvSession`). Before the cable goes in,
+//! all three are forecasts: quantiles of the sessions observed on this weekday.
 //!
-//! A household's charging behaviour is the most regular thing about it: the same
-//! car comes home at about the same time on the same weekdays with about the
-//! same deficit. So the forecast is an empirical one — the observed sessions for
-//! this weekday, and quantiles of them — rather than a model. There is nothing a
-//! parametric distribution would add that twenty Tuesdays do not already say.
-//!
-//! # Which quantile of what
-//!
-//! The three are not symmetric, and taking the median of each would be wrong in
-//! three different directions at once. A plan is a commitment the arbiter has to
-//! be able to keep, so each figure is taken at the end that makes the plan
-//! *robust*:
+//! Each quantile is taken at the end that makes the plan robust:
 //!
 //! | Quantity | Quantile | Why |
 //! |---|---|---|
-//! | arrival | **late** (P90) | a plan that assumes the car is there and it is not spends the cheap hours charging nothing, and the energy has to be found again in expensive ones |
-//! | departure | **early** (P10) | the deadline is what the plan is judged on; assuming a late one and being wrong is the case where the car leaves short |
-//! | energy | **high** (P90) | the shortfall is priced at €5/kWh (`ems_optimizer`), so under-reserving costs an order of magnitude more than over-reserving |
-//!
-//! The asymmetry is the forecast doing its job: it is not trying to be right on
-//! average, it is trying to make the plan that follows it cheap to be wrong
-//! about.
-//!
-//! # Refusing rather than guessing
+//! | arrival | **late** (P90) | a plan that expects the car too early leaves its cheap hours unused |
+//! | departure | **early** (P10) | a deadline assumed too late sends the car off short |
+//! | energy | **high** (P90) | a shortfall is priced at €5/kWh (`ems_optimizer`), far above the cost of over-reserving |
 //!
 //! A weekday with fewer than [`MIN_SESSIONS`] observations produces **no**
-//! forecast. A plan built on one observed Thursday is not a plan,
-//! and the honest answer — "no session predicted, so nothing is reserved" —
-//! costs the household the difference between a good plan and an average one,
-//! where a wrong one costs it a car that cannot make the school run.
+//! forecast, and nothing is reserved.
 
 use std::collections::BTreeMap;
 

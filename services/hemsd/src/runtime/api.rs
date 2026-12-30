@@ -1,24 +1,18 @@
-//! What the box will tell you about itself.
+//! What the box will tell you about itself, locally and without the WAN.
 //!
-//! Small on purpose. The fleet's view of a household is `obsd`'s and the
-//! household's own history is `histd`'s; what a box needs locally is the answer
-//! to "what is it doing, and why" — which is the one question neither of those
-//! can answer while the WAN is down, and the one an installer standing next to
-//! the box is actually asking.
+//! The fleet's view of a household is `obsd`'s and its long history is `histd`'s.
+//! This surface answers what the box is doing, and why.
 //!
-//! # One write, and it is a *desire* rather than a setpoint
+//! # A write is a *desire*, never a setpoint
 //!
-//! No endpoint here commands a device. A setpoint that did not come through the
-//! arbiter would not have been through the guard, which is the one property this
-//! whole workspace is built to keep: `[BK6-22-300 A1 4.6 S. 3]` makes a network
-//! operator's reduction win over market-driven control, and an HTTP handler that
-//! could write a value straight to a driver would be a second control plane
-//! nobody audited.
+//! No endpoint here commands a device. A setpoint has to come through the arbiter
+//! and so through the guard: `[BK6-22-300 A1 4.6 S. 3]` makes a network operator's
+//! reduction win over market-driven control.
 //!
-//! The writes change what the arbiter and the planner *want* — an override, a
-//! goal — or who may talk to the box: a pairing, a manager, a subscription. The
-//! guard then narrows every wish like anything else. A household in the middle of a § 14a reduction
-//! that presses boost gets as much as the reduction allows and not a watt more.
+//! The writes change what the arbiter and the planner *want* (an override, a
+//! goal) or who may talk to the box (a pairing, a manager, a subscription). The
+//! guard narrows every wish: a boost during a § 14a reduction gets only as much
+//! as the reduction allows.
 
 use std::sync::Arc;
 

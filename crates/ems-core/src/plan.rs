@@ -1,22 +1,17 @@
 //! What the optimiser decided, in a form the arbiter can follow.
 //!
-//! A plan lives in the core rather than in `ems-optimizer` because both the
-//! producer and the consumer need it, and the consumer — a one-second control
-//! loop — must not have to link a solver.
+//! It lives here so that the arbiter does not have to link a solver.
 //!
 //! # Intent, not literal setpoints
 //!
-//! An [`AssetTarget`] says two things, and they are not the same thing. Its
-//! `power` is the average the plan intends, and through [`AssetTarget::energy`]
-//! it is the quarter hour's **energy commitment**: "put 2,4 kWh into the battery
-//! during this slot". Its `envelope` is the freedom the plan gives away — the
-//! direction it committed to, out to what the hardware can do.
+//! The `power` of an [`AssetTarget`] is the average the plan intends, and through
+//! [`AssetTarget::energy`] the slot's **energy commitment**. Its `envelope` is the
+//! freedom the plan gives away: the direction it committed to, out to what the
+//! hardware can do.
 //!
-//! The arbiter follows the *energy*, spending the envelope to deliver it. "Put
-//! 2,4 kWh in during this slot" survives a cloud passing over the roof at 12:19,
-//! a network operator's reduction that costs three minutes of it, and a driver
-//! that took a while to answer; "charge at 9,6 kW" survives none of them. The
-//! power is what the household is shown, and where the arbiter starts.
+//! The arbiter follows the *energy* and spends the envelope to deliver it, so the
+//! commitment survives a cloud, a short reduction or a slow driver. The power is
+//! what the household is shown, and where the arbiter starts.
 
 use time::OffsetDateTime;
 
@@ -47,15 +42,11 @@ pub struct AssetTarget {
     /// Which way a reversible thermal device is to run.
     ///
     /// [`ThermalMode::Heat`] for everything else, and for every heat pump that
-    /// cannot cool — so the field costs a non-reversible household nothing and
-    /// says the right thing by default.
+    /// cannot cool.
     ///
-    /// It exists because a **power is not an instruction** for a device with two
-    /// directions: a reversible unit handed "draw four kilowatts" in July with
-    /// no mode beside it will heat the house, and the meter cannot tell the two
-    /// apart afterwards. The planner is the only layer that knows which it meant
-    /// — it decided the direction from the comfort band and the weather — so the
-    /// mode travels with the setpoint rather than being inferred downstream.
+    /// It travels with the setpoint because a power does not say which way a
+    /// reversible unit should run, and no meter can tell the two apart
+    /// afterwards.
     #[cfg_attr(feature = "serde", serde(default))]
     pub mode: ThermalMode,
     /// The average power the plan intends, load convention.
@@ -75,21 +66,13 @@ pub struct AssetTarget {
     /// What a kilowatt-hour delivered to **this asset** in this slot is worth to
     /// the plan, €/kWh.
     ///
-    /// The shadow price of the asset's own state equation — what the plan loses
-    /// if the device is held back by a kilowatt-hour here, with every
-    /// consequence the horizon can see already in it: the departure time, the
-    /// comfort band, the wear, the terminal value, the reduction that will bind
-    /// at teatime. `None` where the planner could not produce one.
+    /// The shadow price of the asset's own state equation: what the plan loses
+    /// if the device is held back by a kilowatt-hour here, including departure
+    /// time, comfort band, wear and terminal value. `None` where the planner
+    /// could not produce one.
     ///
-    /// # Why per asset and not per slot
-    ///
-    /// This is what weights the guard's allocation when a shared limit binds,
-    /// and a weight that is the same for every device does not weight anything:
-    /// the weighted max-min allocator degenerates to plain max-min and "a
-    /// reduction takes power from where it is worth least" becomes a sentence in
-    /// a document. Under a § 14a ceiling with a car three hours from its
-    /// departure and a heat pump in a house that is already warm, the answer is
-    /// obvious to a household and was invisible to the guard.
+    /// It is per asset because it weights the guard's allocation when a shared
+    /// limit binds. Equal weights would reduce that to plain max-min.
     #[cfg_attr(feature = "serde", serde(default))]
     pub marginal_eur_per_kwh: Option<f64>,
 }
@@ -133,27 +116,20 @@ pub struct SlotPlan {
     /// slot, €/kWh.
     ///
     /// The **shadow price of the energy balance** where the planner could
-    /// produce one, which above a binding limit is not the tariff at all: a slot
-    /// in which a § 14a ceiling is what binds prices energy at what the next
-    /// best use of it was worth. Where the dual pass did not run it falls back
-    /// to the price the plan faces, which still ranks slots correctly.
+    /// produce one; where a § 14a ceiling binds it differs from the tariff.
+    /// Otherwise it is the price the plan faces.
     ///
-    /// For deciding **which device** keeps its power during a reduction, use
-    /// [`AssetTarget::marginal_eur_per_kwh`]: this one is the same number for
-    /// every device in the slot and therefore ranks none of them.
+    /// To decide **which device** keeps its power during a reduction, use
+    /// [`AssetTarget::marginal_eur_per_kwh`]: this one is the same for every
+    /// device in the slot.
     #[cfg_attr(feature = "serde", serde(default))]
     pub marginal_eur_per_kwh: Option<f64>,
     /// What a kilowatt-hour of **relief from the § 14a ceiling** would be worth
     /// to this household in this slot, €/kWh.
     ///
     /// `None` where no ceiling is in force, and `Some(0.0)` where one is but is
-    /// not what binds — which is most of a reduction on most households, and is
-    /// worth knowing on its own: a network operator's limit that costs nothing
-    /// is a limit nobody should be compensated for.
-    ///
-    /// This is what a household's flexibility is *actually* worth, computed from
-    /// its own plan rather than assumed from a nameplate, and it is what a § 41e
-    /// Aggregatorvertrag offer or an OpenADR bid should be priced from.
+    /// not what binds. A § 41e Aggregatorvertrag offer or an OpenADR bid should
+    /// be priced from it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub flexibility_eur_per_kwh: Option<f64>,
     /// The net exchange at the connection point the plan expects in this slot,
@@ -177,25 +153,14 @@ impl SlotPlan {
     }
 }
 
-/// What following a plan costs, term by term.
+/// What following a plan costs, term by term, in euros.
 ///
-/// The objective the planner minimises prices battery wear, curtailed
-/// production, time outside the comfort band and **service it decided not to
-/// deliver** alongside the energy bill, all in euros, so that the terms can
-/// honestly be added up. Reporting only the energy bill would put the saving
-/// back exactly where § 9.2 of the concept says it must not be: a number that
-/// credits the optimiser for a cycle it paid for in battery life.
+/// Reported for the plan **and** for the baseline it is measured against, which
+/// owns the same battery on plain self-consumption.
 ///
-/// So the same terms are reported for the plan **and** for the baseline it is
-/// measured against, which owns the same battery on plain self-consumption: the
-/// comparison is only fair once both sides carry every cost they incur.
-///
-/// # Every term of the objective is a term of the report
-///
-/// The invariant this type exists to hold. A term the plan may *spend* and is
-/// not *charged* for is a discount the optimiser helps itself to: leave the car
-/// two kilowatt-hours short, let the tank run cold before the morning shower,
-/// and the electricity bill falls while nothing else on the report moves.
+/// Invariant: every term of the planner's objective is a term here. A cost the
+/// plan may incur but is not charged for, such as a car left short or a cold
+/// tank, would show up as a saving.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -224,59 +189,33 @@ pub struct CostBreakdown {
     /// at what it would cost to buy — a credit, and zero on any period that
     /// delivered exactly the service it was asked to.
     ///
-    /// # Why the excess and not the whole charge
+    /// Only the excess counts: energy up to the target is the service the
+    /// household bought and is already in the bill. Energy past it is a
+    /// kilowatt-hour nobody buys later.
     ///
-    /// Energy delivered *up to* the target is the service the household bought;
-    /// it is already in the bill, and crediting it again would report a day with
-    /// a €21 electricity bill as costing €12. Energy delivered *past* it is
-    /// something nobody asked for, and that is the case this entry exists for.
-    ///
-    /// # Why it is not [`CostBreakdown::stored_eur`]
-    ///
-    /// **Both households have the same car.** A
-    /// kilowatt-hour a controller pushed into it past the target is a
-    /// kilowatt-hour nobody buys later, and refusing to credit it measures a
-    /// manager that absorbed a sunny afternoon into the car against one that
-    /// exported the same energy at the feed-in tariff — and loses. That is not a
-    /// modelling nicety: it is how a switchable wallbox came to *appear* to be
-    /// rewarded for charging past the household's own Ladelimit.
-    ///
-    /// The other direction — a car left short — is
-    /// [`CostBreakdown::unserved_eur`]'s, at the household's own price for it.
+    /// A car left short is [`CostBreakdown::unserved_eur`]'s.
     #[cfg_attr(feature = "serde", serde(default))]
     pub vehicle_eur: f64,
     /// Service the household asked for and did not get, at its own price: the
     /// kilowatt-hours the car was promised and did not receive by its
     /// departure, and the hot water drawn from a tank that had none left.
     ///
-    /// The objective prices both — that is what makes the charging deadline and
-    /// the morning shower *soft* rather than infeasible — so a report that left
-    /// them out would reward giving up: a plan abandoning the last two
-    /// kilowatt-hours of a charging session buys two kilowatt-hours less
-    /// electricity. Energy nobody used is energy nobody bought.
+    /// The objective prices both, which keeps those demands soft instead of
+    /// infeasible. Without this entry a plan would be rewarded for giving up.
     ///
-    /// It is charged on **both** sides. A thermostat and an unmanaged wallbox
-    /// can fall short too — a car plugged in an hour before it leaves is short
-    /// whatever anybody does — and a baseline that never pays this while the
-    /// plan does would be the same mistake pointing the other way.
+    /// Charged on **both** sides: the baseline can fall short too, for example
+    /// when a car is plugged in an hour before it leaves.
     #[cfg_attr(feature = "serde", serde(default))]
     pub unserved_eur: f64,
     /// What a § 42c energy-sharing community took off the bill — a **credit**,
     /// so it is negative or zero.
     ///
-    /// Kept as an entry of its own rather than folded into
-    /// [`CostBreakdown::energy_eur`] because it answers a question the energy
-    /// line cannot: *what did belonging to the community buy?* A household
-    /// deciding whether to join one, or an operator setting the Aufteilungs-
-    /// schlüssel, needs the number on its own — and it belongs in
-    /// [`CostBreakdown::billed_eur`] as well as in the total, because unlike
-    /// wear and comfort it really is on the invoice.
+    /// Separate from [`CostBreakdown::energy_eur`] so that the value of the
+    /// community can be read on its own. It is on the invoice, so it counts in
+    /// [`CostBreakdown::billed_eur`] as well as in the total.
     ///
-    /// The **baseline is in the same community**, so the saving a report shows
-    /// is the value of *shifting load into the community's generation*, not the
-    /// value of the membership. Crediting the plan with the membership would be
-    /// the same asymmetry as measuring it against a household that ignored the
-    /// network operator.
+    /// The **baseline is in the same community**: a reported saving is the value
+    /// of shifting load into the community's generation, not of the membership.
     #[cfg_attr(feature = "serde", serde(default))]
     pub sharing_eur: f64,
 }

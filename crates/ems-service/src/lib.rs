@@ -1,40 +1,12 @@
 //! The shell every hems daemon shares.
 //!
-//! Seven daemons is seven copies of the same forty lines: read a configuration
-//! file, let the environment override it, start structured logging, bind a
-//! socket, answer a health probe, and stop when the orchestrator says so.
-//! Written seven times, those forty lines diverge — and they diverge in the
-//! direction that costs most, because the one that is wrong is the one whose
-//! readiness probe lies.
+//! It owns configuration, logging, credentials, the HTTP, health, metrics and
+//! MCP surfaces, webhooks, signed updates, the shutdown and, behind the
+//! `postgres` feature, the fleet's database pool ([`db`]). It knows nothing about
+//! energy, and a database schema belongs to the daemon whose tables it describes.
 //!
-//! # What it deliberately is not
-//!
-//! It is **not** `mako-service`. Extracting that was considered and rejected
-//! its OIDC layer carries a `mako_roles` claim and a `Sparte` grant, and
-//! its Cedar schema is built on market roles a household energy manager does not
-//! have. What was left after removing them was five domain-free modules, and
-//! copying five domain-free modules is cheaper than maintaining a diff guard
-//! against a fork that is *supposed* to diverge.
-//!
-//! So this is small on purpose. It owns configuration, logging, the health
-//! surface, the shutdown and — behind the `postgres` feature — the **fleet's
-//! database pool**, and it owns nothing about energy. A daemon that needs an
-//! HTTP client or a scheduler brings its own.
-//!
-//! The database was on that "brings its own" list until three daemons had one.
-//! [`db`] is not a schema — that belongs to whichever daemon's tables it
-//! describes — it is the thirty lines of pool bounds, statement timeout,
-//! credential reference and readiness probe that all three need identically,
-//! and that diverge when written three times in the direction that costs most:
-//! the copy that is wrong is the one whose readiness probe lies.
-//!
-//! # Sans-I/O ends here
-//!
-//! Every domain crate in this workspace takes time as a parameter and opens no
-//! socket. This crate is where that stops being true, and it is the
-//! only shared place it does: `ems-core`, `ems-grid`, `ems-optimizer` and the
-//! rest stay testable in a millisecond because the clock and the socket live
-//! here instead.
+//! The domain crates take time as a parameter and open no socket. This crate is
+//! the shared place where the clock and the socket live instead.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::pedantic)]

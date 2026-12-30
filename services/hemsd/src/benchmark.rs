@@ -1,44 +1,23 @@
-//! Someone else's year, through this planner.
+//! Replays a published benchmark year through the gateway's planner.
 //!
 //! [SMART-HEMS-Benchmark](https://github.com/SMART-HEMS-Benchmark/smart-hems-benchmark)
 //! publishes houses as a scenario JSON (PV, battery, topology) plus three
-//! 15-minute series: load, PV and import/export prices. It has no interface an
-//! external HEMS can plug into, so this module brings the scenario to ems instead.
-//! It replays the year through the planner the gateway runs.
+//! 15-minute series: load, PV and import/export prices. Unlike the reference
+//! days, none of this data comes from `ems-sim`.
 //!
-//! # Why this evaluation is different from the reference days
-//!
-//! Every reference day draws its weather from `ems-sim`'s own generator, which
-//! shares its statistics with the forecast that plans against it. A benchmark
-//! year shares nothing with ems: someone else's household, someone else's sun,
-//! someone else's tariff. That makes it the one evaluation here that ems did not
-//! generate for itself.
-//!
-//! # Causal, and a bound beside it
-//!
-//! The benchmark's "AI-TOU" strategy solves each day with the realised load and
-//! PV. That is a bound no box can reach. The ems row here plans only from what a
-//! box would know at the decision time: the published tariff, and the quarter
+//! The replay is causal: it plans only from the published tariff and the quarter
 //! hours already metered, learned through [`LoadProfile`] and [`ResidualModel`]
-//! exactly as the gateway learns them. `--perfect-foresight` adds the
-//! like-for-like bound, labelled as one.
+//! as on the gateway. `--perfect-foresight` adds a bound, labelled as one.
 //!
-//! # What the data is refused for
+//! The shipped files hold kW in columns named `…_watth_value` and timestamps
+//! without a zone. The unit and the UTC offset are therefore **inferred from the
+//! PV series**, against the scenario's capacity and the solar geometry, and
+//! reported. Contradictory input is refused.
 //!
-//! The benchmark's shipped files hold kW in columns named `…_watth_value`, and
-//! their timestamps carry no zone. Read literally, the roof is 250× too small or
-//! the sun rises at night, and either way the year still produces plausible
-//! numbers. So the unit and the UTC offset are **inferred from the PV series**
-//! against the scenario's own capacity and solar geometry, and the report says
-//! what was inferred. Input that contradicts itself is refused, with the
-//! evidence named, rather than replayed.
-//!
-//! # What it does not exercise
-//!
-//! The guard. A benchmark house has no § 14a limit, fuse or device envelope.
-//! Its topology flags (no grid charging, no export) bound both the plan and the
-//! executed slot, and the report counts each quarter hour where execution had
-//! to cut the plan.
+//! The guard is not exercised: a benchmark house has no § 14a limit, fuse or
+//! device envelope. Its topology flags (no grid charging, no export) bound the
+//! plan and the executed slot, and the report counts the quarter hours where
+//! execution cut the plan.
 
 // Counts here are quarter hours of at most 400 days, far below 2^52, and the
 // floats cast back to integers are bounded by construction: offsets within a
@@ -650,9 +629,8 @@ pub fn infer_unit(pv_peak: f64, ac_kw: f64) -> Result<Unit, BenchmarkError> {
 /// The mean PV day, binned by naive quarter hour, is correlated with the mean
 /// clear-sky day at the same place, binned by UTC quarter hour, over all 96
 /// circular shifts. The best shift, refined between bins, is the offset in
-/// minutes, which the reader then rounds to the nearest half-hour zone. It uses the same array model
-/// that plans against the roof, so tilt and azimuth move the peak the same way
-/// in both.
+/// minutes; the reader rounds it to the nearest half-hour zone. The clear-sky
+/// day uses the planner's array model, so tilt and azimuth are accounted for.
 ///
 /// # Errors
 /// A series that produced nothing, from which the sun cannot be found.

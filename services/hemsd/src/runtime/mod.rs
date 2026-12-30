@@ -1,12 +1,5 @@
-//! The box, running.
-//!
-//! Everything else in `hemsd` runs a *simulated* day: a scenario supplies the
-//! weather, the prices and the Steuerbox, and the whole thing finishes in
-//! seconds. This is the same three planes against a real clock and real
-//! sockets — the last seam between "the logic is right" and "the house is
-//! managed".
-//!
-//! # What runs, and at what speed
+//! The box, running: guard, arbiter and planner against a real clock and real
+//! sockets.
 //!
 //! | Task | Cadence | What it owns |
 //! |---|---|---|
@@ -15,21 +8,15 @@
 //! | the planner ([`planner`]) | `replan_every_s` | the plan the arbiter follows |
 //! | the HTTP surface (`ems-service`) | on request | health, readiness, and what the box is doing |
 //!
-//! The drivers are shared behind one lock rather than owned by the loop,
-//! because the two questions are asked at different speeds: a socket wants
-//! waking when *its* deadline passes, and a control period is a property of the
-//! house. Giving the loop the sockets would make a slow inverter's cadence the
-//! cadence of the guard.
+//! The drivers are shared behind one lock and not owned by the loop, so a slow
+//! inverter does not set the cadence of the guard.
 //!
 //! # A box with no plan says so
 //!
-//! The guard and the arbiter need nothing but measurements, which is the whole
-//! of the offline-first promise (G3): with the WAN cut the house stays inside
-//! every limit and tracks its own surplus. The planner ([`planner`]) needs prices
-//! and a forecast from `tariffd` and `forecastd`; without them its last plan ages
-//! until the arbiter stops following it. [`Status::minutes_without_a_plan`] is on
-//! the health surface, because a box that quietly never plans looks exactly like
-//! one that plans badly.
+//! The guard and the arbiter need nothing but measurements (G3): with the WAN cut
+//! the house stays inside every limit. The planner needs prices and a forecast;
+//! without them its last plan ages until the arbiter stops following it.
+//! [`Status::minutes_without_a_plan`] reports that on the health surface.
 
 pub mod access;
 pub mod api;
@@ -420,17 +407,12 @@ fn open_series(settings: &Settings) -> anyhow::Result<Option<Arc<crate::series::
 /// (BDEW, „Für die Umsetzung von Modul 3" V1.1, 07.02.2025) and against its own
 /// delivery point.
 ///
-/// There is no machine-readable national format for one — a PDF or an Excel
-/// sheet per network operator — so it is transcribed by whoever commissions the
-/// box, and this is what makes transcribing safe rather than a second way to be
-/// wrong. The failures are quiet: a Niedertarif band written as one
-/// wrapping window leaves that register declared and **unreachable**, the day
-/// still covered by the fallback and every other rule passing, so the household
-/// is billed for a module whose cheap hours it can never be in.
+/// The calendar is transcribed by hand and its failures are quiet: a Niedertarif
+/// band written as one wrapping window leaves that register declared and
+/// **unreachable**, and the household is billed for cheap hours it never gets.
 ///
 /// [`Modul3Conformance::Unknown`] is **not** a refusal: it means a rule could not
-/// be checked rather than that one was broken, and refusing on it would tie the
-/// box's willingness to start to how much `metering` knows this release.
+/// be checked, not that one was broken.
 fn check_modul3(settings: &Settings, now: time::OffsetDateTime) -> Result<(), StartError> {
     use ems_grid::modul3::{Modul3Conformance, Modul3Eligibility};
 
@@ -498,33 +480,14 @@ fn check_modul3(settings: &Settings, now: time::OffsetDateTime) -> Result<(), St
 
 /// Whether the house the planner is about to be given is a house it can plan.
 ///
-/// Two checks, both about the *building* rather than the wiring — which is why
-/// they belong here beside the driver mismatches rather than in the planner,
-/// where the answer would arrive once every five minutes for ever.
+/// [`Rc2Discrete::is_contraction`] must hold for the building the box was
+/// **given**. The exact zero-order hold is a contraction at **any** step size for
+/// physical parameters, so a failure means a capacity or resistance that is zero
+/// or negative.
 ///
-/// # The discretisation has to be a contraction
-///
-/// The planner rests on it: the exact zero-order hold is a contraction at **any** step
-/// size, where explicit Euler at a quarter-hour step gives the air node's
-/// eigenvalue the wrong sign and rings — and is only conditionally stable, with
-/// nothing checking the condition. [`Rc2Discrete::is_contraction`] is that
-/// property, and it is asserted here against the building the box was actually
-/// **given** — the archetype the installer picked, or the four numbers they
-/// typed. It cannot fail for physically valid parameters, which is exactly why
-/// checking it is cheap and why a failure means the parameters are not
-/// physical: a capacity or a resistance of zero, or a negative one.
-///
-/// # And the heat pump has to be able to heat the house
-///
-/// [`Rc2::steady_state_heat_kw`] is, in its own words, "the number that says
-/// whether a heat pump is big enough for the house at all", and nothing asked
-/// it. An undersized unit is **not** a refusal: it is a comfort problem the
-/// planner already prices through the discomfort band, a bivalent system with a
-/// Heizstab is an ordinary German fitting, and a box that would not start
-/// because a cold snap might be uncomfortable would be refusing to manage the
-/// household that needs managing most. So it is said once, loudly, at start-up —
-/// where an installer is standing in front of it — with the heating rod counted
-/// in, because that is what the unit can actually deliver.
+/// A heat pump too small for [`Rc2::steady_state_heat_kw`], heating rod included,
+/// is a warning at start-up and **not** a refusal: bivalent systems are ordinary,
+/// and the planner prices discomfort.
 fn check_the_physics(
     site: &crate::config::SiteSettings,
     config: &crate::site::HouseholdConfig,
@@ -560,18 +523,13 @@ fn check_the_physics(
         return Ok(());
     };
     let needed = building.steady_state_heat_kw(site.comfort_min_c, NORM_AUSSENTEMPERATUR_C);
-    // Electrical, through the coefficient of performance the unit would have at
-    // that temperature — a 5 kW compressor at a COP of 2,48 delivers 12,4 kW of
-    // heat.
+    // Thermal output: the compressor's electrical power times the COP at that
+    // temperature, plus the Heizstab.
     //
-    // The **Heizstab is not multiplied by it**, and that is not a rounding
-    // matter: a resistive element puts one kilowatt of heat in for one kilowatt
-    // of electricity, by construction. `group_power()` is the Fallgruppe's
-    // summed *electrical* power — the right number for `[A1 2.4.1.b]` and the
-    // wrong one to hand a coefficient of performance — and putting the whole of
-    // it through the COP credited an ordinary 3 kW rod with 7,4 kW of heat at
-    // −12 °C, which is more than the entire design load of the average house.
-    // The warning could then not fire for any household anybody would install.
+    // The **Heizstab is not multiplied by the COP**: a resistive element delivers
+    // one kilowatt of heat per kilowatt of electricity. `group_power()`, the
+    // *electrical* sum for `[A1 2.4.1.b]`, would therefore overstate the heat and
+    // suppress the warning.
     let cop = ems_core::prelude::CopCurve::air_source().at(NORM_AUSSENTEMPERATUR_C);
     let rod_kw = unit.heating_rod.unwrap_or(Power::ZERO).kw();
     let deliverable = unit.electrical_nominal.kw() * cop + rod_kw;
@@ -589,27 +547,14 @@ fn check_the_physics(
     Ok(())
 }
 
-/// Say out loud which statutory regime each declaration produced.
+/// Log which statutory regime each declaration produced, once, at start-up: one
+/// line per controllable device and one for the roof.
 ///
-/// # Why this is a log line and not a check
-///
-/// Nothing here can be *wrong* in a way software can detect: a commissioning
-/// date is a fact off a Netzanschlussportal record, and a box has no way to
-/// verify one. What it can do is state the consequence in the words the
-/// paperwork uses, once, at start-up, where an installer is standing in front of
-/// it — because the consequence is not obvious from the date and it is expensive
-/// in both directions.
-///
-/// A roof commissioned in the window 01.01.2023–24.02.2025 is capped at
-/// **nothing** by § 100 Abs. 3b EEG, and a box that had been left on the default
-/// would curtail it at 60 % every sunny midday for the life of the installation.
-/// A heat pump commissioned in 2019 on the old reduced network fee is on
-/// `[A1 10.1]` until 31.12.2028, and treating it as a new SteuVE hands the
-/// network operator a share of its power it may not reduce *and* counts its
-/// consumption as netzwirksamer Leistungsbezug when it is ordinary load.
-///
-/// So: one line per controllable device, one for the roof, and the installer can
-/// read them against the folder in their hand.
+/// A box cannot verify a commissioning date, so it states the consequence for the
+/// installer to compare with the paperwork. A roof commissioned in the window
+/// 01.01.2023–24.02.2025 has no cap under § 100 Abs. 3b EEG. A heat pump from
+/// 2019 on the old reduced network fee is on `[A1 10.1]` until 31.12.2028, and as
+/// a new SteuVE it would be reduced wrongly.
 fn name_the_statutory_limits(household: &Household, today: time::Date) {
     use ems_core::prelude::Asset;
 
@@ -759,21 +704,14 @@ fn device_failsafe(site: &Site, id: &AssetId, now: time::OffsetDateTime) -> Powe
 
 /// The failsafe a Controllable System comes up holding.
 ///
-/// What the operator wrote wins over what the file says, because `[LPC-021]`
-/// makes this theirs to change and §2.15 of the implementation guide makes
-/// accepting the change mandatory. A box that came back from a power cut on its
-/// own configuration would have quietly undone it —
-/// `ATC_LPC_COM_PT_CSInit_003`, and a household restrained to the wrong number
-/// with nobody talking to it.
+/// What the operator wrote wins over what the file says: `[LPC-021]` makes this
+/// theirs to change and §2.15 of the implementation guide makes accepting the
+/// change mandatory. It has to survive a power cut
+/// (`ATC_LPC_COM_PT_CSInit_003`).
 ///
-/// **Public because it is the thing under test.** Two device-level conformance
-/// cases are questions about exactly this function: `CSInit_003` asks that an
-/// operator's write survives a power cut, and `CSInit_002` asks that a factory
-/// reset puts the declared defaults back — which here is the *fallback* arm,
-/// reached because [`crate::store::Store::factory_reset`] leaves no written
-/// value. `tests/conformance.rs` calls it rather than reimplementing the
-/// precedence, because a harness that decided the answer for itself would be
-/// testing the harness.
+/// A factory reset (`CSInit_002`) restores the declared defaults, because
+/// [`crate::store::Store::factory_reset`] leaves no written value. Public so that
+/// `tests/conformance.rs` tests this function and not a copy of the precedence.
 pub fn failsafe_in_force(
     kept: Option<&crate::store::Store>,
     configured: Power,
@@ -1244,17 +1182,13 @@ fn start_forwarding(
 
 /// Everything this daemon serves, assembled once.
 ///
-/// **One assembly, used by `main` and by the tests**, and that is the point
-/// rather than tidiness: a test that built its own router would be checking a
-/// second arrangement of the same parts, and the arrangement is where the
-/// security property lives. The gate is a layer over the whole thing, so a route
-/// added tomorrow is covered by a decision nobody has to remember to repeat
-/// ([`access::require_token`]).
+/// **One assembly, used by `main` and by the tests**, so the tests check the
+/// arrangement that is served. The credential gate is a layer over all of it and
+/// covers every new route ([`access::require_token`]).
 ///
-/// The shell's `/livez`, `/readyz` and `/metrics` are **not** here — they are
-/// added afterwards by `ems_service::Server` and stay open, because an
-/// orchestrator that needed a household's credential to restart a crashed box is
-/// one that would be given that credential far too widely.
+/// The shell's `/livez`, `/readyz` and `/metrics` are **not** here. They are added
+/// by `ems_service::Server` and stay open, so an orchestrator needs no household
+/// credential.
 pub fn surfaces(
     local: api::Local,
     s2: Option<s2::Surface>,
@@ -1652,18 +1586,13 @@ async fn start_planner(
         // Pricing runs without weather so metered receipts can still close.
     }
 
-    // The other half of the same seam, and it was written and never asked. A
-    // household on a **fixed** tariff legitimately has no `tariffd`: there is no
-    // day-ahead curve to optimise against, and shifting load for a spread the
-    // household is not charged is not a saving. A household with *neither* is a
-    // different thing — it plans against `fallback_ct_per_kwh`, which is a flat
-    // number, and a flat price makes the plan indifferent about *when* to act.
-    // That is the whole economic case for a planner, gone, with a box that looks
-    // from every screen exactly like one that is optimising.
+    // A household on a **fixed** tariff legitimately has no `tariffd`: there is no
+    // spread to shift load for. A household with *neither* plans against
+    // `fallback_ct_per_kwh`, a flat price that makes the plan indifferent about
+    // *when* to act, and no screen shows the difference.
     //
-    // A warning rather than a refusal, for the reason the fallback exists: the
-    // plan is still right about the roof, the battery and the § 14a ceiling, and
-    // a box that would not plan at all would be worse.
+    // A warning rather than a refusal: the plan is still right about the roof, the
+    // battery and the § 14a ceiling.
     if !fleet.has_prices() && settings.tariff.fixed_ct_per_kwh.is_none() {
         tracing::warn!(
             fallback_ct_per_kwh = settings.tariff.fallback_ct_per_kwh,

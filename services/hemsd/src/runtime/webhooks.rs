@@ -1,28 +1,21 @@
 //! Events out: the box tells the systems a household names what it told the
 //! household.
 //!
-//! The box speaks first to people (`push`); a household's automation and its
-//! installer are the other listeners, and they want the fact with its numbers,
-//! not a sentence. So the push detector's events leave by a second door as
-//! well: **CloudEvents 1.0**, structured JSON, signed per **Standard Webhooks**
-//! with a secret the box issues per subscription — the wire the fleet already
-//! speaks, and one Home Assistant, Node-RED and every webhook library read.
+//! The push detector's events also leave as **CloudEvents 1.0**, structured JSON,
+//! signed per **Standard Webhooks** with a secret the box issues per
+//! subscription.
 //!
-//! # What it promises
-//!
-//! - **At least once, with a stable id.** A delivery not answered `2xx` is
-//!   tried again with growing gaps for 24 hours, then dropped and logged. The
-//!   id is the CloudEvent's and the `webhook-id`, so a receiver de-duplicates.
-//!   What is owed is kept in the subscription's own row, so a restart owes it
-//!   still.
-//! - **Nothing blocks the control loop.** Deliveries run on their own task,
-//!   each bounded in time. Only the HTTP status is used.
+//! - **At least once, with a stable id.** A delivery not answered `2xx` is tried
+//!   again with growing gaps for 24 hours, then dropped and logged. The
+//!   CloudEvent's id is the `webhook-id`, so a receiver can de-duplicate. What is
+//!   owed is kept in the subscription's row and survives a restart.
+//! - **Nothing blocks the control loop.** Deliveries run on their own task, each
+//!   bounded in time. Only the HTTP status is used.
 //! - **Only where the household pointed it.** A private address over `http` or
-//!   `https`; a public one over `https` only and only when the household said
-//!   so in words; never loopback, link-local, unspecified or multicast — checked
-//!   when the subscription is made **and** when each delivery resolves, so a
-//!   name that later resolves somewhere else is refused then. No redirect is
-//!   followed.
+//!   `https`; a public one over `https` only and only with the household's
+//!   explicit consent; never loopback, link-local, unspecified or multicast. This
+//!   is checked at subscription **and** when each delivery resolves. No redirect
+//!   is followed.
 
 use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};

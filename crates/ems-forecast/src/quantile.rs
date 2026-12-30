@@ -106,19 +106,10 @@ pub struct Forecast {
 impl Forecast {
     /// The band for one slot.
     ///
-    /// # It is a jump, not a scan
-    ///
-    /// `slots` is in order and a slot is a fixed step, so the position of any
-    /// slot is arithmetic: how far it is from the first one. That matters
-    /// because this is not an occasional lookup — the planner asks it for every
-    /// slot of the horizon, in three constraint builders, once per future, on
-    /// both the mixed-integer solve and the dual pass. A linear scan made that
-    /// quadratic in the horizon for a value that could be indexed.
-    ///
-    /// The result is still checked against the entry it lands on rather than
-    /// trusted, so a forecast whose slots are *not* contiguous — one merged from
-    /// two sources, one with a gap — gives the right answer or `None`, never a
-    /// neighbour's band.
+    /// Slots are in order and a fixed step apart, so the position is computed,
+    /// not searched: the planner asks for every slot of the horizon many times
+    /// per solve. The entry found is checked, and a forecast with gaps falls
+    /// back to a scan, so the answer is the right band or `None`.
     #[must_use]
     pub fn at(&self, slot: Slot) -> Option<Band> {
         let first = self.slots.first()?.0;

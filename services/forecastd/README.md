@@ -5,7 +5,8 @@ The fleet's weather service: quarter-hourly irradiance and temperature by locati
 | Endpoint | Result |
 |---|---|
 | `GET /v1/weather/{location}` | irradiance and temperature, quarter-hourly |
-| `GET /v1/production/{location}?kwp=9.8` | the *geometric* model applied to a nameplate — a starting point, not a forecast |
+| `GET /v1/production/{location}?kwp=9.8` | the geometric model applied to a nameplate, without any roof's learned correction |
+| `/mcp` | locations, weather and modelled production for an agent, when `[mcp]` is enabled |
 | `GET /livez`, `/readyz`, `/version`, `/metrics` | health, build and metrics, on `[service].operations` when set |
 
 Readiness measures coverage of the requested horizon. Configure upstream locations and polling in [forecastd.example.toml](forecastd.example.toml). [Fleet services guide](https://hupe1980.github.io/ems/docs/services/)

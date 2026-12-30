@@ -1,69 +1,22 @@
-//! Being a Resource Manager, not only describing one.
+//! A Resource Manager's session with a Customer Energy Manager (CEM).
 //!
-//! [`describe`](crate::describe) says what a household's devices *are* in S2's
-//! vocabulary. This is the other half: the conversation a Customer Energy
-//! Manager actually has with one of them — the handshake, the control type it
-//! chooses, the statuses it is owed while the connection is up, and the
-//! instructions it sends back.
+//! [`describe`](crate::describe) says what a device is in S2's vocabulary; this
+//! module holds the conversation about it. The protocol itself (handshake,
+//! `ReceptionStatus`, timeouts, validation: `S2-RMD-001`, `S2-FRBC-003`,
+//! `S2-STATE-001` …) is [`s2_kit::session::RmSession`]'s. What stays here is what
+//! the household knows: which description it offers, what an instruction means in
+//! its units, when a scheduled one is due, and what the device is doing.
 //!
-//! S2's whole argument is that a device that says what it can do can be planned
-//! by software that has never heard of it. A device that says so and then ignores
-//! the answer has made the argument and declined the consequence.
-//!
-//! # The protocol is s2-kit's; the household is this crate's
-//!
-//! The handshake, the version agreement, every `ReceptionStatus` both ways, the
-//! acknowledgement timeouts, duplicate identifiers, schema validation, and the
-//! refusal of a control type or an actuator this resource never offered are
-//! [`s2_kit::session::RmSession`]'s, which implements S2 Connect's state table and
-//! the S2 JSON rules (`S2-RMD-001`, `S2-FRBC-003`, `S2-STATE-001` …) once for every
-//! Resource Manager. What stays here is what only a household knows: which
-//! description it offers, what an instruction means in its own units, when a
-//! scheduled instruction is due, and what it is actually doing.
-//!
-//! # Sans-I/O, like everything else that decides
-//!
-//! No socket, no clock, no task. Messages in, messages out, and `now` is a
-//! parameter — the same contract [`ems_drv`] holds a protocol driver to, for
-//! the same reason: a handshake, a rejected instruction and a CEM that selects a
-//! control type nobody offered are all unit tests rather than a WebSocket and a
-//! sleep. `s2_kit::io` (`Driver`, `WebSocket`, feature `tokio`) is the async
-//! transport for anyone who wants one; `hemsd` owns the socket and hands the
-//! bytes here.
-//!
-//! [`ems_drv`]: https://docs.rs/ems-drv
-//!
-//! # One session is one resource
-//!
-//! S2 puts one Resource Manager on one connection: `ResourceManagerDetails`
-//! identifies a single resource and the CEM selects a single control type for
-//! it. A household is therefore several sessions rather than one multiplexed
-//! one, and [`crate::describe_site`] is what produces their offers. Doing it the
-//! other way — one connection carrying the whole house — would need a resource
-//! identifier on every message that S2 does not have.
-//!
-//! # What the RM owes, and what it may refuse
-//!
-//! Every message except a `ReceptionStatus` is answered with one, and the answer
-//! is not a formality: `INVALID_CONTENT` is how a Resource Manager says *that
-//! actuator is not mine* to a manager that has confused two devices, and a
-//! session that answered `OK` to everything would let a CEM believe it was
-//! driving something.
-//!
-//! An **instruction is answered twice** — a `ReceptionStatus` for the message
-//! and an [`InstructionStatusUpdate`](s2_kit::types::common::InstructionStatusUpdate) for the decision — because they are
-//! different questions. "I read it" is about the wire; "I will do it" is about
-//! the household, and a hot-water tank that has just been told to heat while its
-//! own thermostat holds it off has received the message perfectly and is not
-//! going to carry it out.
-//!
-//! # What this deliberately does not do
-//!
-//! It does not *obey*. A decoded instruction becomes a [`SessionEvent`],
-//! and what happens to it is the arbiter's decision: a CEM is one more voice with an
-//! opinion about a device, and it ranks below the guard exactly as the planner
-//! does. An S2 session that wrote setpoints straight to hardware would be a
-//! second control plane with no § 14a precedence in it.
+//! * **Sans-I/O.** Messages in, messages out, and `now` is a parameter. `hemsd`
+//!   owns the socket.
+//! * **One session is one resource.** S2 has no resource identifier on its
+//!   messages, so a household is several sessions; [`crate::describe_site`]
+//!   describes their resources.
+//! * **An instruction is answered twice**: a `ReceptionStatus` for the message,
+//!   and an [`InstructionStatusUpdate`](s2_kit::types::common::InstructionStatusUpdate)
+//!   for the decision.
+//! * **It does not obey.** A decoded instruction becomes a [`SessionEvent`]. The
+//!   arbiter decides what happens to it, and the CEM ranks below the guard.
 
 use ems_core::prelude::{AssetId, Power};
 use ems_device::sg_ready::SgReadyState;

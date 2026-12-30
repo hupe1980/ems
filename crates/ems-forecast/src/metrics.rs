@@ -1,51 +1,20 @@
 //! Was the forecast any good?
 //!
-//! A forecast nobody scores drifts, and the first sign is usually a household
-//! wondering why its battery is empty every evening. These are the three numbers
-//! worth tracking, computed the same way every time so they can be compared
-//! across releases:
+//! * **pinball loss** — the proper score for a quantile. Lower is better.
+//! * **coverage** — how often the truth landed inside the band. A 10-90 band
+//!   should contain the outcome 80 % of the time.
+//! * **bias** — the mean signed error, `actual − forecast`.
+//! * **CRPS** — the continuous ranked probability score, here a three-node
+//!   quadrature of the pinball loss: about 0,89 of the analytic value on a
+//!   normal. Compare it only with itself; see [`band_crps`].
 //!
-//! * **pinball loss** — the proper score for a quantile. Lower is better, and
-//!   unlike an absolute error it punishes over- and under-forecasting
-//!   differently, which is right: running out of battery is not the same kind of
-//!   mistake as leaving some unused.
-//! * **coverage** — how often the truth actually landed inside the band. A 10-90
-//!   band should contain the outcome 80 % of the time; a band that contains it
-//!   99 % of the time is uselessly wide, and one that manages 40 % is lying.
-//! * **bias** — the mean signed error, which says whether the model is
-//!   systematically optimistic.
-//! * **CRPS** — the continuous ranked probability score, the number the
-//!   forecasting literature compares models on. It is the pinball loss
-//!   integrated over every quantile level; this band has three, so the integral
-//!   is their mean, doubled. **That is a three-node quadrature and it is biased
-//!   low** — see [`band_crps`] for by how much, and for why a CRPS from this
-//!   crate is comparable with itself and not with one from a paper.
+//! # What is not scored
 //!
-//! # What is not scored, and why leaving it in was worse than a bug
-//!
-//! A photovoltaic forecast of nothing, against an outcome of nothing, is not a
-//! forecast that came true. It is midnight.
-//!
-//! Two thirds of a January day are dark. Scoring all ninety-six quarter hours
-//! puts sixty-four pairs of `0 [0 … 0]` against `0` into the denominator, every
-//! one of them trivially *inside* its own band and trivially zero-loss, and the
-//! result is a coverage figure that cannot fall below 67 % however wrong the
-//! forecast is, and a CRPS diluted by a factor of three. It reads like a
-//! measurement and it is arithmetic about the night.
-//!
-//! That is not hypothetical: this crate's own reference days reported a
-//! production band covering 93 % of outcomes against the 80 % it promises, a
-//! backlog item was opened to make the band narrower, and a design document
-//! recorded it as a blocker for the scenario planner. Once the dark slots come
-//! out, the same day covers **80 %** — the band was right all along, and the
-//! number that said otherwise was measuring how long the night is.
-//!
-//! So [`Calibration::score`] skips a pair where the band's own top and the
-//! outcome are both zero, and counts what it skipped
-//! ([`Calibration::skipped`]). No threshold and no special case for solar: the
-//! test is "did either side of this comparison contain a quantity", and for a
-//! quantity that is never zero — a household's load — it removes nothing at
-//! all, which is the property that makes it safe to apply to every forecast.
+//! [`Calibration::score`] skips a pair where the band's own top and the outcome are
+//! both zero, and counts it in [`Calibration::skipped`]. Two thirds of a January
+//! day are dark, and scoring those slots would keep a photovoltaic forecast's
+//! coverage above 67 % however wrong it is. A quantity that is never zero, such as
+//! a household's load, loses nothing.
 
 use crate::quantile::Band;
 
@@ -81,35 +50,16 @@ pub fn band_pinball(band: Band, actual: f64) -> f64 {
         / 3.0
 }
 
-/// The continuous ranked probability score of a band against one outcome.
+/// The continuous ranked probability score of a band against one outcome, in the
+/// unit of the quantity.
 ///
-/// `CRPS = 2 ∫₀¹ QL_q dq`, approximated by the mean of the quantile losses
-/// actually held.
+/// `CRPS = 2 ∫₀¹ QL_q dq`, approximated by the mean of the three quantile losses.
+/// For a band collapsed to a point it is exactly the absolute error.
 ///
-/// It is in the unit of the quantity, and a deterministic forecast's
-/// CRPS is exactly its absolute error — because the three levels average to
-/// 0,5, so a band collapsed to a point gives `2 · |e| · 0,5`. That is the
-/// property that makes it the right score to put a band beside a point
-/// forecast, and it holds under any symmetric weighting of the three.
-///
-/// It is **not** comparable with a published CRPS. A
-/// published one is computed analytically or over a dense grid — the energy
-/// competitions use ninety-nine levels — and three equally weighted nodes at
-/// 0,1, 0,5 and 0,9 are a *coarse quadrature that under-states the integral*.
-/// Measured against the analytic CRPS of a calibrated standard normal, this
-/// returns **0,50 against 0,56 — about 11 % low**. The claim is withdrawn
-/// rather than the estimator changed, for a reason that is the whole of
-/// [`crate::residual`]'s argument: the weighting that would make the three
-/// nodes unbiased is `0,261 / 0,477 / 0,261`, and 0,261 is a constant *fitted
-/// to a normal*. A roof's residual is not normal — it has a hard ceiling at the
-/// clear sky and a long tail down — so correcting the bias with that
-/// number would import exactly the distributional assumption this crate removed
-/// from the band itself.
-///
-/// So it is a score to compare with **itself**: across days, across households,
-/// across two candidate models on the same band. That is what
-/// [`Calibration::merge`] and the fleet view actually do with it, and no
-/// caller anywhere puts it beside a figure from a paper.
+/// It is **not** comparable with a published CRPS, which is analytic or uses a
+/// dense grid: for a calibrated standard normal this returns 0,50 against 0,56,
+/// about 11 % low. The nodes are not re-weighted to remove that, because unbiased
+/// weights would assume a normal residual, and a roof's is not normal.
 #[must_use]
 pub fn band_crps(band: Band, actual: f64) -> f64 {
     2.0 * band_pinball(band, actual)
@@ -119,8 +69,7 @@ pub fn band_crps(band: Band, actual: f64) -> f64 {
 ///
 /// It does not when the band's own top and the outcome are both zero: nothing
 /// was forecast, nothing happened, and no band could have been wrong. See the
-/// module note for what counting those instead did to this project's own
-/// numbers.
+/// module note.
 #[must_use]
 pub fn is_informative(band: Band, actual: f64) -> bool {
     band.p90 > 0.0 || actual > 0.0
@@ -137,22 +86,10 @@ pub const CALIBRATION_DAYS: usize = 20;
 
 /// How a forecast performed over a set of outcomes.
 ///
-/// # Two counts, and only one of them is a sample size
-///
-/// [`Calibration::samples`] is how many quarter hours were scored.
-/// [`Calibration::episodes`] is how many **days** they came from, and it is the
-/// one [`Calibration::is_well_calibrated`] reads.
-///
-/// Forecast error is correlated across a day — a front arrives three hours late
-/// and every slot from lunchtime on is wrong in the same direction — so ninety-
-/// six slots of one Tuesday are not ninety-six samples. They are close to *one*.
-/// A day therefore lands mostly inside its own band or mostly outside it, and a
-/// coverage figure computed from one day says almost nothing: it is a coin toss
-/// reported to three significant figures.
-///
-/// Counting quarter hours is the mistake that hides itself, because it makes the
-/// number look precise exactly when it is least trustworthy. So the type carries
-/// both, and the calibration verdict is spelled in days.
+/// [`Calibration::samples`] counts quarter hours, [`Calibration::episodes`] counts
+/// the **days** they came from. Forecast error is correlated across a day, so the
+/// slots of one day are close to one sample, and
+/// [`Calibration::is_well_calibrated`] reads the days.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Calibration {
@@ -182,10 +119,9 @@ pub struct Calibration {
     pub mae: f64,
     /// Mean continuous ranked probability score, in the unit of the quantity.
     ///
-    /// The one number to compare a probabilistic forecast against a published
-    /// benchmark, and the one to watch across releases: it moves when either
-    /// the median or the width gets worse, where [`Calibration::mae`] only sees
-    /// the median and [`Calibration::coverage`] only sees the width.
+    /// It moves when either the median or the width gets worse, where
+    /// [`Calibration::mae`] sees only the median. It is not comparable with a
+    /// published benchmark; see [`band_crps`].
     pub crps: f64,
 }
 

@@ -1,37 +1,20 @@
 //! What somebody else's model says the sky will do.
 //!
-//! [`crate::solar`] computes what an array would produce under a **clear** sky
-//! from geometry alone, and [`crate::residual`] corrects that with what this
-//! roof has actually been delivering. Between them sits the one thing neither
-//! can know: whether tomorrow is cloudy.
+//! A parser for Open-Meteo, which publishes ICON-D2, the German weather service's
+//! 2 km model, at quarter-hour resolution over central Europe: a `&str` in, a
+//! series of irradiance and temperature out. The fetching is `forecastd`'s.
 //!
-//! Open-Meteo publishes ICON-D2 — the German weather service's own 2 km model —
-//! free, without a key, at quarter-hour resolution over central Europe. This is
-//! the parser for it: a `&str` in, a series of irradiance and temperature out,
-//! no socket, no clock. The fetching is `forecastd`'s.
+//! # Ask for `timeformat=unixtime`
 //!
-//! # Ask for `timeformat=unixtime`, and refuse anything else
-//!
-//! Open-Meteo's default time format is `2026-06-21T13:00` — a local wall-clock
-//! string with **no offset**, in the timezone the query asked for. Parsing that
-//! correctly means knowing which timezone was asked for, and getting it wrong is
-//! invisible for ten months of the year and an hour out for the other two. It is
-//! the same trap `metering`'s DST calendar exists to close, arriving from
-//! outside.
-//!
-//! So this parser reads **integers** and nothing else, and a body that carries
-//! strings is refused rather than guessed at. The request is one query parameter
-//! longer and a whole class of error stops existing.
+//! Open-Meteo's default is a local wall-clock string with **no offset**, which is
+//! ambiguous without the queried timezone. This parser reads integers only and
+//! refuses a body that carries strings.
 //!
 //! # Quarter hours where the model has them, held where it does not
 //!
-//! `minutely_15` is ICON-D2's own grid and matches the planner's exactly.
-//! `hourly` is the fallback — for a longer horizon, or a model that has no
-//! quarter hours — and one hourly value becomes four identical quarter hours
-//! rather than four interpolated ones. Interpolating would invent a sunrise that
-//! climbs smoothly through the hour it is published for; holding says what the
-//! number actually is, which is an average over that hour, and it is the same
-//! zero-order hold the planner already assumes about every other input it has.
+//! `minutely_15` matches the planner's grid. `hourly` is the fallback, and one
+//! hourly value becomes four identical quarter hours: the published number is an
+//! average over that hour, and interpolating would invent a shape.
 
 use crate::solar::Sunlight;
 use ems_core::prelude::{Horizon, Slot};
@@ -212,15 +195,10 @@ impl WeatherSeries {
     /// The same, laid out over a horizon rather than over the run's own slots.
     ///
     /// `Problem::outdoor_at` indexes the vector by slot **number**, so a series
-    /// that starts an hour before the horizon — which every three-hourly model
-    /// run does, most of the time — would put four in the wrong place and every
-    /// one after it an hour out. Realigning here is the only place that knows
-    /// both.
+    /// that starts before the horizon must be realigned.
     ///
-    /// A slot past the end of the run takes the last temperature there is. That
-    /// is a real approximation and the honest one available: a horizon runs two
-    /// days, ICON-D2 runs less far, and the alternative — zero — is a planner
-    /// that pre-heats for a night at −273 °C.
+    /// A slot past the end of the run takes the last temperature there is,
+    /// because the horizon is longer than ICON-D2's run.
     #[must_use]
     pub fn outdoor_c_over(&self, horizon: Horizon) -> Vec<f64> {
         let by_slot: std::collections::BTreeMap<Slot, f64> = self
@@ -643,30 +621,14 @@ mod modelled_production_tests {
         crate::PvPlant::single(array.kwp_dc(), array.ac_nominal(), 0.0, 180.0).unwrap()
     }
 
-    /// **The path a box on a wall runs, scored rather than merely exercised.**
+    /// The path a box on a wall runs: a global horizontal irradiance transposed
+    /// onto this roof by `modelled_production`. The reference days take the other
+    /// path, `clear_sky_power` scaled by a cloud fraction.
     ///
-    /// `modelled_production` is what a real household's plan is built on — a
-    /// global horizontal irradiance from `forecastd`, transposed onto this roof
-    /// — and every reference day takes the *other* path, `clear_sky_power`
-    /// scaled by a cloud fraction. `planned_house.rs` runs this one with a
-    /// synthetic bell whose own comment says "the planner does not need it to
-    /// be right".
-    ///
-    /// The bound is physical rather than a fitted number. Whatever the sky is
-    /// doing, a module cannot convert more than the light that reaches its
-    /// plane, and its plane cannot receive more than the beam-transposed global
-    /// value plus the sky and the ground — which, for the *overcast* case where
-    /// there is no beam to transpose, is very close to the global value itself.
-    ///
-    /// The reference is **this same array laid flat** rather than a
-    /// direct-current quantity, so what the ratio measures is the transposition
-    /// and only that. A flat plane sees exactly the global horizontal value —
-    /// every transposition collapses to it at a tilt of zero — so the comparison is the roof's
-    /// pitch against no pitch, with the same cell temperature, the same system
-    /// losses and the same inverter on both sides. Reading it off a
-    /// direct-current reference made it a test of the transposition *and* the
-    /// inverter at once, which is how adding an inverter broke a test
-    /// about the sky.
+    /// The bound is physical: an overcast sky has almost no beam to transpose, so
+    /// the tilted plane receives about the global value. The reference is **this
+    /// same array laid flat**, so cell temperature, system losses and inverter are
+    /// the same on both sides and the ratio measures the transposition only.
     #[test]
     fn an_overcast_winter_day_does_not_out_produce_the_light_that_fell_on_it() {
         let array = array();
@@ -677,8 +639,7 @@ mod modelled_production_tests {
         // Under a solid overcast there is almost no beam to project, so the
         // plane is worth about what the horizontal is worth: the sky-view
         // fraction of the diffuse (0,91 at 35°), less what Perez takes off for a
-        // horizon darker than the zenith, plus a little off the ground. The
-        // constant this replaced put it at **2,7 times**.
+        // horizon darker than the zenith, plus a little off the ground.
         let ratio = modelled / horizontal;
         assert!(
             (0.75..1.10).contains(&ratio),

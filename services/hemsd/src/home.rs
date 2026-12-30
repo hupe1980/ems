@@ -1,26 +1,20 @@
 //! The household page's one view of the box.
 //!
-//! The box already knows what a household wants to know — what each device is
-//! doing, why, what the network operator has asked of the house, what tonight
-//! will cost — and every one of those facts is scattered over `/v1/status`, the
-//! plan and the day report. [`Home`] puts them in the shape a person reads them
-//! in, and it is built by pure functions so that the running box and
-//! `hemsd demo` produce the *same* view from the same kind of input.
+//! [`Home`] gathers what each device is doing and why, what the network operator
+//! has asked of the house and what the hours ahead will cost. It is built by pure
+//! functions, so the running box and `hemsd demo` produce the *same* view from
+//! the same kind of input.
 //!
 //! # Explanations are keys, not prose
 //!
 //! Every setpoint carries a [`Reason`] (`Setpoint::new(value, reason)` is the only
-//! constructor), so "why" is never invented: it is that reason, rendered. The box
-//! sends a key and its parameters — `plan.charge` with `price_ct = 15` — and the
-//! page owns the sentence in German and English. Two consequences, both
-//! deliberate: the wording can be improved without touching the control stack,
-//! and a reason the page has no sentence for fails a test rather than showing a
-//! household an identifier ([`ALL_KEYS`] is held against the page's templates).
+//! constructor). The box sends a key and its parameters, such as `plan.charge`
+//! with `price_ct = 15`, and the page owns the sentence in German and English. A
+//! test holds [`ALL_KEYS`] against the page's templates, so no reason lacks a
+//! sentence.
 //!
-//! # Nothing here decides anything
-//!
-//! A view. The only judgement in the module is [`judge_car_price`], and it asks the
-//! planner's own session model rather than a second heuristic.
+//! Nothing here decides anything. The only judgement is [`judge_car_price`], which
+//! asks the planner's own session model.
 
 use std::collections::BTreeMap;
 

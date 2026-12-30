@@ -1,27 +1,18 @@
 //! How a price travels, when the `serde` feature is on.
 //!
-//! Every [`rust_decimal::Decimal`] in this workspace is written as the exact
-//! decimal string its `Display` produces — `"12.345"` — and read back as a
-//! string. Two things follow, and both matter for a quantity that ends up on an
-//! invoice or in a Nachweis.
+//! Every [`rust_decimal::Decimal`] is written as its exact decimal string,
+//! `"12.345"`, and read back as a string. A JSON **number** is a type error, so
+//! nothing passes through `f64`. Formats that do not describe themselves
+//! (postcard, bincode, MessagePack) can read it too, which `Decimal`'s own impl
+//! with `deserialize_any` does not allow.
 //!
-//! A JSON **number** is a type error rather than a silent trip through `f64`,
-//! so a producer that writes `0.30000000000000004` is refused instead of
-//! rounded. And a format with no self-describing wire — postcard, bincode,
-//! MessagePack, which is what an embedded store speaks — can read it at all:
-//! the inherited `Decimal` impl asks `deserialize_any`, and that is the one
-//! question those formats cannot answer.
-//!
-//! Every field states this for itself with
-//! `serde(with = "rust_decimal::serde::str")`, rather than relying on
-//! `rust_decimal`'s `serde-str` feature. Cargo features are global to a build
-//! graph: switching the default impl here would change how every `Decimal`
-//! deserialises in a crate that never named `ems-tariff`, and a feature any
-//! *other* crate sets would decide how these quantities travel.
+//! Every field says so itself with `serde(with = "rust_decimal::serde::str")`.
+//! `rust_decimal`'s `serde-str` feature is not used: Cargo features are global to
+//! a build graph, so it would change other crates' `Decimal`s.
 //! `cargo xtask check-wire` fails the build when a field forgets.
 //!
-//! [`rust_decimal::serde::str`] and `str_option` cover a field. A map *value*
-//! is not a field, so it gets [`decimal_map`] below.
+//! [`rust_decimal::serde::str`] and `str_option` cover a field; [`decimal_map`]
+//! covers a map *value*.
 
 #![cfg(feature = "serde")]
 
@@ -130,19 +121,9 @@ mod tests {
 
 #[cfg(test)]
 mod carbon_wire {
-    /// The carbon curve is a `BTreeMap<Slot, f64>`, and a map **key** is the one
-    /// shape this workspace has already been caught by.
-    ///
-    /// The learned-model store's defect was exactly this: a `BTreeMap<(DayType, u32), _>` is
-    /// something JSON cannot express as a key, so the derive compiled, every
-    /// other format accepted it, and the one a box actually stores in failed at
-    /// run time with no symptom but a model that never improved.
-    ///
-    /// `Slot` serialises as a single scalar, so it *is* a valid key — and the
-    /// value is an `f64` rather than a `Decimal`, deliberately: grams per
-    /// kilowatt-hour is a physical estimate nobody is billed on, and P3 puts the
-    /// exact arithmetic where money and a Nachweis are. This asserts both halves
-    /// rather than trusting that the derive compiling means anything.
+    /// JSON accepts only scalar map **keys**, and a derive that compiles does not
+    /// prove that a key is one. `Slot` serialises as a single scalar, so the
+    /// carbon curve, a `BTreeMap<Slot, f64>`, has to survive the round trip.
     #[test]
     fn a_tariff_with_a_carbon_curve_survives_json() {
         use ems_core::prelude::Slot;

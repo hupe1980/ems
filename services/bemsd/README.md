@@ -1,8 +1,8 @@
 # bemsd
 
-Building energy management on a shared grid connection, shown on synthetic data. bemsd replays what a building operator needs to check when charging stations, heating and an energy-sharing community draw on one connection: whether a requested reduction was delivered, how much capacity heating keeps, and how a community's generation is allocated.
+Building energy management on a shared grid connection, shown on synthetic data. bemsd shows whether a requested charging reduction was delivered, how much capacity heating keeps, and how an energy-sharing community's generation is allocated.
 
-bemsd is a demonstration on loopback: its replays are read-only, and the building day commands simulated devices only.
+It is a demonstration on loopback: its replays are read-only, and the building day commands simulated devices only.
 
 ```sh
 cargo run -p bemsd -- building                     # a Mietshaus under a § 14a instruction

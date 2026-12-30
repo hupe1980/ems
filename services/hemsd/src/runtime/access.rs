@@ -1,47 +1,23 @@
 //! Who may ask this box anything.
 //!
-//! The box holds a household's own electricity: `/v1/status` says what every
-//! device is doing right now, `/v1/series` is the Data Act's local API over the
-//! one-second history, `/v1/overrides` decides what the arbiter wants, and
-//! `/s2/{asset}` lets an external energy manager drive the house. Every one of
-//! them authenticates its caller through `ems_service::auth`, the same model
-//! the fleet daemons use.
+//! Status, the one-second history, the overrides and `/s2/{asset}` all expose or
+//! steer a household. Each authenticates its caller through `ems_service::auth`,
+//! the model the fleet daemons use; the token resolves to the household's own
+//! `ems_service::auth::Authority`, `box_at(site)`.
 //!
 //! # A token the box issues itself
 //!
-//! Not a setting with a default, which is the shape that ships insecure: a
-//! default token is a published token, and a box that *refused to start* without
-//! one would be a box an installer works around by inventing a weak one. So the
-//! box generates its own on first start, from the operating system's entropy,
-//! and keeps it in its own store beside the EEBUS key — for the same reason the
-//! SKI lives there (`runtime::ship`): an installer reads it off a screen once,
-//! and a value that changed on every boot would make that a step they had to
-//! repeat.
+//! There is no default token, because a default token is a published one. The box
+//! generates its own on first start from the operating system's entropy, keeps it
+//! in its store beside the EEBUS key and prints it at start-up next to the SKI.
+//! With no store the token is fresh every run. `[api] token` provisions one
+//! instead; then nothing is generated or stored.
 //!
-//! It is printed at start-up next to the SKI, which is the other credential a
-//! commissioning visit has to carry away.
+//! # What stays open
 //!
-//! **A box with no store cannot keep one**, and then the token is fresh every
-//! run and says so. That is honest rather than convenient: `store_path = None`
-//! is the demonstration mode, and a demonstration whose credential survived a
-//! restart would be keeping state it has been told not to keep.
-//!
-//! A deployment that provisions credentials of its own sets `[api] token`
-//! instead, and then nothing is generated and nothing is stored.
-//!
-//! # What it is not
-//!
-//! It is **not** a second authorisation model. The token resolves to the same
-//! `ems_service::auth::Authority` a fleet service would issue — `box_at(site)`,
-//! the household's own — so the capability names, the attenuation rules and the
-//! constant-time comparison are the workspace's one implementation rather than a
-//! second opinion written for the edge.
-//!
-//! Nor does it protect the **health surface**. `/livez`, `/readyz` and
-//! `/metrics` stay open, because an orchestrator that has to hold a household's
-//! credential in order to restart a crashed box is an orchestrator that will be
-//! given one too widely. They carry no household data — that is the property
-//! that makes it safe, and it is `ems_service`'s to keep.
+//! `/livez`, `/readyz` and `/metrics` need no credential, so an orchestrator can
+//! restart a box without holding a household's token. They carry no household
+//! data.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -54,15 +30,10 @@ use crate::store::Store;
 
 /// What a connected energy manager may do with the credential the box issued it.
 ///
-/// The household's own set **less the Data Act export**: an aggregator drives
-/// devices, and Article 4 of Regulation (EU) 2023/2854 is a right of the *user*
-/// rather than of whoever the user has asked to optimise for them. A manager
-/// that could take the one-second series could reconstruct when the household
-/// showered, cooked and went away.
-///
-/// Narrowing it further — to the S2 routes alone — wants a capability of its own
-/// (`hems.flex.drive`) rather than a special case here; `Capabilities` attenuate
-/// by containment, so that is a new pattern rather than a new mechanism.
+/// The household's own set **less the Data Act export**: Article 4 of Regulation
+/// (EU) 2023/2854 is a right of the *user*, not of whoever optimises for them,
+/// and the one-second series shows when the household showered, cooked and went
+/// away.
 fn manager_capabilities() -> Capabilities {
     Capabilities::of(ems_service::auth::ALL_CAPABILITIES.iter().copied())
         .attenuate(&Capabilities::of([
@@ -410,16 +381,11 @@ impl LocalAccess {
 
 /// Refuse any request that does not carry this box's own token.
 ///
-/// **One layer over the whole router, not a check in each handler**, and that is
-/// the shape rather than the convenience. `obsd` served its fleet summary — which
-/// names every household that failed to respect a network operator's reduction —
-/// to any valid credential, because four call sites each spelled the test
-/// themselves and one spelled it wrong. A route added to this box
-/// tomorrow cannot forget a layer it never had to remember.
+/// **One layer over the whole router, not a check in each handler**, so a new
+/// route cannot forget it.
 ///
-/// Every failure is one status. Which it was — no header, a malformed one, a
-/// token nobody issued — is an operational fact for whoever runs the box, and a
-/// probing aid for anybody else.
+/// Every failure is one status. Whether the header was missing, malformed or
+/// unknown would help somebody probing the box.
 ///
 /// # Errors
 /// [`axum::http::StatusCode::UNAUTHORIZED`] when the request carries no
@@ -469,17 +435,13 @@ pub async fn require_token(
     if !authority.may_read(&site) {
         return Err(axum::http::StatusCode::UNAUTHORIZED);
     }
-    // The Data Act export is the household's own, not its manager's: Article 4
-    // of Regulation (EU) 2023/2854 is a right of the *user*, and the one-second
-    // series says when they showered, cooked and went away. It is the one
-    // capability a manager's credential does not carry, and this is where the
-    // difference is enforced rather than merely granted.
+    // The Data Act export is the household's own, not its manager's: Article 4 of
+    // Regulation (EU) 2023/2854 is a right of the *user*.
     //
-    // The same line holds for the household's own **decisions** about its box:
-    // which control box it obeys, which managers hold a credential, and what the
-    // car should reach by when. A manager that could approve a Steuerbox could
-    // put a device of its own in the network operator's place; one that could
-    // forget the household's could stop the box following § 14a; one that could
+    // The same holds for the household's **decisions** about its box: which control
+    // box it obeys, which managers hold a credential, and what the car should reach
+    // by when. A manager that could approve or forget a Steuerbox could take the
+    // network operator's place or stop the box following § 14a; one that could
     // connect managers could mint credentials. A manager drives over S2.
     let path = request.uri().path();
     if is_household_only(path) && !authority.may_read_everything(&site) {

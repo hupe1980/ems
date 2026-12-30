@@ -30,18 +30,11 @@ pub const EVIDENCE_RETENTION: time::Duration = time::Duration::days(2 * 365);
 
 /// The bounds an "unbounded" window is asked for as.
 ///
-/// `None` on either side of a window means *no bound*, which is what a Data Act
-/// export asks for — and the way that reaches SQL matters. The obvious spelling,
-/// `$2::timestamptz IS NULL OR slot_start >= $2`, plans as an `Index Cond` only
-/// while the planner can see the value; under a **generic** plan, which is what
-/// a prepared statement gets after five executions, the range collapses into a
-/// `Filter` and a one-day question reads a household's whole two years.
-///
-/// Sentinels keep the comparison a comparison. They are the store's to invent
-/// and never a caller's: expecting a caller to pass a far-future instant is how
-/// an export comes back empty on a leap of arithmetic nobody notices. Both sit
-/// comfortably inside PostgreSQL's `timestamptz` range (4713 BC to 294276 AD),
-/// so neither is an overflow waiting for a birthday.
+/// `None` on either side of a window means *no bound*. Spelling that as
+/// `$2::timestamptz IS NULL OR slot_start >= $2` would, under a **generic**
+/// plan, turn the `Index Cond` into a `Filter` and read a household's whole
+/// record. Sentinels keep it a plain comparison. Both lie inside PostgreSQL's
+/// `timestamptz` range (4713 BC to 294276 AD).
 const BEGINNING: OffsetDateTime = time::macros::datetime!(0001-01-01 00:00:00 UTC);
 /// The upper one. See [`BEGINNING`].
 const FOREVER: OffsetDateTime = time::macros::datetime!(9999-12-31 23:59:59 UTC);
@@ -576,10 +569,8 @@ impl Store {
     /// Every control event of `site` in `[from, to)` by the instant it was
     /// received, oldest first, with its compliance trace re-attached.
     ///
-    /// This is what a Nachweis `[A1 7.2]` and a Data Act export are built from,
-    /// and it is the only way an event leaves the store — so the record a network
-    /// operator is shown is the record that was written, reconstructed through
-    /// `serde` rather than reassembled field by field.
+    /// A Nachweis `[A1 7.2]` and a Data Act export are built from this. It is
+    /// the only way an event leaves the store, reconstructed through `serde`.
     ///
     /// # Errors
     /// [`StoreError::Sql`], [`StoreError::Pool`], or [`StoreError::NotReadable`]
@@ -592,19 +583,12 @@ impl Store {
     ) -> Result<Vec<StoredEvent>, StoreError> {
         let client = self.db.get().await?;
         // The traces come back in the **same** round trip, as an aggregate per
-        // event. The SQLite store issued one query per event; over a network
-        // that is a two-year export paying a round trip for every reduction the
-        // household ever saw.
+        // event.
         //
-        // Three parallel `array_agg`s rather than one `json_agg` of triples, and
-        // that is a correctness choice rather than a stylistic one. A JSON
-        // aggregate renders each `timestamptz` as **text**, using the session's
-        // `DateStyle` — ISO by default, and something this parser would refuse on
-        // a server configured otherwise. An array comes back in PostgreSQL's own
-        // binary form and is decoded as a `Vec<OffsetDateTime>`: no rendering, no
-        // parsing, no session setting between the row and the instant.
-        //
-        // `ORDER BY s.at` on each, so the three stay aligned.
+        // Three parallel `array_agg`s rather than one `json_agg`: a JSON
+        // aggregate renders each `timestamptz` as text in the session's
+        // `DateStyle`, while an array arrives in binary form and decodes as a
+        // `Vec<OffsetDateTime>`. `ORDER BY s.at` on each keeps the three aligned.
         let rows = client
             .query(
                 "SELECT e.id,
@@ -1127,14 +1111,11 @@ mod tests {
 
     #[tokio::test]
     async fn the_database_can_add_the_registers_up_itself() {
-        // The reason the registers are `NUMERIC`: a settlement over a year is
-        // 35 040 rows, and summing text would mean parsing them in this process.
+        // The registers are `NUMERIC`, so PostgreSQL can sum them exactly.
         //
-        // The `SUM` below is written out in the test and **not** in the daemon,
-        // and that is deliberate: the table is versioned, so an aggregate that
-        // does not pick one version per slot counts a corrected quarter hour
-        // twice. Every read in `histd` goes through `quarter_hours_as_of`, which
-        // does. This test writes one version of each.
+        // This plain `SUM` is only right because the test writes one version of
+        // each slot. The table is versioned, so the daemon's reads go through
+        // `quarter_hours_as_of`, which picks one version per slot.
         let (fixture, store) = store().await;
         for i in 0..4 {
             store
@@ -1386,14 +1367,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_battery_meter_that_drops_out_mid_day_writes_nulls_only_where_it_was_quiet() {
-        // The realistic shape of a partly metered day, and the one a batch write
-        // can get wrong on its own: `UNNEST` takes the storage registers as an
-        // array of `Option`, so a day where the battery's meter answered for
-        // half the quarter hours has to arrive as values *and* nulls in one
-        // statement. Written as `unwrap_or_default()` anywhere along that path it
-        // would arrive as values and **zeros**, and a household on Basisfall A4
-        // would be settled on a battery that stood still all afternoon instead of
-        // being refused.
+        // `UNNEST` takes the storage registers as an array of `Option`, so a
+        // day where the battery's meter answered for half the quarter hours
+        // must arrive as values *and* nulls in one statement. Zeros instead of
+        // nulls would settle a household on Basisfall A4 on a battery that
+        // stood still, instead of refusing it.
         let (_fixture, store) = store().await;
         let quarters: Vec<QuarterHour> = (0..96)
             .map(|i| QuarterHour {
@@ -1524,10 +1502,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fleet_writes_at_once_rather_than_behind_one_lock() {
-        // The architectural reason for the change. Under SQLite every
-        // household's forwarded evidence went through one `Arc<Mutex<Store>>`
-        // because there is one write lock; here the writes are concurrent, and
-        // this fails if a future refactor puts a mutex back in front of them.
+        // Eight households' evidence is written at once, and all of it lands.
         let (_fixture, store) = store().await;
         let writes = (0..8).map(|i| {
             let store = store.clone();

@@ -1,10 +1,10 @@
 # ems-grid
 
-The German grid rules for a home energy system — **executable, cited and tested**.
+The German grid rules for a home energy system, as executable code.
 
 Every rule names its source. `[A1 4.5.2]` is Anlage 1 to BNetzA decision
 BK6-22-300; `[LPC-031]` is the EEBUS *Limitation of Power Consumption* use-case
-specification. A rule without a citation is a bug.
+specification.
 
 | What | Where it comes from |
 |---|---|

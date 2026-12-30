@@ -648,15 +648,12 @@ async fn manage(
         // operator happened to have written — which is exactly the thing the
         // installer is not checking here.
         let running = hemsd::runtime::assemble(&settings, None, now)?;
-        // The SKI, printed rather than only logged: it is what an installer has
-        // to give the metering point operator before a Steuerbox can be told to
-        // trust this box, and it is the step field reports say goes wrong most
-        // often. Deriving it here also *creates* it on a first run, so the
-        // number does not change when the daemon starts for real.
-        // The store is opened once for both credentials. Deriving them here
-        // *creates* them on a first run, which is the point: an installer doing
-        // a dry run carries away the same two numbers the daemon will serve
-        // with, rather than two that change when it starts for real.
+        // The SKI is printed because an installer has to give it to the metering point
+        // operator before a Steuerbox can be told to trust this box.
+        //
+        // The store is opened once for both credentials. Deriving them here *creates*
+        // them on a first run, so a dry run shows the same two values the daemon will
+        // serve with.
         let store = match &settings.store_path {
             Some(path) => Some(std::sync::Arc::new(tokio::sync::Mutex::new(
                 hemsd::store::Store::open(path)?,
@@ -1514,24 +1511,15 @@ fn record_day(
 
 /// Send one day's KPIs to an `obsd`, as a signed CloudEvent.
 ///
-/// A failure is **reported and not fatal** — a box whose fleet endpoint is down
-/// has still managed its household correctly, and exiting non-zero would say
-/// otherwise.
+/// A failed delivery is **reported and not fatal**: the household was still
+/// managed correctly. An endpoint that is not confidential is an error.
 ///
-/// # A failed send is a queued day, where there is somewhere to queue it
+/// With a `--store` the day is written to the outbox **before** the attempt, and
+/// `hemsd run`'s drain picks up what was not delivered. Without one, a failed day
+/// is lost.
 ///
-/// With a `--store` the day is written to the outbox **before** the attempt, so
-/// a fleet that is down costs a delay rather than a day; `hemsd run`'s drain
-/// picks it up. Without one there is nowhere to put it, and the failure is the
-/// end of that day — which is why `--store` is what a household runs with.
-///
-/// # Why the message id is the site and the day
-///
-/// `obsd` is idempotent by date: a box that comes back after an outage and
-/// re-sends yesterday is correcting itself rather than adding a day. A random
-/// identifier would make the *same* correction a different message every time,
-/// so the identifier is derived from what the report is about, and the receiver
-/// de-duplicates on the same string the signature covers.
+/// The message id is the site and the day, so a re-sent day is a correction of
+/// the same message; `obsd` is idempotent by date and de-duplicates on it.
 async fn report_day(
     url: &str,
     http: &ems_service::HttpSettings,

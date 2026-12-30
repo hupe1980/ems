@@ -66,18 +66,13 @@ pub struct Measurement {
     pub temperature_c: Option<f64>,
     /// Outdoor air temperature in degrees Celsius, where the device measures it.
     ///
-    /// Kept apart from [`Measurement::temperature_c`], which is the *asset's*
-    /// own — a tank's water, a battery's cells, a room's air. This one is the
-    /// weather, and a heat pump is the household device most likely to report
-    /// it: its defrost logic and its heating curve run on nothing else.
+    /// Distinct from [`Measurement::temperature_c`], which is the *asset's* own:
+    /// a tank's water, a battery's cells, a room's air. A heat pump is the
+    /// household device most likely to report it.
     ///
-    /// Worth taking from the appliance rather than from a forecast, and not
-    /// merely for convenience. A building's thermal model is identified from
-    /// three signals — indoor temperature, outdoor temperature, and the heat
-    /// delivered — and a forecast is for a grid square while the sensor is on
-    /// the wall of *this* building, in its own shade and its own wind. Planning
-    /// still needs the forecast, because the future cannot be measured; the
-    /// **fit** is better off with the thermometer.
+    /// It suits fitting the building's thermal model better than a forecast,
+    /// because the sensor sits at the building and a forecast covers a grid
+    /// square. Planning still needs the forecast.
     #[cfg_attr(feature = "serde", serde(default))]
     pub outdoor_c: Option<f64>,
     /// Grid frequency in hertz, where the device measures it.
@@ -85,14 +80,11 @@ pub struct Measurement {
     /// What a generator *could* produce right now if nothing limited it, as a
     /// non-negative magnitude.
     ///
-    /// The one quantity a curtailed inverter cannot be asked for indirectly.
-    /// Read [`Measurement::power`] instead and a controller learns only what it
-    /// already commanded: curtail a roof to 5 kW and it reports 5 kW, so the
-    /// next tick asks for 5 kW and the curtailment never lifts. Real hardware
-    /// publishes this (SunSpec model 701's available power, EEBUS `MOI`), and
-    /// where it does not the controller has to fall back on the inverter's
-    /// nameplate — optimistic, and self-correcting on the next tick, which is
-    /// the right way round for a quantity that only ever *relaxes* a bound.
+    /// [`Measurement::power`] cannot replace it: a curtailed inverter reports
+    /// the value it was commanded, so the curtailment would never lift. Hardware
+    /// publishes it as SunSpec model 701's available power or EEBUS `MOI`. Where
+    /// it does not, the controller falls back on the inverter's nameplate, which
+    /// is optimistic and self-correcting on the next tick.
     #[cfg_attr(feature = "serde", serde(default))]
     pub available_power: Option<Power>,
     /// Whether availability was inferred from throttling rather than observed.

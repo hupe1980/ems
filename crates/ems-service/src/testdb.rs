@@ -1,33 +1,19 @@
 //! A real PostgreSQL for a test.
 //!
-//! # Why a container is a prerequisite
+//! The fleet daemons deploy on PostgreSQL, so their SQL is tested against it and
+//! not against another engine.
 //!
-//! The fleet daemons deploy on PostgreSQL, so their queries are tested against
-//! it: `NUMERIC` against `TEXT`, `TIMESTAMPTZ` against an integer, `UNNEST`
-//! against a statement in a loop, an advisory lock against nothing at all, an
-//! `Index Cond` against a `Filter` — every one of those is a place two engines
-//! answer differently, and every one is in this workspace's schema. A service
-//! checked on a different engine is a service whose SQL is checked by nothing.
+//! One container serves the whole run, started by the first test that asks. Each
+//! fixture creates its own database, named by **process id** and a counter,
+//! because nextest runs every test in its own process against the same server.
 //!
-//! # One server, a database per test, gone after the run
+//! Every test process holds a connection to a Ryuk reaper, testcontainers' own,
+//! which removes the labelled server ten seconds after the last process has gone,
+//! a killed run included. A `static` handle that stops the container on `Drop`
+//! would not work: statics are not dropped.
 //!
-//! One container for the whole run, started by the first test that asks. Each
-//! fixture then does its own `CREATE DATABASE`, because tests sharing one would
-//! break each other in an order that depends on the scheduler. A database name
-//! carries the **process id** as well as a counter, because nextest runs every
-//! test in its own process against the same server.
-//!
-//! Nothing outlives the run. Every test process holds a connection to a Ryuk
-//! reaper, testcontainers' own, which removes the labelled server ten seconds
-//! after the last process has gone, a killed run included. A `static` handle
-//! that stopped the container on `Drop` would never stop it: statics are not
-//! dropped.
-//!
-//! # The escape hatch, and why it is not a skip
-//!
-//! `EMS_TEST_POSTGRES` points at a server that is already running, which is how
-//! CI runs it. There is deliberately no way to *skip*: a test that passes when
-//! it could not reach a database reports green for a query nobody ran.
+//! `EMS_TEST_POSTGRES` points at a server that is already running, as in CI.
+//! There is no way to skip: a test that cannot reach a database fails.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;

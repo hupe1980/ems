@@ -1,27 +1,22 @@
-//! The SG Ready interface, as the Bundesverband Wärmepumpe defines it.
-//!
-//! Two dry contacts, three states — not four. Version 1.1 of the BWP interface
-//! specification (Bundesverband Wärmepumpe, *SG Ready* interface 1.1) dropped the
-//! old "start command" state, and an implementation that still sends four is
-//! talking to a device that no longer listens.
+//! The SG Ready interface, as the Bundesverband Wärmepumpe defines it
+//! (*SG Ready* interface 1.1): two dry contacts, three states.
 //!
 //! | State | SG1 | SG2 | Meaning |
 //! |---|---|---|---|
 //! | 1 | 1 | 0 or 1 | Power limitation. **Not** necessarily off. |
 //! | 2 | 0 | 0 | Normal operation |
-//! | 3 | 0 | 1 | Boost — store surplus as heat |
+//! | 3 | 0 | 1 | Boost: store surplus as heat |
 //!
-//! The interesting one is state 1. It is a *limitation*, and the specification
-//! recommends that manufacturers implement it as the § 14a EnWG minimum: 4,2 kW
-//! for a grid connection power up to 11 kW, 40 % above that — the same two
-//! numbers as `[BK6-22-300 A1 4.5.1]`. So a heat pump in state 1 is not off,
-//! and a controller that assumes it is will plan a house cold for no reason.
+//! Version 1.1 has no "start command" state.
 //!
-//! It is also the coarsest interface in the workspace: three states against a
-//! planner that thinks in watts. From 1 July 2027 a heat pump funded under the
-//! BEG needs an interoperable digital interface in a Code-of-Conduct format —
-//! EEBUS per VDE-AR-E 2829-6 — so this is a bridge to an installed base rather
-//! than a destination.
+//! State 1 is a *limitation*. The specification recommends that manufacturers
+//! implement it as the § 14a EnWG minimum: 4,2 kW for a grid connection power up
+//! to 11 kW, 40 % above that, as in `[BK6-22-300 A1 4.5.1]`. A controller must
+//! not plan a heat pump in state 1 as off.
+//!
+//! From 1 July 2027 a heat pump funded under the BEG needs an interoperable
+//! digital interface in a Code-of-Conduct format (EEBUS per VDE-AR-E 2829-6), so
+//! SG Ready serves the installed base.
 
 use core::fmt;
 
@@ -132,19 +127,14 @@ pub const BOOST_DUTY: f64 = 0.95;
 
 /// Choose a state for a wanted power.
 ///
-/// Three states cannot express a continuous target, so the mapping answers the
-/// only question the interface can hear:
-///
 /// * clearly **less** than normal operation → state 1, the only reducing state;
-/// * essentially **all** of it → state 3, which is how surplus is stored;
+/// * essentially **all** of it → state 3, which stores surplus;
 /// * anything else → state 2, and the device decides.
 ///
-/// The thresholds are fractions of the unit's own rating rather than of the
-/// state-1 value, because the two are unrelated: a 3 kW heat pump on a 9 kW
-/// connection has a state-1 value of 4,2 kW, which limits it not at all. What
-/// the device will *actually* draw in the chosen state is
-/// [`expected_power`] — and it is frequently not what was asked for. That is the
-/// interface, not the mapping.
+/// The thresholds are fractions of the unit's own rating, not of the state-1
+/// value: a 3 kW heat pump on a 9 kW connection has a state-1 value of 4,2 kW,
+/// which does not limit it. What the device will draw in the chosen state is
+/// [`expected_power`], often not what was asked for.
 #[must_use]
 pub fn state_for(wanted: Power, nominal: Power) -> SgReadyState {
     if wanted < nominal * NORMAL_DUTY {

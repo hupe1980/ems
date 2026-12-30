@@ -170,7 +170,8 @@ box.events                           # was die Box gesehen hat, mit Zeiten
 ```
 
 Die Box vertraut nur dem SKI, den sie bekommt. `accept_first=True` vertraut
-stattdessen der ersten Gegenstelle und ist nur auf Loopback erlaubt.
+stattdessen der ersten Gegenstelle; eine solche Box darf jede Adresse anwählen,
+aber nur auf Loopback lauschen.
 
 ## Die Uhr {#the-clock}
 
@@ -187,7 +188,7 @@ Test getaktet wird.
 | `--emstest-host` | `emstest_host` | `127.0.0.1` |
 | `--emstest-clock` | `emstest_clock` | `wall` |
 | `--emstest-hems` | `emstest_hems` | keiner: die Fixture `steuerbox` überspringt |
-| `--emstest-hems-ski` | `emstest_hems_ski` | die erste Gegenstelle, nur Loopback |
+| `--emstest-hems-ski` | `emstest_hems_ski` | die erste Gegenstelle; wer lauscht, braucht dann Loopback |
 | `--emstest-identity` | `emstest_identity` | `~/.emstest/steuerbox.pem` |
 
 Die simulierten Geräte nehmen Schreibzugriffe von jedem an, der sie erreicht;

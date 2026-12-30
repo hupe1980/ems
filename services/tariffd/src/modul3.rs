@@ -2,28 +2,18 @@
 //!
 //! There is no machine-readable national format for a Zählzeitdefinition: each
 //! network operator publishes a PDF or an Excel sheet, and somebody transcribes
-//! it. A box can carry its own operator's calendar (`hemsd`'s
-//! `[tariff.modul3]`) and that is right for one household; at fleet scale
-//! the same transcription should happen **once per Netzgebiet**, be checked
-//! once, and be served to every box behind that operator. This module is that
-//! catalogue.
-//!
-//! # Curated means refused, not warned about
+//! it. A box can carry its own operator's calendar (`hemsd`'s `[tariff.modul3]`);
+//! this catalogue serves one checked transcription to every box behind that
+//! operator.
 //!
 //! Every entry is validated against the BDEW Anwendungshilfe
-//! ([`ems_grid::modul3::Modul3Calendar::assess`]) when the daemon starts, and
-//! a violation is a start-up **error**. The argument is the box's own, scaled up: a
-//! box that came up on a broken calendar prices one household's year in windows
-//! nobody may sell; a fleet service that served one prices a whole Netzgebiet's.
-//! `Unknown` is not a refusal — the delivery-point preconditions of § 1 are
-//! facts about each household, not about the catalogue, and are checked where
-//! the household is known.
+//! ([`ems_grid::modul3::Modul3Calendar::assess`]) when the daemon starts, and a
+//! violation is a start-up **error**. `Unknown` is not a refusal: the
+//! delivery-point preconditions of § 1 are facts about each household and are
+//! checked where the household is known.
 //!
-//! # Open, like the prices
-//!
-//! A Modul 3 calendar is the operator's published price sheet in machine form —
-//! nobody's household data — so the routes are as open as `/v1/prices`, and for
-//! the same reason.
+//! The routes are as open as `/v1/prices`: a calendar is the operator's published
+//! price sheet, not household data.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

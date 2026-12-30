@@ -278,13 +278,10 @@ async fn a_site_can_be_asked_about_on_its_own() {
 
 #[tokio::test]
 async fn a_report_with_a_field_this_build_does_not_know_is_refused() {
-    // `deny_unknown_fields`, and it is the whole point of sharing the type: a
-    // box running a newer build that renamed a field must fail loudly here
-    // rather than have the fleet silently default it and average a zero.
+    // `deny_unknown_fields`: a box running a newer build that renamed a field
+    // must fail loudly here rather than have the fleet default it to zero.
     //
-    // It is signed correctly, so this is a `400` and not a `401`: the box is who
-    // it says it is and is sending something this build cannot read, which is a
-    // different problem from an intruder and deserves a different answer.
+    // The report is signed correctly, so this is a `400` and not a `401`.
     let (address, trigger) = start().await;
     let (body, headers) = report_now(&good_day("site-1", 15));
     let mut event: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -639,14 +636,8 @@ async fn the_fleets_record_outlives_the_process_that_collected_it() {
     assert_eq!(summary.breached[0].site, "haus-1");
 }
 
-/// A scope reaches the **query**, not just the summary.
-///
-/// A site scope says an aggregate is computed *within* the caller's scope rather than
-/// filtered afterwards, and for as long as the fleet was a map in memory that
-/// distinction cost nothing. It is a database now, and reading every household's
-/// day reports through one tenant's request to discard most of them afterwards
-/// is exactly what that decision forbids — so the scope is a `WHERE` clause, and
-/// this is the test that fails if it stops being one.
+/// A scope reaches the **query**, not just the summary: the `WHERE` clause
+/// keeps every other household's day reports out of one tenant's request.
 #[tokio::test]
 async fn one_tenants_read_does_not_pull_anothers_rows() {
     use std::collections::BTreeSet;

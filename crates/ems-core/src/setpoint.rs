@@ -43,15 +43,12 @@ pub enum Command {
     OperationMode(u8),
     /// Run a reversible thermal device this way round.
     ///
-    /// Separate from [`Command::OperationMode`] because it is not one of a
-    /// vendor's named states: it is the direction of the refrigerant circuit,
-    /// and it is the one thing a power cannot say. A reversible unit handed
-    /// "draw four kilowatts" in July with no direction beside it heats the
-    /// house, and no meter can tell afterwards which it did.
+    /// The direction of the refrigerant circuit, which a power cannot express
+    /// and which is not one of a vendor's named states
+    /// ([`Command::OperationMode`]).
     ///
-    /// Emitted **before** the power in the same batch, for the reason a charge
-    /// point's phase count is: a unit that is told how much to draw before it is
-    /// told which way to run spends a tick running the wrong way.
+    /// Emitted **before** the power in the same batch, so that the unit does not
+    /// spend a tick running the wrong way.
     ThermalMode(crate::plan::ThermalMode),
     /// Switch the asset on or off.
     OnOff(bool),
@@ -258,14 +255,10 @@ pub enum Reason {
     },
     /// An external Customer Energy Manager, over S2 (EN 50491-12-2).
     ///
-    /// Above the plan and below the household, and both halves of that are
-    /// deliberate. A household that has connected a CEM has **delegated** the
-    /// optimising to it: running the box's own planner against it and letting
-    /// the planner win would make the connection ornamental, which is the
-    /// failure mode S2 exists to prevent. But a person standing in the kitchen
-    /// outranks a manager in a data centre, and both are narrowed by the guard —
-    /// a CEM is market-driven control and `[BK6-22-300 A1 4.6 S. 3]` puts a
-    /// network operator's reduction over all of it.
+    /// Above the plan, because a household that has connected a CEM has
+    /// **delegated** the optimising to it. Below the household's own commands.
+    /// The guard narrows both: a CEM is market-driven control, and
+    /// `[BK6-22-300 A1 4.6 S. 3]` puts a network operator's reduction over it.
     Cem,
     /// A correction inside the slot the plan could not anticipate.
     Realtime(RealtimeCause),
@@ -445,18 +438,10 @@ mod tests {
 
     /// Every reason survives a round trip through JSON, with its whole value.
     ///
-    /// `Reason` is an **internally tagged** enum with newtype variants, and that
-    /// combination is one serde restricts: a tagged newtype wrapping something
-    /// that is not a map cannot be serialised at all, and it fails at *runtime*
-    /// rather than at compile time. So the type that explains every setpoint the
-    /// product issues — the one thing a household reads when it asks why its car
-    /// is charging slowly — could stop crossing the wire on a variant nobody
-    /// exercised, and nothing would say so until a box tried to report a day.
-    ///
-    /// Every variant, not a representative one, and the value compared rather
-    /// than the tag: a round-trip test that fills the fields it cares about and
-    /// asserts the ones it filled is how two settlement registers once went
-    /// missing from both stores at once.
+    /// `Reason` is an **internally tagged** enum with newtype variants. Serde
+    /// cannot serialise a tagged newtype wrapping something that is not a map,
+    /// and fails at *runtime* only. So every variant is exercised, and the value
+    /// is compared, not just the tag.
     #[test]
     fn every_reason_variant_survives_a_round_trip() {
         let slot = Slot::containing(datetime!(2026-01-15 12:00:00 UTC));

@@ -1,39 +1,23 @@
-//! What the box believes about the day it is about to have.
+//! What the box believes about the day ahead.
 //!
-//! # Two series, deliberately different
-//!
-//! A simulated day whose forecast *is* the series the simulator is about to run
-//! cannot tell a good planner from one that was shown the answer: every saving
-//! it reports is an upper bound no box in a real house can reach, and the
-//! arbiter's energy tracking — built precisely to absorb forecast error — is
-//! never exercised, because the error is identically zero.
-//!
-//! So the simulator runs a [`Realisation`] and the planner is given what a box
-//! could actually have known at midnight, which is **what it learned from the
-//! weeks before**:
+//! The simulator runs a [`Realisation`]; the planner is given only what a box
+//! could have known at midnight, **learned from the weeks before**. Forecast
+//! error is therefore real in a simulated day.
 //!
 //! | The planner is told | Where it comes from |
 //! |---|---|
-//! | production | the geometric model, corrected by [`ResidualModel`] for what this roof has actually been delivering, with the band its own dispersion earns |
-//! | household load | [`LoadProfile`] — this household's own quarter hours, by day type, with empirical quantiles |
-//! | the car | [`SessionHistory`] — when it usually comes home and how empty, until the cable actually goes in and it becomes a fact |
+//! | production | the geometric model, corrected by [`ResidualModel`], with the band its own dispersion earns |
+//! | household load | [`LoadProfile`]: this household's own quarter hours, by day type, with empirical quantiles |
+//! | the car | [`SessionHistory`]: when it usually comes home and how empty, until it is plugged in |
 //! | outdoor temperature | the diurnal shape, without the day's own error |
-//! | hot water | the household's usual draw, not this morning's |
+//! | hot water | the household's usual draw |
 //!
-//! # The soiling the model does not know about
+//! The simulated roof delivers [`WeatherSpec::soiling`] of what its geometry says,
+//! 92 % by default. Nothing tells the model; the residual corrector has to *find*
+//! it, as in the field.
 //!
-//! The simulated roof delivers [`WeatherSpec::soiling`] of what its geometry
-//! says — 92 % by default, which is an ordinary German roof with three years of
-//! pollen, a little shading and modules that were never quite at their
-//! datasheet. Nothing tells the model, and that is the point: the residual
-//! corrector has to *find* it, exactly as it would in the field. A box that
-//! believed the datasheet would size every morning's battery 8 % too small.
-//!
-//! # Still deterministic
-//!
-//! Everything here is a pure function of `(seed, instant)`, so a day replays to
-//! the last cent. Determinism was never what had to go; being *told the answer*
-//! was.
+//! Everything here is a pure function of `(seed, instant)`, so a day replays
+//! exactly.
 
 use ems_core::prelude::{Energy, GeoPoint, Horizon, Power, Slot};
 use ems_forecast::{
@@ -79,28 +63,14 @@ pub struct WeatherSpec {
 impl WeatherSpec {
     /// **This** day, with the planner shown the weather it will actually have.
     ///
-    /// Changes nothing about the day — not the cloud, not the soiling, not the
-    /// diurnal swing, not the household — and changes only what
-    /// [`Weather::modelled_production`], [`Weather::forecast_outdoor_at`] and
-    /// [`Weather::forecast_window_at`] answer. The unmanaged household is
-    /// therefore **bit for bit the same** on both runs, which is the property
-    /// that makes the difference attributable to foresight at all.
+    /// Changes only what [`Weather::modelled_production`],
+    /// [`Weather::forecast_outdoor_at`] and [`Weather::forecast_window_at`] answer.
+    /// The day itself, and so the unmanaged household, is **bit for bit the same** on
+    /// both runs. Setting the amplitudes to zero instead would make a different day.
     ///
-    /// # Why the amplitudes are not simply set to zero
-    ///
-    /// That would be a **different day** — a cleaner roof, a milder night, no
-    /// cloud variability — and its difference would be reported as the price of
-    /// imperfect knowledge. The baseline shows it: nothing a *forecast* does can
-    /// move a household that does not make one.
-    ///
-    /// # What it does not cover
-    ///
-    /// The **load** forecast, the hot-water draw and the charging session still
-    /// come from what the box learned, so this is the price of not knowing the
-    /// *weather* rather than of not knowing the future. That is the larger half
-    /// and it is the half the name has always meant, but the report says
-    /// "weather" now rather than "the future" because the two are not the same
-    /// claim.
+    /// The **load** forecast, the hot-water draw and the charging session still come
+    /// from what the box learned, so the difference is the price of not knowing the
+    /// *weather*, not of not knowing the future.
     #[must_use]
     pub const fn with_perfect_forecast(self) -> Self {
         Self {
@@ -224,16 +194,13 @@ impl Weather {
 
     /// The irradiance that actually falls on the building's glazing, W/m².
     ///
-    /// The realised cloud, on a vertical plane at `facade_azimuth_deg` — what
-    /// [`ems_core::thermal::Rc2::free_heat_kw`] turns into the heat the house
-    /// gets whether or not anything asked for it.
+    /// The realised cloud, on a vertical plane at `facade_azimuth_deg`;
+    /// [`ems_core::thermal::Rc2::free_heat_kw`] turns it into heat.
     ///
-    /// It goes through the **global horizontal** value and is then transposed,
-    /// which is not how [`Weather::production_at`] treats the roof: that one
-    /// scales the clear-sky *power* by `1 − cloud`. The difference is not an
-    /// inconsistency about the weather — both read the same realised cloud —
-    /// but about what a cloud does to a plane, and a vertical one facing the
-    /// low winter sun cannot be got at by scaling a horizontal quantity.
+    /// It goes through the **global horizontal** value and is then transposed, where
+    /// [`Weather::production_at`] scales the clear-sky *power* by `1 − cloud`. Both
+    /// read the same cloud, but a vertical plane facing the low winter sun cannot be
+    /// derived by scaling a horizontal quantity.
     #[must_use]
     pub fn window_at(
         &self,
@@ -319,38 +286,25 @@ pub struct Learned {
     pub days: usize,
 }
 
-/// How long a box watches before it is worth calling what it has a forecast.
+/// How long a box watches before what it has is worth calling a forecast.
 ///
-/// Six weeks. A cell of [`LoadProfile`] is one quarter hour of one day *type*,
-/// so a Sunday cell gains one observation a week: three weeks gives it the three
-/// samples `MIN_SAMPLES` asks for, and three samples produce a band the outcome
-/// falls inside two times in five. Six weeks gives every day type six, which
-/// with the small-sample widening in [`LoadProfile::band_at`] is a band worth
-/// planning against.
-///
-/// It costs nothing to simulate — the warm-up meters and does not decide, so no
-/// solver runs — and it is about how long a household waits before it starts
-/// asking why the box has not saved anything yet.
+/// Six weeks. A cell of [`LoadProfile`] is one quarter hour of one day *type*, so
+/// a Sunday cell gains one observation a week. Six observations, with the
+/// small-sample widening in [`LoadProfile::band_at`], give a band worth planning
+/// against; the three that `MIN_SAMPLES` asks for do not.
 pub const WARM_UP_DAYS: usize = 42;
 
-/// Watch the household for [`WARM_UP_DAYS`] days without controlling anything.
+/// Watch the household for `days` days without controlling anything.
 ///
-/// This is the box's first three weeks: it meters, it does not decide. The
-/// simulator's own weather generator produces those days, so the history is
+/// The simulator's own weather generator produces those days, so the history is
 /// consistent with the day that follows without being *the same as* it.
 ///
-/// `usual_load` is the household's underlying profile — the thing the realisation
-/// perturbs, and the thing the box cannot see directly.
+/// `usual_load` is the household's underlying profile, which the realisation
+/// perturbs and the box cannot see directly. The hot-water draw is absent because
+/// it is a fixed prior (`ems_forecast::hotwater::draw`) with nothing to learn.
 ///
-/// There is deliberately **no hot-water draw here**. The tank's usual draw is a
-/// fixed prior shared by the box and the days (`ems_forecast::hotwater::draw`),
-/// so a warm-up has nothing about it to learn. The day it becomes something the
-/// box learns, it belongs on `Learned` rather than in a closure passed through
-/// here.
-///
-/// `days` is how long it watched. **Zero is a box on its first evening** — no
-/// profile, no correction, no session history — which is hour one of every real
-/// installation and is a case worth running rather than assuming.
+/// `days` is usually [`WARM_UP_DAYS`]. **Zero is a box on its first evening**: no
+/// profile, no correction, no session history.
 pub fn warm_up(
     days: usize,
     weather: &Weather,
@@ -437,23 +391,17 @@ pub fn pv_forecast(
     }
 }
 
-/// The load forecast a box plans against — warm or **cold**.
+/// The load forecast a box plans against, warm or **cold**. The running box and
+/// the reference days share it.
 ///
-/// One function because there are two callers and they disagreed once: the
-/// running box gated on `LoadProfile::is_empty` and the reference days did not,
-/// so the simulated first evening measured a path production never ran.
+/// With a `prior` (see [`household_prior`]) every cell the household has not
+/// filled leans on the synthetic shape, and the forecast is the household's own
+/// from four observations a cell onwards. Without one, a learned profile answers
+/// alone, and an empty profile falls back to persistence from `measured_now`.
 ///
-/// With a `prior` — the synthetic load profile scaled to this household, see [`household_prior`]
-/// — every cell the household has not filled leans on the synthetic shape, and
-/// the forecast is the household's own from four observations a cell onwards.
-/// Without one, a learned profile answers alone, and a profile with nothing in
-/// it falls back to persistence from the box's own meter: doubling by this time
-/// tomorrow, about what a single reading is worth twenty-four hours out.
-///
-/// `measured_now` is what the household's own meter says at the start of the
-/// horizon. `None` where nothing is measuring it, and then a box with no history
-/// and no prior has no forecast to be had: inventing one would plan a house
-/// nobody is watching.
+/// `measured_now` is the household's own meter at the start of the horizon.
+/// `None` where nothing is measuring it; a box with no history and no prior then
+/// has no forecast.
 #[must_use]
 pub fn load_forecast(
     profile: &LoadProfile,
@@ -499,15 +447,11 @@ pub fn household_prior(
 
 /// The charging session the planner should be given at `now`.
 ///
-/// Two regimes, and confusing them is what made the old `deadline` scenario
-/// demonstrate nothing:
-///
-/// * **before the cable goes in** the planner gets the *forecast* session, or
-///   nothing at all where the history does not support one. A plan that reserves
-///   the cheap hours for a car the household has not committed to is a guess,
-///   and it is one the household pays for if the car does not come.
-/// * **from the moment it is plugged in** the session is a fact — the vehicle
-///   reports its charge, the household says when it needs the car — and the
+/// * **Before the cable goes in**, the *forecast* session, or nothing where the
+///   history does not support one: reserving cheap hours for a car that may not
+///   come costs the household money.
+/// * **From the moment it is plugged in**, the session is a fact: the vehicle
+///   reports its charge, the household says when it needs the car, and the
 ///   forecast is not consulted again.
 #[must_use]
 pub fn session_at(

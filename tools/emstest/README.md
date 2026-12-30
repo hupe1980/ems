@@ -96,7 +96,7 @@ box.events  # what the box saw
 ```
 
 The box trusts only the SKI it is given. `accept_first=True` takes the first
-peer instead, and is allowed only on loopback. `feed_in=True` makes the box the
+peer instead; such a box may dial any address but listen only on loopback. `feed_in=True` makes the box the
 Energy Guard of LPP (§ 9 EEG) as well as LPC; some devices take no limit from a
 box that speaks LPC alone.
 
@@ -170,7 +170,7 @@ On a terminal, `s`/`S` change the sun, `l`/`L` the load, and `q` quits.
 | `--emstest-host` | `emstest_host` | `127.0.0.1` |
 | `--emstest-clock` | `emstest_clock` | `wall` |
 | `--emstest-hems` | `emstest_hems` | none: the `steuerbox` fixture skips |
-| `--emstest-hems-ski` | `emstest_hems_ski` | the first peer, loopback only |
+| `--emstest-hems-ski` | `emstest_hems_ski` | the first peer; a listening box then needs loopback |
 | `--emstest-identity` | `emstest_identity` | `~/.emstest/steuerbox.pem` |
 
 ## Against other HEMS

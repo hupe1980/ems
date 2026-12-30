@@ -1,45 +1,26 @@
 //! What an installer carries away, and what the box can find for them.
 //!
-//! Four small things, all of them commissioning's:
+//! - **QR codes**, drawn as SVG. The SHIP code is the standard's own payload
+//!   (`SHIP;SKI:…;ID:…;FPH256:…;ENDSHIP;`).
+//! - **The handover sheet**: the box's identities and each controllable device
+//!   with what `[BK6-22-300 A1 4.5]` makes of it.
+//! - **Discovery** of SHIP nodes and Modbus devices. It only proposes.
+//! - **Trust**: whether the store will restore the identity the box presents, and
+//!   whether the control box is still being heard.
+//! - **The commissioning record**, signed by the box.
 //!
-//! - **QR codes** drawn here as SVG, so the household page stays without a
-//!   script that could draw one. The SHIP code is the standard's own payload
-//!   (`SHIP;SKI:…;ID:…;FPH256:…;ENDSHIP;`), which is what a pairing tool scans.
-//! - **The handover sheet** as one document: the box's identities and each
-//!   controllable device with what `[BK6-22-300 A1 4.5]` makes of it.
-//! - **Discovery**: SHIP nodes announcing themselves, and a Modbus probe of the
-//!   hosts an installer names, by device profile and by SunSpec. Discovery proposes; the configuration decides.
-//! - **Trust**: whether the identity the box presents is the one its store will
-//!   restore, and whether the control box is still being heard.
-//! - **The commissioning record**: the sheet's devices and the trust check as
-//!   one statement the box signs, for whoever ordered the installation.
+//! # The record is signed with the SHIP key
 //!
-//! # The record is signed with the SHIP key, and why that is sound
+//! Whoever ordered the installation already holds the SKI. Every signing input
+//! begins with the record's own protected header,
+//! `typ: hems-commissioning+jws`, so it cannot be read as a TLS signature.
+//! [`is_reference`] holds the only caller-chosen text to printable ASCII.
 //!
-//! Whoever ordered the installation already holds this box's SKI — it is what
-//! they gave the metering point operator — so a statement signed by the key
-//! behind that SKI needs no second identity to be handed over and compared. A
-//! second key certified by the first would bind to the same SKI through one
-//! more signature and one more thing to keep, and prove nothing more.
+//! # The probe is narrow, so it is no port scanner
 //!
-//! The cost is one key signing in two protocols. What keeps them apart: every
-//! signing input here is `base64url(header).base64url(payload)` and begins with
-//! this record's own protected header, `typ: hems-commissioning+jws`; a TLS 1.2
-//! key-exchange signature covers 64 octets of random and binary curve
-//! parameters, and a TLS 1.3 one begins with 64 spaces and a context string.
-//! Neither can be read as the other. The only text in the payload a caller
-//! chooses is `reference`, which [`is_reference`] holds to printable ASCII.
-//!
-//! # The probe is a request to open sockets, so it is narrow
-//!
-//! An endpoint that connects to whatever address it is handed is a port scanner
-//! with the box's position on the network. So: the household's own credential
-//! only; literal addresses on a private network only — no names, so nothing
-//! resolves; ports 502 and 1502 and no other; at most [`MAX_HOSTS`] an ask; one
-//! short timeout for each; reads only. And **a configured device is never probed**:
-//! many inverters serve exactly one Modbus TCP client, and a second connection
-//! from the box would throw its own driver off the first. What the box already
-//! knows about a configured device — heard or silent — is the answer.
+//! Household credential only; literal private addresses; ports 502 and 1502; at
+//! most [`MAX_HOSTS`] an ask; short timeouts; reads only. **A configured device is
+//! never probed**: many inverters serve one Modbus TCP client.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
@@ -576,12 +557,10 @@ pub fn jws(
 /// The longest record a code carries: what QR version 30 holds at the lowest
 /// error correction, `[ISO/IEC 18004]` table 7.
 ///
-/// Version 30 is 137 modules a side. Drawn 300 points wide on a phone that is
-/// a little over two points a module — about the finest a second phone's
-/// camera resolves off a screen at arm's length. A QR code can hold 2 953
-/// octets (version 40), but nobody scans that from a hand. A record grows by
-/// about 140 octets with each steuerbare Verbrauchseinrichtung, so a house
-/// with up to seven fits and a larger installation is fetched instead.
+/// Version 30 is 137 modules a side, about the finest a phone camera resolves
+/// off another phone's screen. A record grows by about 140 octets with each
+/// steuerbare Verbrauchseinrichtung, so a house with up to seven fits; a larger
+/// installation is fetched instead.
 pub const MAX_CODE_OCTETS: usize = 1_732;
 
 /// A record too long to be scanned reliably; it has to be fetched.

@@ -38,6 +38,9 @@ mod link;
 pub mod eebus;
 
 #[cfg(feature = "eebus")]
+mod eebus_clock;
+
+#[cfg(feature = "eebus")]
 pub mod eebus_dhw;
 
 #[cfg(feature = "eebus")]
@@ -166,22 +169,13 @@ pub trait Driver {
 
     /// The transport under this driver opened or closed.
     ///
-    /// # Why a byte-oriented contract still needs this
+    /// A driver holds state that belongs to a *session*: half a frame, a request
+    /// waiting for its answer, a discovered SPINE peer. A reconnect invalidates
+    /// all of it, and nothing in the byte stream says so: a partial frame kept
+    /// across the drop would make the new stream decode at an offset. The layer
+    /// that owns the socket therefore reports it here.
     ///
-    /// A driver holds state that belongs to a *session* and not to a device:
-    /// half a Modbus frame that has arrived and is not yet whole, a request that
-    /// went out and is waiting for its answer, a SPINE peer it has discovered.
-    /// A reconnect invalidates every one of them, and nothing in a stream of
-    /// bytes says so — the first bytes of the new socket look exactly like the
-    /// continuation of the old one, and a partial frame left over from before
-    /// the drop makes the whole stream decode at an offset.
-    ///
-    /// So the layer that owns the socket says. It is the one fact only that
-    /// layer knows, and leaving it out is how a box comes back from a
-    /// twenty-second outage reading rubbish and reporting it as a measurement.
-    ///
-    /// The default is to do nothing, because a stateless driver genuinely has
-    /// nothing to forget.
+    /// The default does nothing, for a stateless driver.
     fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
         let _ = (state, now);
     }

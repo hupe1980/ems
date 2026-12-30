@@ -7,30 +7,18 @@
 //! └──────────────┴──────────────┴────────┴──────┴─────────────┘
 //! ```
 //!
-//! The bytes are `modbus-kit`'s: a sans-I/O codec checked against every example
-//! of the Modbus specification and fuzzed for panics. What stays here is what a
-//! driver needs on top of it: an owned request it can keep while the answer is
-//! on its way, and a reply decoded **against that request**.
-//!
-//! # A request that would be altered is refused
+//! This module adds an owned request a driver can keep while the answer is on
+//! its way, and a reply decoded **against that request**.
 //!
 //! A [`Request`] exists only when it is valid: a read of 1–125 registers, a
-//! write of 1–123, no range past address 65535. Shortening one that asks for more
-//! would send the device a different request from the one the driver made — for a
-//! setpoint write, half a value or a misaligned one. The driver gets an error
-//! that names the function, the count and the limit, and nothing reaches the wire.
+//! write of 1–123, no range past address 65535. One that asks for more is
+//! refused, never shortened: a shortened setpoint write is a different setpoint.
 //!
-//! # A reply is matched, not assumed
+//! [`decode`] answers [`Decoded::Discarded`] for a reply to another transaction
+//! or from another unit behind a gateway. A reply whose function, byte count or
+//! write echo does not fit the request is [`FrameError::Protocol`].
 //!
-//! [`decode`] takes the request that is outstanding. A reply to another
-//! transaction (a late answer to a request that timed out) or from another unit
-//! behind a gateway is [`Decoded::Discarded`], never the answer; a reply whose
-//! function, byte count or write echo does not fit the request is
-//! [`FrameError::Protocol`].
-//!
-//! There is no socket, no retry and no timeout here: those are decisions, and
-//! decisions live one layer up where they can be tested against a clock that
-//! does not tick by itself.
+//! Sockets, retries and timeouts belong to the layer above.
 
 use core::fmt;
 

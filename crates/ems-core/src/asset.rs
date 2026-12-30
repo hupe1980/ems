@@ -38,23 +38,9 @@ impl Capabilities {
     /// Accepts a schedule for later execution.
     pub const SCHEDULE: Self = Self(1 << 5);
 
-    // Note there is no `SWITCH_PHASES`. Whether a device can change its
-    // conductor count is [`PhaseConnection::Switchable`], and one fact with two
-    // representations is one fact that can contradict itself — a capability
-    // declared on a fixed three-phase connection is a charge point asked to
-    // switch that cannot.
-    //
-    // There is no `BIDIRECTIONAL` or `IDENTIFY` either, and there were
-    // once. Both were declared, neither was ever set by a driver and neither was
-    // ever read by a control path: the only code that mentioned them was one
-    // test composing them out of nothing to check that `contains` works. A
-    // capability granted and never checked is the defect this workspace keeps
-    // finding, and a capability granted by nobody is one layer worse —
-    // the reader believes the arbiter knows whether a device can export, and it
-    // does not. Whether an asset is bidirectional is already answered where it
-    // is used, by [`Asset::ratings`] having a negative floor; whether one can be
-    // made to blink is a commissioning concern with no commissioning tool behind
-    // it yet. Both can come back the day something reads them, and not before.
+    // Conductor switching is [`PhaseConnection::Switchable`], and whether an asset
+    // can export is the negative floor of [`Asset::ratings`]. Neither is repeated
+    // as a capability here, so the two cannot disagree.
 
     /// No capabilities.
     pub const NONE: Self = Self(0);
@@ -102,22 +88,13 @@ pub enum LegacyStatus {
 /// What has taken a photovoltaic system out of the temporary feed-in cap of
 /// § 9 Abs. 2 EEG.
 ///
-/// A fact about the installation, not a rule — `ems_grid::para9` turns it into
-/// a ceiling. It lives here for the same reason [`LegacyStatus`] does: the guard
-/// needs it on every tick, and the answer is in an installation record rather
-/// than in a datasheet.
+/// A fact from the installation record; `ems_grid::para9` turns it into a
+/// ceiling. The cap is lifted by a **technical fact**, not by a contract:
+/// Direktvermarktung requires Fernsteuerbarkeit (§ 10b EEG), but until the
+/// control path works the cap still applies.
 ///
-/// The cap is lifted by a **technical fact**, not by a commercial arrangement,
-/// and the distinction is worth a type rather than a `direktvermarktung`
-/// boolean: a system whose market contract is signed would otherwise lose its
-/// cap whether or not the control path existed. Direktvermarktung *requires*
-/// Fernsteuerbarkeit (§ 10b EEG), so the two normally travel together — but "the
-/// contract is signed" and "the control path works" are different days, and on
-/// the days between them the cap still applies.
-///
-/// [`Default`]s to [`CapRelief::None`] on purpose: the cap staying on costs a
-/// household some feed-in, lifting it wrongly means feeding in above a statutory
-/// limit, and only one of those is the operator's problem.
+/// [`Default`]s to [`CapRelief::None`]: keeping the cap costs some feed-in,
+/// lifting it wrongly feeds in above a statutory limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
@@ -154,17 +131,9 @@ impl CapRelief {
 /// Everything § 9 EEG needs to know about a photovoltaic system that is not its
 /// size or its commissioning date.
 ///
-/// Declared rather than inferred, because **none of them can be read off a
-/// datasheet**. Whether an installation is a
-/// Steckersolargerät behind a Letztverbraucher's Entnahmestelle, whether a
-/// system from 2019 met its obligation by limiting itself to 70 % or by
-/// accepting a Rundsteuerempfänger, and whether an intelligent metering system
-/// with a control device is actually *in operation* are all statements an
-/// installer makes about a particular house. Guessing any of them either
-/// curtails a household that need not be curtailed or feeds in above a
-/// statutory limit, so every field defaults to off: the two that would *loosen*
-/// a limit because guessing them breaks it, and the two that would tighten one
-/// because they are choices only the operator makes.
+/// Declared by the installer, because no datasheet answers it. Every field
+/// defaults to off: a wrong guess either curtails a household that need not be
+/// curtailed or feeds in above a statutory limit.
 ///
 /// `ems_grid::para9::GenerationProfile` turns these into a ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -175,22 +144,14 @@ pub struct Para9Status {
     pub relief: CapRelief,
     /// The day an intelligent metering system was **fitted** to this plant.
     ///
-    /// A different fact from [`CapRelief::ImsysWithControl`], and the statute is
-    /// what separates them. § 9 Abs. 2 EEG lifts the feed-in cap only once the
-    /// system is in operation **and** the operator's first Ansteuerbarkeit test
-    /// has succeeded; § 51 Abs. 2 Nr. 1 EEG stops exempting the plant from the
-    /// negative-price rule at the end of the calendar year it was *fitted* in,
-    /// and asks nothing about a test.
+    /// Distinct from [`CapRelief::ImsysWithControl`]. § 9 Abs. 2 EEG lifts the
+    /// feed-in cap only once the system is in operation **and** the operator's
+    /// first Ansteuerbarkeit test has succeeded. § 51 Abs. 2 Nr. 1 EEG ends the
+    /// exemption from the negative-price rule at the end of the calendar year
+    /// the system was *fitted* in, with no test. A plant can therefore earn
+    /// nothing in negative hours and still be capped.
     ///
-    /// So the ordinary German household of 2026 is exactly the case one field
-    /// could not express: an intelligent metering system has been in for years
-    /// — every § 14a household has one, because the Steuerungseinrichtung comes
-    /// with it — the negative hours therefore earn nothing, and the cap is
-    /// still on because nobody has run the test. Collapsing the two makes that
-    /// household undescribable and quietly changes what every negative quarter
-    /// hour is worth.
-    ///
-    /// `ems_grid::para9::negative_prices` is what reads it.
+    /// Read by `ems_grid::para9::negative_prices`.
     #[cfg_attr(
         feature = "serde",
         serde(default, with = "crate::wire::iso_date::option")
@@ -485,19 +446,13 @@ pub enum HeatPumpControl {
     OperationModes,
     /// A process the manager starts and stops (EEBUS OHPCF).
     ///
-    /// The one control mode that can ask a heat pump to consume **more**. The
-    /// other three are bounds, and a bound an appliance is already under changes
-    /// nothing — so a plan that has worked out the house will be cheaper if the
-    /// compressor runs now, while the roof is exporting, cannot express that
-    /// through any of them. Pre-heating into a cheap hour is the whole reason a
-    /// thermal model is in the optimiser, and this is how the decision leaves
-    /// the box.
+    /// The only control mode that can ask a heat pump to consume **more**; the
+    /// other three are upper bounds. Pre-heating into a cheap hour needs this
+    /// one.
     ///
-    /// The unit still runs its own controller underneath: what the manager
-    /// decides is *when the process runs*, not what the flow temperature is. So
-    /// the minimum runtime and minimum rest are the appliance's own, and a
-    /// compressor that announces them is one whose planner does not have to be
-    /// told them in a configuration file.
+    /// The manager decides *when the process runs*, not the flow temperature.
+    /// The unit keeps its own controller, and the minimum runtime and minimum
+    /// rest are the appliance's own.
     Compressor,
 }
 
@@ -575,18 +530,15 @@ pub struct Evse {
     #[cfg_attr(feature = "serde", serde(default))]
     pub public: bool,
     /// The state of charge the household asked the car to reach — evcc's and
-    /// openWB's *Ladelimit*.
+    /// openWB's *Ladelimit*. `None` means "fill it".
     ///
-    /// The **planner** does not read it: it is given an energy target and a
-    /// departure, which say the same thing more precisely. The real-time
-    /// fallback does, because it has neither — and a surplus tracker with no
-    /// notion of *enough* pushes production into a car that already has what it
-    /// was asked for, in preference to exporting it for money.
+    /// The real-time fallback reads it, so that it stops charging from surplus
+    /// once the car has enough. The **planner** does not: it has an energy
+    /// target and a departure.
     ///
-    /// `None` means "fill it". Read against
-    /// [`crate::measurement::Measurement::soc`] on the charge point, which is
-    /// where a vehicle's charge reaches the box (EEBUS `EVSOC`, ISO 15118 or an
-    /// OEM API, in that order of trust).
+    /// Compared with [`crate::measurement::Measurement::soc`] on the charge
+    /// point, which is where a vehicle's charge reaches the box (EEBUS `EVSOC`,
+    /// ISO 15118 or an OEM API, in that order of trust).
     #[cfg_attr(feature = "serde", serde(default))]
     pub charge_limit: Option<Soc>,
 }
@@ -606,24 +558,16 @@ pub struct HeatPump {
     #[cfg_attr(feature = "serde", serde(default))]
     pub heating_rod: Option<Power>,
     /// Electrical power in **cooling** mode, where the unit is reversible.
+    /// `None` is a heating-only unit.
     ///
-    /// `None` is a heating-only unit, which is what most of the installed German
-    /// base still is. It is increasingly not what a *new* one is: the GEG has
-    /// made a heat pump the default heating system since January 2026, an
-    /// air-source unit is reversible for the cost of a four-way valve, and the
-    /// KfW subsidy covers the cooling function automatically when the unit is the
-    /// main heating system — so an installer has no reason to leave it out.
-    ///
-    /// Separate from `electrical_nominal` because it is a different number: a
-    /// reversible unit's cooling capacity is typically a little under its heating
-    /// capacity, and the efficiency curve runs the other way (see
+    /// Separate from `electrical_nominal` because cooling capacity differs from
+    /// heating capacity and the efficiency curve runs the other way (see
     /// [`crate::thermal::CopCurve::air_source_cooling`]).
     ///
     /// It is **not** a second Fallgruppe. `[A1 2.4.1]` lists Raumkühlung beside
-    /// Wärmepumpenheizung and `para14a` takes the *larger* of the two group
-    /// bases rather than their sum, precisely because one device cannot heat and
-    /// cool at once — so a reversible unit stays in the heat-pump group and
-    /// contributes the larger of its two powers ([`HeatPump::group_power`]).
+    /// Wärmepumpenheizung, but one device cannot heat and cool at once, so a
+    /// reversible unit stays in the heat-pump group and contributes the larger
+    /// of its two powers ([`HeatPump::group_power`]).
     pub cooling_electrical: Option<Power>,
     /// How it takes commands.
     pub control: HeatPumpControl,
@@ -765,20 +709,15 @@ pub const WATER_KWH_PER_LITRE_KELVIN: f64 = 4.186 / 3600.0;
 
 /// A domestic hot water tank with an electric heater.
 ///
-/// The cheapest store in most German houses and the one nobody plans with. Three
-/// hundred litres between 45 and 60 °C hold about 5 kWh of heat; a hot-water heat
-/// pump puts it there at a coefficient of performance around three, so shifting
-/// a day's washing into the sunny hours is worth a couple of kilowatt-hours of
-/// import at the retail price for a device that costs nothing to control.
+/// It is **not** a steuerbare Verbrauchseinrichtung. `[A1 2.4.1]` lists four
+/// Fallgruppen — charge point, heat-pump heating including its auxiliary
+/// heaters, space cooling, and storage while charging — and a water heater is in
+/// none of them. A Heizstab that is the *heat pump's* Zusatzheizung is counted
+/// there, through [`HeatPump::heating_rod`].
 ///
-/// It is deliberately **not** a steuerbare Verbrauchseinrichtung. `[A1 2.4.1]`
-/// lists exactly four Fallgruppen — charge point, heat-pump heating including
-/// its auxiliary heaters, space cooling, and storage while charging — and a
-/// water heater is in none of them. A Heizstab that is the *heat pump's*
-/// Zusatzheizung is another matter and is already counted there, through
-/// [`HeatPump::heating_rod`]. So a § 14a reduction does not bind a tank, while
-/// the fuse above it and the connection behind it still do, and its consumption
-/// still spends the surplus that would otherwise have raised the § 14a budget.
+/// A § 14a reduction therefore does not bind a tank. The fuse and the connection
+/// limit do, and its consumption uses surplus that would otherwise raise the
+/// § 14a budget.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DhwTank {
@@ -834,24 +773,13 @@ impl DhwTank {
 
 /// The fixed sequence of powers an appliance draws once it has been started.
 ///
-/// A washing machine is not a load that can be turned down; it is a *shape* that
-/// can be started later. Heat the water, tumble, heat again, spin — a
-/// two-kilowatt peak for one quarter hour and two hundred watts for the next
-/// five. Modelling it as an average would let a planner run it under a ceiling
-/// its peak breaks, and modelling it as its peak would refuse to run it at all.
+/// A washing machine cannot be turned down, only started later. An average power
+/// would let a planner run it under a ceiling its peak breaks; a constant peak
+/// would refuse to run it at all. So the shape is carried, one step per
+/// [`SLOT`](crate::slot::SLOT).
 ///
-/// This is S2's `PPBC.PowerSequence` at the resolution the planner works in
-/// ([`SLOT`](crate::slot::SLOT)), and it is the reason
-/// [`LoadKind::Shiftable`] carries one: an appliance that says "I am shiftable"
-/// and cannot say *what* it would run has told the planner nothing it can act
-/// on.
-///
-/// # Steps, not a duration and a power
-///
-/// A duration and a power is the same thing only for an appliance that draws a
-/// constant current, and the appliances a household actually wants shifted are
-/// precisely the ones that do not. Carrying the shape costs one `Vec<Power>`
-/// and buys a plan that can put the heating quarter hour into the sunny one.
+/// This is S2's `PPBC.PowerSequence` at the planner's resolution, and
+/// [`LoadKind::Shiftable`] carries one.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
@@ -1078,18 +1006,14 @@ impl Asset {
 
     /// Whether VDE-AR-N 4100's symmetry requirement applies to this device.
     ///
-    /// Not to everything behind the connection, which is the reading that looks
-    /// obvious and is wrong. The VDE FNN Hinweis *Symmetrischer Anschluss und
-    /// Betrieb in Kundenanlagen* is explicit about the scope of Abschnitt
-    /// 5.5.2: *"Die Anforderungen zum symmetrischen Betrieb gelten nur für
-    /// Geräte die elektrische Energie einspeisen oder speichern können, also
-    /// Erzeugungsanlagen, Speicher, Ladeeinrichtungen für Elektrofahrzeuge."*
+    /// The VDE FNN Hinweis *Symmetrischer Anschluss und Betrieb in
+    /// Kundenanlagen* limits Abschnitt 5.5.2: *"Die Anforderungen zum
+    /// symmetrischen Betrieb gelten nur für Geräte die elektrische Energie
+    /// einspeisen oder speichern können, also Erzeugungsanlagen, Speicher,
+    /// Ladeeinrichtungen für Elektrofahrzeuge."*
     ///
-    /// So an inverter, a battery and a charge point are in scope; a heat pump,
-    /// a hot-water tank and the household's own single-phase load are not.
-    /// Counting them made the site look more unbalanced than the rule says it
-    /// is, and spent the difference on the one device the manager could still
-    /// move.
+    /// A heat pump, a hot-water tank and the household's own single-phase load
+    /// are therefore out of scope.
     #[must_use]
     pub fn symmetry_relevant(&self) -> bool {
         matches!(self, Asset::Pv(_) | Asset::Battery(_) | Asset::Evse(_))

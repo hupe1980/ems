@@ -1,71 +1,21 @@
 //! What a kilowatt-hour is worth, **per asset**, in each slot.
 //!
-//! # Why per asset
+//! The guard uses these values as weights when it shares a limited budget. A value
+//! per slot would be the same for every device and rank nothing.
 //!
-//! The guard shares a limited budget between devices with a weighted max-min
-//! allocator, and "a reduction takes power from where it is worth least" is what
-//! the weights are for. A marginal value per **slot** is the same number for
-//! every device in it, so a weighted allocator handed one degenerates to plain
-//! max-min: a ranking that ranks nothing.
+//! The value is the dual of each asset's own **state equation**, converted into
+//! euros per kilowatt-hour **delivered to that asset**, so efficiency and the
+//! coefficient of performance are included. The dual of the **§ 14a ceiling**
+//! prices the limit itself: what a kilowatt-hour of relief would be worth
+//! (`SlotPlan::flexibility_eur_per_kwh`).
 //!
-//! Under a § 14a ceiling with a car three hours from its departure and a heat
-//! pump in a house that is already warm, "worth least" has an obvious answer,
-//! and only a per-asset price can express it.
+//! # The second solve
 //!
-//! # Where the numbers come from
-//!
-//! The dual of a constraint is the rate at which the objective would worsen if
-//! its right-hand side moved. For the **state equation of a store** — the row
-//! that says how much is in the battery, the car, the tank or the fabric at the
-//! end of a slot — that is precisely *what a kilowatt-hour held there is worth
-//! to this household right now*, in euros, with every downstream consequence the
-//! horizon can see already priced in: the deadline, the comfort band, the wear,
-//! the terminal value, the § 14a ceiling that will bind at teatime.
-//!
-//! So the weight is the dual of each asset's own state equation, converted into
-//! euros per kilowatt-hour **delivered to that asset** — which is where the
-//! round-trip efficiency and the coefficient of performance come in, because a
-//! kilowatt-hour bought for a heat pump arrives as three kilowatt-hours of heat.
-//!
-//! # Why this needs a second solve, and why it costs no toolchain
-//!
-//! A mixed-integer program has no duals: the value function is not convex, and
-//! whatever a branch-and-bound solver reports at its final node is a dual of
-//! *some* relaxation rather than of the problem. The standard construction is to
-//! fix the integer variables at their optimal values and re-solve the resulting
-//! **linear** program, whose duals are the marginal values *conditional on the
-//! discrete decisions the plan made* — which is exactly the right conditioning
-//! here, because the arbiter is not going to re-open them either.
-//!
-//! That second solve always runs on **Clarabel**, whichever backend solved the
-//! mixed-integer problem. Clarabel is a pure-Rust interior-point solver, so this
-//! adds no C++ toolchain to a gateway box — and, more importantly, it leaves no
-//! *backend split*: a box built with `microlp` and a box built with HiGHS get the
-//! same shadow prices, so a plan does not mean different things on two builds of
-//! the same software.
-//!
-//! An interior-point method also gives a **central** dual rather than a basic
-//! one. For a degenerate linear program — and a household model with several
-//! binding bounds is degenerate constantly — the simplex answer is one arbitrary
-//! vertex of the dual polytope and the interior-point answer is the middle of it.
-//! For ranking assets, the middle is the honest one.
-//!
-//! # Two kinds of row, and they answer different questions
-//!
-//! The **equalities that define a state** — what the battery, the car, the tank
-//! and the fabric hold — price a *stored quantity*, and that is what weights an
-//! allocation: a question about the devices.
-//!
-//! The **§ 14a ceiling** is an inequality, and its dual prices a *limit*: what a
-//! kilowatt-hour of relief from the network operator would be worth. That is a
-//! different question and it has a different customer — it is what a § 41e
-//! offer or an OpenADR bid should be built from, and it is the honest answer to
-//! "what is your flexibility worth", asked of the household's own plan rather
-//! than guessed at thirty per cent of nominal. It rides on
-//! `SlotPlan::flexibility_eur_per_kwh`.
-//!
-//! The other inequalities — the fuse, the feed-in cap, the device ratings — have
-//! duals too and are not collected, because nothing consumes them.
+//! A mixed-integer program has no duals. So the integer variables are fixed at
+//! their optimal values and the resulting **linear** program is solved again. That
+//! pass always runs on **Clarabel**, whichever backend solved the first, so every
+//! build reports the same prices. As an interior-point method it returns a central
+//! dual where a degenerate program has many, not an arbitrary vertex.
 
 use ems_core::prelude::AssetId;
 
@@ -110,17 +60,11 @@ pub struct Shadow {
     /// What one kilowatt-hour of **relief from the § 14a ceiling** would be
     /// worth to this household, €/kWh.
     ///
-    /// `None` where no ceiling binds in this slot, and zero where one is in
-    /// force but is not the constraint that binds — which is most of a reduction
-    /// on most households, and is itself worth knowing.
+    /// `None` where no ceiling applies in this slot, and zero where one is in
+    /// force but is not the constraint that binds.
     ///
-    /// This is the answer to "what is your flexibility worth", asked from the
-    /// household's side rather than guessed from a nameplate. It is the number a
-    /// § 41e Aggregatorvertrag offer or an OpenADR bid should be built from: a
-    /// household whose relief is worth €4/kWh because a car will otherwise leave
-    /// short is not the same counterparty as one whose relief is worth two cents
-    /// because it would have shifted the tank an hour anyway, and pricing them
-    /// alike is why aggregators assume thirty per cent of nominal and hope.
+    /// This is the household-side price a § 41e Aggregatorvertrag offer or an
+    /// OpenADR bid should be built from.
     pub flexibility: Option<f64>,
 }
 
@@ -162,38 +106,18 @@ pub(crate) struct RawDuals {
 impl RawDuals {
     /// Convert one slot's raw duals into per-asset prices.
     ///
-    /// Three conversions and each is a unit, not a fudge:
+    /// * The **balance** row is in watts, and a kilowatt-hour over a quarter
+    ///   hour is four kilowatts, hence `× 1000 / Δ`.
+    /// * A **store's** row is in watt-hours, hence `× 1000`, then `× η` or
+    ///   `× COP` for a kilowatt-hour *bought*.
+    /// * The **building's** rows are in kelvin; see `heat_pump_price`.
     ///
-    /// * the **balance** row is in watts and the objective in euros, so its dual
-    ///   is €/W-of-load-in-this-slot; a kilowatt-hour delivered over a quarter
-    ///   hour is four kilowatts, hence `× 1000 / Δ`;
-    /// * a **store's** row is in watt-hours, so `× 1000` — and then `× η` or
-    ///   `× COP`, because the question is what a kilowatt-hour *bought* is
-    ///   worth, and a kilowatt-hour bought for a heat pump arrives as three
-    ///   kilowatt-hours of heat;
-    /// * the **building's** rows are in kelvin. One kilowatt-hour of electricity
-    ///   held across a slot is `1/Δ` kilowatts, and `b_heat` is the temperature
-    ///   response to one kilowatt held for the step, so the two nodes together
-    ///   give the kelvin a kilowatt-hour buys.
+    /// A dual is `d(objective)/d(right-hand side)`. More load costs money, so
+    /// the balance dual is positive. More stored energy or a higher ceiling
+    /// saves money, so those duals are negative and are negated here.
     ///
-    /// # Two signs, and they are not the same sign
-    ///
-    /// A shadow price is `d(objective)/d(right-hand side)`. For the **balance**
-    /// the right-hand side is the household's load, so one more watt of it costs
-    /// money and the dual is positive as it stands. For a **store's state
-    /// equation** and for the **§ 14a ceiling** the right-hand side is the
-    /// opposite favour — a watt-hour appearing in the battery for nothing, a
-    /// watt of ceiling the operator did not take — so the objective *falls* and
-    /// the dual comes back negative. Both are what a household would call a
-    /// value, so the store rows and the ceiling row are negated here rather than
-    /// somewhere further out where the convention would have to be remembered.
-    ///
-    /// Everything is clamped at zero. A negative marginal value means the plan
-    /// would rather the store were emptier — which happens in a negative-price
-    /// hour and is a real fact — but this is on its way to being an **allocation
-    /// weight**, and a negative weight is not a lower priority, it is a
-    /// different arithmetic. The sign belongs in a flexibility offer, not in a
-    /// max-min share.
+    /// Everything is clamped at zero, because the result is an **allocation
+    /// weight**.
     pub(crate) fn into_shadow(self, problem: &Problem<'_>, k: usize) -> Shadow {
         Shadow {
             site: (self.balance * WH_PER_KWH / DT_HOURS).max(0.0),

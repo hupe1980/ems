@@ -1,65 +1,27 @@
-//! Being managed by a Customer Energy Manager, and not only describing what
-//! could be.
+//! The WebSocket under S2 (EN 50491-12-2), for a Customer Energy Manager.
 //!
-//! `ems-flex` holds the whole of S2 (EN 50491-12-2) and holds it sans-I/O:
-//! which control type each asset belongs to, the description a manager is sent,
-//! the session that has the conversation, and the arithmetic that reads an
-//! instruction back into watts. **This is the socket under it**, and being
-//! driveable is the half that matters: S2's argument is that a device which says
-//! what it can do can be planned by software that has never heard of it, and a
-//! device that says so and then declines the consequence has made the argument
-//! and kept the benefit for itself.
+//! Session, descriptions and instruction arithmetic are `ems-flex`'s, sans-I/O;
+//! every control decision is the arbiter's.
 //!
-//! The socket and nothing else. Every decision is `ems-flex`'s and
-//! every *control* decision is the arbiter's — the same seam `runtime/ship.rs`
-//! keeps for EEBUS, for the same reason: there is exactly one copy of the S2
-//! state machine in the product, and it is the one the unit tests drive.
+//! # The path names the resource
 //!
-//! # The path names the resource, because the wire does not
+//! S2 puts **one Resource Manager on one connection**, and no message carries a
+//! resource identifier. A manager therefore opens `ws://<box>/s2/<asset>` for each
+//! resource, under the asset identifier from the configuration.
 //!
-//! S2 puts **one Resource Manager on one connection**: `ResourceManagerDetails`
-//! identifies a single resource and the CEM selects a single control type for
-//! it. A household is several resources, and no S2 message carries a resource
-//! identifier — so one connection cannot carry a whole house, and something
-//! outside the protocol has to say which resource a connection is about.
+//! # An instruction is a request
 //!
-//! The WebSocket path is that something: a manager opens `ws://<box>/s2/<asset>`
-//! for each resource it drives, under the asset identifier the household's own
-//! configuration already uses. The alternative — a listening port per resource —
-//! is the same information expressed as a firewall rule, and it changes whenever
-//! a household buys a battery. It rides on the shell's own listener, so the box
-//! binds one socket and `matched-path` labels the route rather than every
-//! asset's name.
+//! It becomes a [`ems_realtime::CemRequest`], ranked above the box's own plan,
+//! below a household override and below the guard: `[BK6-22-300 A1 4.6 S. 3]` is
+//! applied after every desire. Every request expires, so an asset returns to the
+//! plan when its manager falls silent.
 //!
-//! # It does not obey; it asks
+//! # Who may connect
 //!
-//! A decoded instruction becomes a [`ems_realtime::CemRequest`] in a map the
-//! control loop reads, and the arbiter treats it as one more voice with an
-//! opinion — above the plan the box makes for itself, below the person in the
-//! kitchen, and below the guard absolutely. A manager cannot raise a § 14a
-//! ceiling by asking nicely, because what it writes is a *desire* and
-//! `[BK6-22-300 A1 4.6 S. 3]` is applied after every desire in the system.
-//!
-//! # Who may connect, and what that bounds
-//!
-//! A manager presents a credential the household issued it **by name**, which it
-//! can list and withdraw (`runtime::access`). This route is inside
-//! the same gate as every other one the daemon adds.
-//!
-//! The ranking is what bounds the worst case: everything a connected manager
-//! does goes through the guard, so it cannot exceed a § 14a ceiling, a fuse, a
-//! § 9 EEG cap or a device rating, cannot outlast its instruction's expiry, and
-//! cannot overrule a person who presses *pause*. What it can do is spend a
-//! household's money badly inside those bounds — which is why the surface is
+//! A manager presents a credential the household issued it **by name** and can
+//! withdraw (`runtime::access`). It cannot exceed a § 14a ceiling, a fuse, a § 9
+//! EEG cap or a device rating, but it can spend money badly, so the surface is
 //! **off by default**.
-//!
-//! # A manager that stops talking stops deciding
-//!
-//! Every request expires. A crashed manager, a cut cable or a lapsed certificate
-//! would otherwise hold this household wherever it last said for as long as the
-//! box runs — the § 14a failsafe's own failure with the ownership reversed. On
-//! expiry the asset returns to the box's own plan with nothing to cancel, which
-//! is how a household override behaves and for the same reason.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -609,19 +571,13 @@ async fn report_of(surface: &Surface, asset: &AssetId, now: OffsetDateTime) -> e
 
 /// How full a store is, in the unit its own S2 description declared.
 ///
-/// Every description states its `fill_level_range` in kilowatt-hours — of
-/// electricity for a battery, of heat for a tank — so this has to produce the
-/// same unit or a manager will plan against a number that is not on the scale it
-/// was given.
+/// Every description states its `fill_level_range` in kilowatt-hours: of
+/// electricity for a battery, of heat for a tank.
 ///
-/// **The charge point is not here**, and that is a consequence of how it is
-/// described rather than an omission. A wallbox becomes an S2 *store* only when
-/// a car with a departure time is on it ([`ems_flex::DescribeContext`]), and
-/// this surface describes one without — so it is offered as a `PEBC` envelope,
-/// which a manager bounds rather than fills, and an envelope has no fill level
-/// to report. Offering it as a store would mean answering *how many
-/// kilowatt-hours is it holding*, and a state of charge with no pack size behind
-/// it cannot: the capacity is the planner's input, not the site's.
+/// **The charge point has no fill level.** A wallbox becomes an S2 *store* only
+/// with a departure time ([`ems_flex::DescribeContext`]), and this surface
+/// describes one without, as a `PEBC` envelope. A state of charge without the
+/// pack size could not be turned into kilowatt-hours anyway.
 fn fill_of(asset: Option<&Asset>, measurement: &ems_core::prelude::Measurement) -> Option<f64> {
     match asset? {
         Asset::Battery(b) => Some(measurement.soc?.fraction() * b.capacity.kwh()),

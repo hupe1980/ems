@@ -1,52 +1,27 @@
 //! What the box remembers, and what it still owes the fleet.
 //!
-//! `[A1 7.3]` documents a § 14a control event for **two years**, and the house
-//! is never worse off when the cloud is gone, so the record has to be
-//! here. `histd` keeps the fleet's copy and answers across a portfolio; this one
-//! answers for one household, with the WAN cut.
-//!
-//! The two do not share code, and they share the **types** instead —
-//! `ems_grid::ControlEvent` and `QuarterHour` travel between them. That is the
-//! same mechanism that keeps `DayKpis` honest between here and `obsd`: a renamed
-//! field is a compile error rather than a column that quietly stops matching.
+//! `[A1 7.3]` documents a § 14a control event for **two years**, and that record
+//! must not depend on the WAN. `histd` keeps the fleet's copy; the two share the
+//! types `ems_grid::ControlEvent` and `QuarterHour`.
 //!
 //! # `redb`, and every value a document
 //!
-//! A key-value store with ordered ranges, which is what this record always was:
-//! it has **no joins**, its only aggregates are the backlog's counts, and every
-//! ordering is on the natural key. With a column per field a new one can be
-//! dropped while everything compiles. A `TableDefinition` over a serde document
-//! cannot do that: the value *is* the type, and adding a field to it cannot
-//! lose one.
-//!
-//! What `redb` does not give is a schema, so the refusal has to be explicit —
-//! [`StoreError::NotReadable`] where a stored document is not one this build can
-//! parse, named with the row rather than swallowed.
+//! Values are serde documents under their natural key. A stored document this
+//! build cannot parse is [`StoreError::NotReadable`], named with the row.
 //!
 //! # The outbox
 //!
-//! A box records **first** and forwards **second**. [`Store::pending_events`]
-//! and [`Store::pending_quarter_hours`] are what the fleet has not acknowledged
-//! and [`Store::mark_forwarded`] is the acknowledgement, so a box offline for a
-//! week keeps its own two years and reconciles when it comes back. The other
-//! order makes the WAN a dependency of the record, and the day a network
-//! operator asks about is the day the link was down.
+//! A box records **first** and forwards **second**. [`Store::pending_events`] and
+//! [`Store::pending_quarter_hours`] are what the fleet has not acknowledged;
+//! [`Store::mark_forwarded`] is the acknowledgement. The keys still owed are
+//! written in the same transaction as the row, so the two cannot disagree.
 //!
-//! "Not yet acknowledged" is a **set** rather than a scan: three small tables
-//! holding the keys still owed, written in the same transaction as the row
-//! itself, so they cannot come to disagree with it. Everything else is answered
-//! from a key's own order — a Nachweis window from `EVENTS_BY_RECEIVED`, a
-//! register range from the register table — and the two-year sweep walks the
-//! events, of which two years holds a few thousand.
-//!
-//! Forwarded is not deleted: the two years are the household's, so [`Store::prune`]
-//! follows the retention window and never an acknowledgement.
+//! Forwarded is not deleted: [`Store::prune`] follows the retention window.
 //!
 //! # One household, one process
 //!
-//! The edge is a single daemon, so there is no `site_id` here: a key holding the
-//! same value in every row is a join key for a join nobody makes. The site's
-//! name belongs to the report that leaves the box, not to its own record.
+//! There is no `site_id` here. The site's name belongs to the report that leaves
+//! the box.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -198,16 +173,12 @@ pub enum StoreError {
     },
     /// A factory reset was asked for while the fleet has not taken everything.
     ///
-    /// Refused rather than performed, because a reset is the one operation here
-    /// that destroys `[A1 7.3]` evidence, and evidence that has not been
-    /// forwarded exists **only** on this box. An installer resetting a box
-    /// before it has drained its outbox would erase the record of a reduction a
-    /// network operator can ask about for two years — and would find out two
-    /// years later.
+    /// Refused, because a reset destroys `[A1 7.3]` evidence, and evidence that has
+    /// not been forwarded exists **only** on this box. A network operator can ask
+    /// about it for two years.
     ///
-    /// [`Store::factory_reset_discarding_evidence`] is the way through for a box
-    /// that will never see a WAN again, and it is named so that choosing it is a
-    /// decision rather than a retry.
+    /// [`Store::factory_reset_discarding_evidence`] is the explicit way through for a
+    /// box that will never see a WAN again.
     #[error(
         "the fleet has not taken {events} control event(s), {quarter_hours} \
          quarter hour(s) and {outbound} report(s) yet; a factory reset now would \
@@ -346,19 +317,13 @@ pub struct OutboundEvent {
 }
 
 /// One quarter hour as the **box** records it: the MiSpeL registers a settlement
-/// is computed from, and — beside them rather than inside them — what the roof
-/// produced.
+/// is computed from and, beside them, what the roof produced.
 ///
-/// [`QuarterHour`] is the Festlegung's own register set and stays that. Its names
-/// are `Z1NB¼`, `Z1NE¼`, `Z2V¼`, `Z2E¼`, and a Nachweis that renames its inputs
-/// is one somebody has to translate before they can check it — and `Z2E¼` is the
-/// **storage system and charge point's** generation, which is not the roof and is
-/// not close to it. Read as the roof it makes a household running off its own sun
-/// report a self-sufficiency of nought all summer, because its export exceeds its
-/// battery's discharge and the subtraction floors at zero.
+/// [`QuarterHour`] keeps the Festlegung's own names: `Z1NB¼`, `Z1NE¼`, `Z2V¼`,
+/// `Z2E¼`. `Z2E¼` is the **storage system and charge point's** generation, not the
+/// roof's; read as the roof it would understate self-sufficiency.
 ///
-/// The absence of a production meter is `None` rather than zero: a box with none
-/// has not measured a dark roof.
+/// A missing production meter is `None`, not zero.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Recorded {
     /// The registers a settlement is computed from.
@@ -1606,23 +1571,17 @@ impl Store {
 
     /// Put the box back the way it left the factory.
     ///
-    /// Two callers want the same operation. `ATC_LPC_COM_PT_CSInit_002` and its
-    /// LPP twin are a device-level conformance case — reset the Controllable
-    /// System, read its parameters back, and the limit must come back
-    /// **inactive** with the failsafe at what the parameter sheet declares — and
-    /// RED/EN 18031 asks the same question from the security side, because a
-    /// device that cannot be returned to a known-good state cannot be safely
-    /// resold. The stake is specific here: the identity in this store is what
-    /// lets a network operator's Steuerbox reduce *this* house, so a box that
-    /// changed hands carrying it would leave the previous household's operator
-    /// controlling the new one.
+    /// `ATC_LPC_COM_PT_CSInit_002` and its LPP twin require it: after a reset the
+    /// limit is **inactive** and the failsafe is what the parameter sheet declares.
+    /// RED/EN 18031 requires a return to a known-good state. The identity in this
+    /// store lets a Steuerbox reduce *this* house, so it must not survive a change of
+    /// owner.
     ///
-    /// [`crate::erase`] is the second caller, and clears the measurement series
-    /// beside this store first.
+    /// [`crate::erase`] also calls this, after clearing the measurement series.
     ///
     /// # Errors
-    /// [`StoreError::EvidenceNotForwarded`] where the fleet is still owed
-    /// anything ([`Store::nothing_owed`]), or [`StoreError::Sql`].
+    /// [`StoreError::EvidenceNotForwarded`] where the fleet is still owed anything
+    /// ([`Store::nothing_owed`]), or [`StoreError::Sql`].
     pub fn factory_reset(&mut self) -> Result<(), StoreError> {
         self.nothing_owed()?;
         self.wipe()
@@ -1673,18 +1632,13 @@ impl Store {
 
     /// How many registers one sweep transaction may delete.
     ///
-    /// A **bound on the transaction**, not on the work: the loop keeps going
-    /// until nothing older is left, committing between batches.
+    /// A **bound on the transaction**, not on the work: the loop commits between
+    /// batches until nothing older is left.
     ///
-    /// `redb` is copy-on-write, so a delete holds the old pages until its
-    /// transaction commits — and one enormous transaction has to hold all of
-    /// them at once. Measured: two years of registers occupy 56,6 MB, thirty
-    /// daily sweeps leave it at 56,6 MB, and deleting a *year* in one
-    /// transaction takes the file to **793 MB**. The daily case is the ordinary
-    /// one and was never in danger; the year is a box that has been off — a
-    /// holiday home, a unit back from repair — whose first sweep after it comes
-    /// back would otherwise try to clear the whole backlog at once, on a
-    /// gateway's flash.
+    /// `redb` is copy-on-write, so a delete holds the old pages until its transaction
+    /// commits. Two years of registers occupy 56,6 MB; deleting a *year* in one
+    /// transaction takes the file to **793 MB**. That is the case of a box that has
+    /// been off for a long time.
     const SWEEP_BATCH: usize = 4 * 96;
 
     /// Delete registers older than `oldest`, a bounded batch at a time.
@@ -1719,18 +1673,15 @@ impl Store {
         }
     }
 
-    /// Delete every event whose two years are up, the registers older than the
-    /// same window, and the messages the fleet answered a month ago.
+    /// Delete every event whose two years are up, the registers older than the same
+    /// window, and the messages the fleet answered a month ago.
     ///
-    /// Returns how many events went. Their traces go with them explicitly:
-    /// `redb` has no cascade, and a trace whose event has been deleted is a set
-    /// of numbers nobody can interpret.
+    /// Returns how many events went. Their traces are deleted explicitly, because
+    /// `redb` has no cascade.
     ///
-    /// The events are **scanned** rather than indexed by expiry. Two years holds
-    /// a few thousand of them, this runs once a day, and an index on a value
-    /// that is `released_at + two years` — not monotonic in the key, because an
-    /// event that ran a week expires later than one that arrived after it —
-    /// would be a second thing to keep in step for no measurable gain.
+    /// The events are **scanned**: two years holds a few thousand and this runs once a
+    /// day. The expiry is not monotonic in the key, so an index would be a second
+    /// thing to keep in step.
     ///
     /// # Errors
     /// [`StoreError`].
@@ -2139,16 +2090,9 @@ mod tests {
 
     #[test]
     fn a_backlog_larger_than_one_sweep_is_cleared_all_the_same() {
-        // The sweep bounds its **transaction**, not its work: `redb` is
-        // copy-on-write, so a delete holds the old pages until it commits and
-        // one enormous transaction has to hold all of them at once. Measured on
-        // two years of registers (56,6 MB): thirty daily sweeps leave it at
-        // 56,6 MB, and deleting a year in **one** transaction took the file to
-        // 793 MB — on a gateway's flash. The daily case was never in danger;
-        // the year is a box that has been off and comes back.
-        //
-        // Bounding it introduces the obvious bug — a loop that clears one batch
-        // and stops — so this writes more than a batch and asserts the lot goes.
+        // The sweep bounds its **transaction**, not its work; see `SWEEP_BATCH`. This
+        // writes more than one batch and asserts that all of it goes, so a loop that
+        // clears one batch and stops fails here.
         let store = Store::in_memory().unwrap();
         let old = NOW - RETENTION - time::Duration::days(30);
         let count = Store::SWEEP_BATCH + 50;

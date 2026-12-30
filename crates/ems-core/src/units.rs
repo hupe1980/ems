@@ -2,9 +2,9 @@
 //!
 //! # The load convention
 //!
-//! Every power and energy value in hems uses the **load convention**: a positive
-//! value is power flowing *into* the thing being measured, a negative value is
-//! power flowing *out of* it.
+//! Every power and energy value uses the **load convention**: positive is power
+//! flowing *into* the thing being measured, negative is power flowing *out of*
+//! it.
 //!
 //! | Thing | Positive means | Negative means |
 //! |---|---|---|
@@ -14,8 +14,7 @@
 //! | Wallbox | charging the car | discharging it (V2H/V2G) |
 //! | Heat pump, household load | consumption | — |
 //!
-//! The reason to pay the small cost of "PV production is negative" is one
-//! invariant that then holds everywhere and can be tested:
+//! One invariant then holds everywhere:
 //!
 //! ```text
 //! grid connection power  ==  Σ (power of every asset behind it)
@@ -26,11 +25,9 @@
 //!
 //! # Non-finite values
 //!
-//! The constructors here are infallible and cheap; they `debug_assert!` that the
-//! input is finite. The gate that matters is at the boundary where a number
-//! becomes an action: [`crate::setpoint::Setpoint::new`] refuses a non-finite
-//! command, so a NaN produced by a broken driver or a degenerate solve can never
-//! reach a device.
+//! The constructors here are infallible and only `debug_assert!` that the input is
+//! finite. [`crate::setpoint::Setpoint::new`] refuses a non-finite command, so a
+//! NaN cannot reach a device.
 
 use core::fmt;
 use core::iter::Sum;
@@ -490,21 +487,15 @@ impl PerPhase<Power> {
     /// conductors, expressed as apparent power.
     ///
     /// VDE-AR-N 4100 Abschnitt 5.5.2 caps it at 4,6 kVA for a customer
-    /// installation — the figure `metering::grid::power_quality::UNSYMMETRIE_LIMIT_KVA`
-    /// carries with its derivation, and the same limit as the 20 A per
-    /// Außenleiter the VDE FNN Hinweis states it as.
+    /// installation (`metering::grid::power_quality::UNSYMMETRIE_LIMIT_KVA`).
     ///
-    /// **Which devices count.** The requirement reaches only equipment that can
-    /// feed in or store — generation, storage, charge points — so the caller
-    /// sums those and not the household's own load. See
+    /// It reaches only equipment that can feed in or store, so the caller sums
+    /// those and not the household's own load. See
     /// [`Asset::symmetry_relevant`](crate::asset::Asset::symmetry_relevant).
     ///
-    /// **kVA, not kW.** The limit is apparent power, and an inverter at
-    /// cos φ < 1 — which VDE-AR-N 4105 requires it to be capable of — moves more
-    /// kVA than kW. This is computed from *active* power because that is what a
-    /// household driver reports, so it **understates** the unbalance exactly
-    /// when the grid has asked for reactive support. A meter that reports
-    /// apparent power per conductor should be used as it stands.
+    /// The limit is apparent power, but this is computed from *active* power, so
+    /// at cos φ < 1 it **understates** the unbalance. Use a meter's apparent
+    /// power per conductor where it reports one.
     #[must_use]
     pub fn unbalance(&self) -> ApparentPower {
         let [a, b, c] = self.as_array().map(Power::get);

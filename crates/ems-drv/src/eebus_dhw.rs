@@ -1,34 +1,15 @@
 //! The hot-water tank, over EEBUS.
 //!
-//! `ems-drv/eebus` is the § 14a side, where the box **listens** and a network
-//! operator writes limits to it. This is the other direction entirely: a
-//! domestic hot-water circuit is a device on the household's own network, hems
-//! is the *Monitoring Appliance* that reads it, and the box is the side that
-//! dials.
+//! The box dials a domestic hot-water circuit on the household's own network
+//! and uses two use cases:
 //!
-//! # Why a tank temperature is worth a driver of its own
+//! * **MDT**, as *Monitoring Appliance*: the tank's temperature. The planner
+//!   needs it for `DhwModel::stored_now`, the heat in the tank now.
+//! * **CDSF**, as *Configuration Appliance*: start or stop the one-time
+//!   hot-water loading.
 //!
-//! The planner has modelled a hot-water tank since the optimiser was written —
-//! a linear store with a heater, a coefficient of performance, a standing loss
-//! and a price on a cold shower. It has never been *given* one on a running
-//! box, and the reason is one number: `DhwModel::stored_now`, the heat in the
-//! tank right now, which nothing reported. A store whose state of charge is
-//! unknown cannot be planned; a plan that guessed it would decide when to heat
-//! from a number nobody measured.
-//!
-//! MDT is that number. One scenario, mandatory for both actors, and a
-//! measurement rather than a setpoint — which is the right half to build first:
-//! reading a tank is safe, and a household whose tank is *modelled* is already
-//! better off than one whose heater runs on a timer.
-//!
-//! # What it deliberately does not do
-//!
-//! It does not write a setpoint. That is CDT, and CDT has a trap in it that
-//! makes it a separate piece of work: a setpoint written into an operation mode
-//! the circuit is not in is applied, acknowledged, and changes nothing — so a
-//! box that only wrote setpoints would report success and heat no water. MDT is
-//! what makes that visible at all, by saying what the tank actually reached, so
-//! it comes first.
+//! It does not write a temperature setpoint (CDT). A setpoint written into an
+//! operation mode the circuit is not in is acknowledged and changes nothing.
 
 use core::time::Duration as StdDuration;
 
@@ -303,20 +284,13 @@ impl DhwTank {
                 "this circuit has not said it can be asked to heat".into(),
             ));
         };
-        // Already where it was asked to be. The arbiter decides afresh every
-        // control period and this asset's decision is a boolean, so an unguarded
-        // write would restate it every few seconds — and a circuit that
-        // published no overrun state at all is one this driver has nothing to
-        // compare against, so it writes and lets the circuit answer.
-        // `overrun`, not `overrun_active`: the second is the *system function's*
-        // flag for whether an overrun is overriding its mode, and the first is
-        // what the overrun itself says it is doing. A circuit that has been
-        // asked to load and has not started heating yet reports `active` on the
-        // one and may report nothing on the other.
+        // The arbiter decides afresh every control period, so a circuit already in
+        // the wanted state is not written to again. `None` means it has published no
+        // overrun state: the driver writes and lets the circuit answer.
         //
-        // `None` means the circuit has published no overrun state at all, so
-        // there is nothing to compare against: the driver writes, and lets the
-        // circuit answer.
+        // `overrun`, not `overrun_active`: the first is the overrun's own state, the
+        // second the system function's flag for whether an overrun overrides its
+        // mode. The two can differ before heating starts.
         let running = self
             .function
             .overrun()
@@ -349,11 +323,9 @@ impl Driver for DhwTank {
     }
 
     fn capabilities(&self) -> DriverCapabilities {
-        // Both, since CDSF: it reports how warm the tank is and can ask for it
-        // to be warmer. Before that it was a meter, and a hot-water tank is a
-        // **controllable** asset — so a household whose only tank driver was
-        // this one was refused at start-up, and the plan moved a store nothing
-        // could carry the decision to.
+        // Both: it reports how warm the tank is and can ask for it to be
+        // warmer. A hot-water tank is a **controllable** asset, so its driver
+        // has to accept commands.
         DriverCapabilities::device().on_change()
     }
 

@@ -7,35 +7,18 @@
 //! | **aWATTar** | JSON | €/MWh | nothing |
 //! | **Energy-Charts** (Fraunhofer) | JSON | g CO₂/kWh | nothing |
 //!
-//! Every one of them is a **net wholesale** figure (or an emission factor). A
-//! supplier's consumer price has markup, network charge, levies and VAT in it
-//! already, and [`crate::stack`] adds those, so no such source is offered.
+//! Prices are **net wholesale**; [`crate::stack`] adds markup, network charge,
+//! levies and VAT. [`Source::requests`] says what to fetch, the parsers take the
+//! body, and `tariffd` does the fetching.
 //!
-//! This crate does no I/O: [`Source::requests`] says what to fetch at an
-//! instant, and the parsers take the body that came back. Fetching is
-//! `tariffd`'s job. So the address, like the parser, is tested without a network.
-//!
-//! # Four things that are wrong in most implementations
-//!
-//! **The factor of ten.** The publishers state €/MWh and the household is
-//! billed in ct/kWh. They differ by exactly 10, in the direction where a mistake
-//! looks plausible: 32 ct/kWh and 32 €/MWh are both ordinary numbers for the
-//! same hour. Every parser here converts once, in one place, in decimal
-//! arithmetic, so the cents on a bill are the cents that were published.
-//!
-//! **The resolution.** The German day-ahead market time unit has been a quarter
-//! hour since 01.10.2025, but hourly series are still published beside it. An
-//! hourly price **expands** to four identical quarter hours (a price is a
-//! constant over its own interval, so this is exact) and a quarter-hourly one
-//! is never averaged up.
-//!
-//! **The auction.** An A44 answer for DE-LU holds the day-ahead coupling *and*
-//! a second auction with its own prices for the same quarter hours. Only the
-//! coupling's are kept.
-//!
-//! **The two days a year.** On the last Sunday in March a day has 92 quarter
-//! hours and on the last in October it has 100. Positions are therefore
-//! resolved as **instants** and never as "the *n*th quarter hour of the day".
+//! * **Unit.** €/MWh becomes ct/kWh, a factor of 10, once and in decimal.
+//! * **Resolution.** The market time unit is a quarter hour since 01.10.2025. An
+//!   hourly price expands to four equal quarter hours; a quarter-hourly one is
+//!   never averaged.
+//! * **Auction.** An A44 answer for DE-LU also holds a second auction. Only the
+//!   day-ahead coupling's prices are kept.
+//! * **Clock changes.** A day has 92 or 100 quarter hours twice a year, so
+//!   positions resolve to instants.
 
 use std::collections::BTreeMap;
 

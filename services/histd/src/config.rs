@@ -25,23 +25,18 @@ pub struct Settings {
     /// consumption record and the evidence a network operator settles on.
     #[serde(default)]
     pub site_tokens: std::collections::BTreeMap<String, ems_service::Secret>,
-    /// Tokens that may read **any** site's § 14a evidence.
-    ///
-    /// A network operator checking a reduction it commanded, or an internal
-    /// service building a portfolio view. They may not write — an operator that
-    /// could write the record of its own control actions is marking its own
-    /// homework — and they may not read the Data Act export, which is the
-    /// household's under Article 4 and not theirs.
     /// Which households each tenant covers.
     ///
-    /// A shared deployment hosting several operators names each one's
-    /// households here, and an operator credential names the tenant it belongs
-    /// to. A single-tenant deployment leaves this empty and writes
-    /// `tenant = "*"` on its credential, which is the same reach stated out
-    /// loud rather than arrived at by omission.
+    /// A shared deployment names each operator's households here, and an
+    /// operator credential names its tenant. A single-tenant deployment leaves
+    /// this empty and writes `tenant = "*"` on its credential.
     #[serde(default)]
     pub tenants: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// The operator credentials, each scoped to a tenant.
+    ///
+    /// An operator reads the § 14a evidence of the sites in its tenant. It may
+    /// not write the record of its own control actions, and it may not read the
+    /// Data Act export, which is the household's under Article 4.
     #[serde(default)]
     pub operators: Vec<ems_service::OperatorCredential>,
     /// Sites with a commissioned MeterStore register identity.
@@ -63,18 +58,13 @@ pub struct Settings {
     pub retention_sweep_s: u64,
     /// Which MiSpeL option each site settles under, `[MiSpeL Tenor]`.
     ///
-    /// A **declared** fact about the installation, exactly like
-    /// `Para9Status`: no meter reading says whether a storage system has ever
-    /// been charged from the grid, whether a charge point is bidirectional, or
-    /// which of the three options the Anlagenbetreiber chose. The Festlegung
-    /// has them choose; this is where the choice is written down, so a Nachweis
-    /// is computed under the option the household is actually on rather than
-    /// under whichever one the arithmetic happens to support.
+    /// A **declared** fact about the installation: no meter reading says whether
+    /// a storage system has ever been charged from the grid, whether a charge
+    /// point is bidirectional, or which of the three options the
+    /// Anlagenbetreiber chose.
     ///
-    /// A site that is absent from this map has not declared one, and
-    /// `/v1/sites/{site}/mispel` answers `404` rather than guessing — settling
-    /// a household under the wrong Basisfall produces a Nachweis that is
-    /// arithmetically perfect and about a different installation.
+    /// For a site absent from this map `/v1/sites/{site}/mispel` answers `404`
+    /// rather than settling under a guessed Basisfall.
     #[serde(default)]
     pub mispel: std::collections::BTreeMap<String, MispelSettings>,
     /// The day the European Commission approved § 19 Abs. 3c EEG under state-aid
@@ -133,15 +123,10 @@ pub enum MispelSettings {
     /// **Ausschließlichkeit** — the store is never charged from the grid, so no
     /// energy through it is ever grey and there is nothing to separate.
     ///
-    /// It settles nothing and is nevertheless **checked**. The claim is a
-    /// statement about the registers, and `(1)¼ = MIN[Z1NB¼ ; Z2V¼]` — the
-    /// gleichzeitiger Netzbezug — is what measures it: the option holds exactly
-    /// while that is zero in every quarter hour of the period. The export
-    /// computes it and names the quarter hours where it is not, because the
-    /// alternative is a household learning that its levy privilege lapsed from
-    /// its network operator rather than from its own box. `[MiSpeL A1 2.1.5]`
-    /// for the formula, and the planner's disjunction is the other half — it refuses to
-    /// *schedule* a simultaneous charge, and this is what says none happened.
+    /// The claim is **checked** against the registers: it holds exactly while
+    /// the gleichzeitiger Netzbezug `(1)¼ = MIN[Z1NB¼ ; Z2V¼]`
+    /// `[MiSpeL A1 2.1.5]` is zero in every quarter hour of the period. The
+    /// export names the quarter hours where it is not.
     Ausschliesslichkeit,
     /// **Abgrenzung** (Anlage 1) — the quarter-hourly formulas (1)–(32),
     /// settled per calendar month or Rumpfmonat.

@@ -2,7 +2,7 @@
 
 Fleet enrolment, configuration and release manifests, and the operator desk. An installer provisions a single-use enrolment secret; a gateway exchanges it for a site credential and reports the configuration version it runs.
 
-fleetd distributes Ed25519 signatures made by an external signer and never holds the signing key. A gateway verifies a release against a key it was built with, and the artefact against the manifest's digest, before anything is installed, so a compromised fleetd cannot serve a release any gateway accepts. [Configuration example](fleetd.example.toml)
+fleetd distributes Ed25519 signatures made by an external signer and never holds the signing key. `hemsd` does not fetch releases or configurations from it. [Configuration example](fleetd.example.toml)
 
 | Route | Result |
 |---|---|
@@ -10,13 +10,14 @@ fleetd distributes Ed25519 signatures made by an external signer and never holds
 | `GET /v1/config` | the signed configuration for this box |
 | `POST /v1/config/running` | which version it is actually running |
 | `GET /v1/releases/{component}` | a signed release manifest |
-| `GET /v1/fleet` | what the fleet is enrolled on |
+| `GET /v1/fleet` | every enrolled gateway, its version and when it was last heard from |
+| `/mcp` | the fleet roster for an agent, when `[mcp]` is enabled |
 
 ## Operator desk
 
-Open `/desk` through the [OIDC ingress](../../deploy/oidc/README.md). Filter to **Needs attention** or search by site. The desk shows 15 sites per page, prioritised by condition. Search, status and page survive reload and browser Back. Expand a site to plot up to 32 check-ins against their UTC send times. Switch between feeder reading age, report age and delivery delay. Select a point or focus the plot and use the arrow keys for its exact value. Open **Receipt timestamps** for the source readings.
+Open `/desk` through the [OIDC ingress](../../deploy/oidc/README.md). Filter to **Needs attention** or search by site. The desk shows 15 sites per page, prioritised by condition. Expand a site to plot up to 32 check-ins against their UTC send times, as feeder reading age, report age or delivery delay. **Receipt timestamps** lists the source readings.
 
-Open **Metered energy** and choose 1, 7, 30 or 90 days ending on a Berlin date. Drag to zoom or jump to a peak or gap. Use the arrow keys for exact import and export in kWh. **Open meter day** shows the underlying quarter-hour table. **Return to range** restores your zoom and selected quarter. The energy view reads from `histd` through the [OIDC ingress](../../deploy/oidc/README.md).
+Open **Metered energy** and choose 1, 7, 30 or 90 days ending on a Berlin date. **Open meter day** shows the underlying quarter-hour table. The energy view reads from `histd`.
 
 <img src="../../site/static/screens/operator-desk.png" width="800" alt="Operator desk showing a feeder reading growing stale across successive gateway check-ins">
 

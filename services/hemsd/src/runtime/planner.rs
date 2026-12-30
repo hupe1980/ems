@@ -1,36 +1,26 @@
 //! The receding horizon, on a real box.
 //!
-//! Every five minutes: ask the fleet what electricity costs and what the sky
-//! will do, correct the roof model with what *this* roof has actually been
-//! delivering, read the battery's charge off its own meter, solve, and publish a
-//! plan the arbiter will follow for the next quarter hour.
+//! Each round fetches prices and weather, corrects the roof model with what
+//! *this* roof has been delivering, reads the stores' state from the drivers,
+//! solves, and publishes a plan for the arbiter.
 //!
-//! # What it plans, and what it deliberately does not
+//! # What it plans
 //!
-//! A [`Problem`] has an `Option` for every store, and
-//! the planner fills in **exactly what the drivers can actually tell it**:
+//! A [`Problem`] has an `Option` for every store. Battery and hot water need a
+//! measured charge or temperature, a car needs a session and a departure goal,
+//! and the thermal model needs an indoor temperature. Each also needs a driver
+//! that can command it.
 //!
-//! Battery and hot-water models need measured charge or temperature. A car
-//! needs a charging session and departure goal. The thermal model needs an
-//! indoor temperature. Each resource also needs a driver that can command it.
+//! An asset is named in [`AssetNames`] if and only if the problem models it. A
+//! named but unmodelled charge point would get a target of zero watts, which the
+//! arbiter would read as an instruction not to charge.
 //!
-//! Leaving a store out is not the same as modelling it as absent, and the
-//! difference is [`AssetNames`]. A plan that *named* the charge point while
-//! having no car in the problem would emit a target of zero watts with an
-//! envelope pinned at zero — which the arbiter would read as an instruction not
-//! to charge, all day, from a planner that had simply not been told about the
-//! car. So an asset is named if and only if the problem models it, and the two
-//! are built from the same three values, three lines apart, so they cannot
-//! drift.
+//! # It is allowed to fail
 //!
-//! # It is allowed to fail, and a failure is a number
-//!
-//! No prices, no sky, an infeasible solve, a solve that overran its budget:
-//! every one of them leaves the last plan in place until it goes stale, and then
-//! leaves the arbiter with none — which is surplus tracking, which keeps the
-//! house safe and lawful (G3). What must never happen is that any of them is
-//! *silent*, so [`crate::runtime::Status::minutes_without_a_plan`] counts from
-//! the last plan the box actually published rather than from when it started.
+//! Without a new plan the last one stays until it goes stale; then the arbiter
+//! tracks surplus, inside every limit (G3).
+//! [`crate::runtime::Status::minutes_without_a_plan`] counts from the last
+//! published plan.
 
 use std::sync::Arc;
 
@@ -124,14 +114,11 @@ impl Learned {
 
     /// What the box remembered from before it was restarted.
     ///
-    /// A fortnight of observations is what makes a forecast worth having, and a
-    /// box that forgot them on every reboot would start from a factory roof and
-    /// refuse to plan at all until it had seen a quarter hour of its own load.
+    /// Without it a box would start from a factory roof and an unknown household.
     ///
-    /// Either half may be missing — a fresh install, or a model whose shape has
-    /// moved on since it was written — and a missing half is simply relearned.
-    /// The alternative is a box that will not start after an update because it
-    /// cannot read something it can perfectly well rebuild.
+    /// Either half may be missing, on a fresh install or when a model's shape has
+    /// changed since it was written. A missing half is relearned; it never stops the
+    /// box from starting.
     #[must_use]
     pub fn restored(
         store: &crate::store::Store,
@@ -617,23 +604,12 @@ async fn attempt(
         &modelled,
         horizon,
     );
-    // The household's own load, from its own history where it has any.
+    // The household's own load, from its history, leaning on the synthetic prior
+    // where that history is thin. See `crate::forecasting::load_forecast`.
     //
-    // Where it has none — a box installed this morning — the fallback is
-    // **persistence**: the next hours look like the last one, with a band that
-    // widens the further out it reaches, because persistence is excellent for
-    // the next quarter hour and worthless by tomorrow. That is worth having
-    // rather than refusing to plan: a household gets a plan on its first
-    // evening instead of on its second, and the band says how much to trust it.
-    //
-    // What is *not* worth having is a guess with nothing behind it. A box that
-    // cannot even read its own connection point has no load to persist and no
-    // history to fall back on, and inventing one would plan a house nobody is
+    // A box that cannot read its own connection point and has neither a history nor
+    // a declared consumption gets no forecast: it would plan a house nobody is
     // measuring.
-    //
-    // The gate is **has this profile learned anything**, not "does the
-    // horizon's first slot have a cell". An empty cell borrows the same quarter
-    // hour from day types the household has been seen on.
     let reading = crate::drivers::household_load(&observed);
     let prior = crate::forecasting::household_prior(
         &held.load,
@@ -950,13 +926,9 @@ fn to_series(sky: &Sky) -> WeatherSeries {
 /// next hours moved towards what the roof showed in the last one
 /// ([`ems_forecast::nowcast`]).
 ///
-/// A slot the weather run does not reach gets a band of zero, and that is not
-/// the same lie as an absent one: the horizon runs two days and ICON-D2 runs
-/// less far, and past the end of the sky the honest statement about a roof is
-/// that nobody knows — which for *production* is nearest to nothing, because the
-/// alternative is a plan that defers load into sunshine it has invented. The
-/// load forecast, which is where the symmetric mistake would matter, comes from
-/// the household's own history and covers every slot by construction.
+/// The horizon runs two days and ICON-D2 less far. A slot the weather run does
+/// not reach gets a band of zero, so the plan does not defer load into sunshine
+/// nobody has forecast.
 fn corrected(
     residual: &ResidualModel,
     nowcast: &ems_forecast::Nowcast,
@@ -981,16 +953,12 @@ fn corrected(
 /// The hot-water tank the planner may move, where a driver has said how warm it
 /// is.
 ///
-/// `None` where nothing measured it, and that is the whole gate. A store's state
-/// of charge is not a thing to assume: a plan built on a guessed tank decides
-/// when to heat from a number nobody read, and it is wrong in the expensive
-/// direction on exactly the mornings it matters — a tank guessed full is one
-/// nobody heats overnight, and the household finds out in the shower.
+/// `None` where nothing measured it: a tank wrongly guessed full is not heated
+/// overnight and leaves the household without hot water.
 ///
-/// The arithmetic is the site asset's own (`DhwTank::stored_heat`), because how
-/// many litres there are and how cold the household will let them get are
-/// properties of the *installation*: a driver that knew either would be a driver
-/// that had been told about the house.
+/// The arithmetic is the site asset's own (`DhwTank::stored_heat`), because the
+/// volume and the minimum temperature belong to the *installation*, not to the
+/// driver.
 fn dhw_model(
     site: &Site,
     observed: &crate::drivers::Observed,
@@ -1026,26 +994,17 @@ fn dhw_model(
 const DISCOMFORT_EUR_PER_KELVIN_HOUR: f64 = 1.5;
 
 /// The house the planner may pre-heat, where something is measuring how warm it
-/// is.
+/// is. `None` without an indoor temperature.
 ///
-/// `None` without an indoor temperature, and that is the same refusal the
-/// battery and the tank make: a thermal plan built on a guessed indoor
-/// temperature decides when to heat from a number nobody read, and it is wrong
-/// in the expensive direction on exactly the cold mornings it matters.
-///
-/// # Where each number comes from
-///
-/// * the **band** and the **COP curve** are the installation's, from the site;
-/// * the **building** is learned — see [`Learned::building`] — and falls back to
-///   a documented prior until the house has taught the box otherwise;
-/// * the **minimum runtimes** are the appliance's own where it announces them
-///   over EEBUS OHPCF, and the configured default otherwise. A figure the
-///   machine states beats the same figure typed into a file, and this is the
-///   only place the two can be told apart;
-/// * the **compressor state** is what the appliance says it is doing, which is
-///   the whole of what makes a minimum runtime mean anything on a receding
-///   horizon (see [`CompressorState`](ems_core::prelude::CompressorState)). A
-///   unit that says nothing is taken as free to start.
+/// * The **band** and the **COP curve** are the installation's, from the site.
+/// * The **building** is learned ([`Learned::building`]), with a documented prior
+///   until then.
+/// * The **minimum runtimes** are the appliance's own where it announces them over
+///   EEBUS OHPCF, and the configured default otherwise.
+/// * The **compressor state** is what the appliance reports; a minimum runtime
+///   needs it on a receding horizon
+///   (see [`CompressorState`](ems_core::prelude::CompressorState)). A unit that
+///   says nothing is taken as free to start.
 fn heat_pump_model(
     site: &Site,
     observed: &crate::drivers::Observed,
@@ -1126,19 +1085,15 @@ fn slots_of(duration: time::Duration) -> usize {
 
 /// The charging session, where a driver has said a car is on the charge point.
 ///
-/// `None` on three quite different facts, and the planner needs all three to
-/// mean the same thing here — leave the car out — while meaning different things
-/// to a household:
+/// `None`, which leaves the car out of the plan, where:
 ///
-/// * nothing can *tell* whether a car is plugged in (a Modbus wallbox reports
-///   power and has no idea what is on the end of the cable);
-/// * a charge point that can tell says there is none;
-/// * a car that is there and is already at its target.
+/// * nothing can *tell* whether a car is plugged in, as with a Modbus wallbox
+///   that reports only power;
+/// * the charge point says there is none;
+/// * the car is already at its target.
 ///
-/// What is deliberately **not** here is a guess. A session invented for a car
-/// that is not on the cable is not merely optimistic: it is a schedule the
-/// arbiter spends the afternoon failing to follow, so the energy has to be found
-/// again in whatever hours are left, which are the expensive ones.
+/// A session is never guessed: the arbiter could not follow it, and the energy
+/// would have to be found again in the remaining, more expensive hours.
 fn ev_session(
     now: OffsetDateTime,
     observed: &crate::drivers::Observed,

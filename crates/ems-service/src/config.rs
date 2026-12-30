@@ -136,11 +136,8 @@ impl Settings {}
 
 /// A credential, and where to get it from.
 ///
-/// [`load_from`] reads a daemon's own fields from the file, which is right for a
-/// poll interval and wrong for a credential: one in a configuration file is one
-/// in an image, in a backup, and eventually in a repository — and no
-/// orchestrator injects secrets that way. So the *reference* is configured and
-/// the value is not:
+/// The configuration holds a *reference*, so the value stays out of images,
+/// backups and repositories:
 ///
 /// ```text
 /// webhook_secrets = ["env:EMS_OBSD_WEBHOOK_SECRET"]   # from the environment
@@ -148,13 +145,10 @@ impl Settings {}
 /// ```
 ///
 /// A reference that cannot be resolved is an **error**, never a fallback to the
-/// literal: a deployment signing with the string `file:/run/secrets/webhook`
-/// looks exactly like one whose counterparty has started rejecting it.
+/// literal string.
 ///
-/// [`Debug`] and [`serde::Serialize`] are redacted, because a daemon that logs
-/// its settings at startup must not print what it was given. A *reference*
-/// prints: the name of a variable is not a credential, and it is the first thing
-/// anybody needs when a daemon will not start.
+/// [`Debug`] and [`serde::Serialize`] redact a literal value. A reference prints,
+/// because the name of a variable is not a credential.
 #[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(transparent)]
 pub struct Secret(String);

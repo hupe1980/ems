@@ -1,62 +1,30 @@
 //! The building as thermal storage: a two-mass RC model, discretised exactly.
 //!
-//! A house does not cool down the moment the heating stops and cannot be
-//! reheated instantly either. That inertia is **storage** — usually several
-//! times larger than the household battery, and free — and it is the reason a
-//! heat pump can be moved into a cheap or sunny hour at all. The smallest model
-//! that reproduces it is two capacities (the indoor air, the building fabric)
-//! and two resistances (air ↔ outdoors, air ↔ fabric):
+//! Two capacities (indoor air, building fabric) and two resistances (air ↔
+//! outdoors, air ↔ fabric):
 //!
 //! ```text
 //! C_air · dT_air/dt  = (T_out − T_air)/R_air_out + (T_mass − T_air)/R_air_mass + Q
 //! C_mass · dT_mass/dt = (T_air − T_mass)/R_air_mass
 //! ```
 //!
-//! # Why the discretisation is the interesting part
-//!
-//! The planner works in quarter hours; the air–fabric coupling of an ordinary
-//! house has a time constant of about thirteen minutes. Stepping the equations
-//! above with **explicit Euler** at Δt = 15 min is therefore not a small
-//! approximation, and two things go wrong at once.
-//!
-//! *The fast eigenvalue comes out with the wrong sign.* For the house below the
-//! exact pair is `{0,9969; 0,3135}`; explicit Euler gives `{0,9969; −0,1601}`.
-//! The slow mode — the fabric, which is what makes pre-heating worth planning —
-//! is reproduced almost perfectly. The fast mode is not merely inaccurate, it
-//! alternates, so the planned air temperature **rings** after every change of
-//! heat input: 20,16 → 19,88 → 19,75 exactly, against 19,67 → 19,80 → 19,72 in
-//! the Euler model. Those are the slots in which an on/off heat pump's minimum
-//! runtime is decided and in which the comfort slack is priced.
-//!
-//! *And the input gain is 64 % too large.* One kilowatt held for a slot raises
-//! the air by 0,254 K, not by `Δt/C_air` = 0,417 K, because the air is already
-//! shedding heat into the fabric while it warms — and the fabric takes 0,008 K
-//! of it, where explicit Euler gives it exactly none. A planner that believes
-//! heating works two thirds better than it does under-heats.
-//!
-//! Explicit Euler here is also only *conditionally* stable, and nothing checks
-//! the condition. The house below sits just inside it; drop the air capacity to
-//! 0,3 kWh/K — a flat rather than a house — and the fast eigenvalue passes −1,27
-//! and the planned temperature diverges.
-//!
-//! So the model is discretised **exactly** instead, by a zero-order hold: the
-//! heat input and the outdoor temperature are constant across a slot, which is
-//! precisely what a quarter-hour plan asserts, and under that assumption
+//! A zero-order hold, with heat input and outdoor temperature constant across a
+//! slot, gives
 //!
 //! ```text
 //! x[k+1] = A_d · x[k] + b_heat · Q[k] + b_out · T_out[k]
 //! ```
 //!
-//! holds with **no discretisation error at all**. `A_d` is the matrix
-//! exponential of the continuous system over the step, so its eigenvalues are
-//! `e^{λ Δt} ∈ (0, 1)` for any physically valid parameters — the scheme cannot
-//! ring and cannot diverge, at any step size. It is still **linear in `Q`**,
-//! which is what keeps the planner a linear program.
+//! with no discretisation error. `A_d` is a matrix exponential, so its eigenvalues
+//! lie in `(0, 1)` for valid parameters and the step cannot ring or diverge. It is
+//! linear in `Q`, which keeps the planner a linear program.
 //!
-//! The same [`Rc2Discrete`] serves the planner (Δt = 15 min), the rule-based
-//! baseline it compares itself against, and the simulator that answers it
-//! (Δt = 1 min). One model, one set of coefficients per step size, and no way
-//! for the plan and the house to disagree about physics for numerical reasons.
+//! Do not replace this with explicit Euler: the air–fabric time constant is about
+//! thirteen minutes, so at Δt = 15 min the fast mode changes sign and the input
+//! gain is 64 % too large.
+//!
+//! [`Rc2Discrete`] serves the planner (Δt = 15 min), the rule-based baseline and
+//! the simulator (Δt = 1 min).
 
 use time::Duration;
 
@@ -77,20 +45,15 @@ pub struct Rc2 {
     /// Effective solar aperture, m² — the area of perfectly transmitting
     /// glazing this building is equivalent to.
     ///
-    /// Multiply by the irradiance on the building's principal glazed plane and
-    /// you have the heat the sun puts into it. It is the glazed area times the
-    /// glass's `g` value times whatever the frames, the curtains and the tree in
-    /// front take away, and it is one number rather than four because no
-    /// installer knows the other three and the fit does not need them separated.
+    /// Multiplied by the irradiance on the principal glazed plane it gives the
+    /// solar heat gain. It is the glazed area times the glass's `g` value times
+    /// the losses to frames, curtains and shading.
     ///
-    /// **The plane is vertical**, at the façade the windows are mostly in — not
-    /// the horizontal. Driving the aperture with a horizontal irradiance would
-    /// make it a different constant in December from the one it is in June, and
-    /// a house identified in one season would then be wrong in the other by the
-    /// ratio of the two, which at 52° north is about three.
+    /// **The plane is vertical**, at the façade the windows are mostly in. With
+    /// a horizontal irradiance the aperture would vary with the season.
     ///
-    /// Zero is a building with no glazing modelled, which is a *worse* model rather
-    /// than a safer one — see [`Rc2::free_heat_kw`] for which way it is wrong.
+    /// Zero is a building with no glazing modelled, which is not a safe default:
+    /// see [`Rc2::free_heat_kw`].
     pub solar_aperture_m2: f64,
     /// Heat from people, cooking, and everything electric that ends up as heat,
     /// kW.
@@ -127,31 +90,14 @@ impl ThermalState {
 
 /// What the compressor has been doing when the plan is made.
 ///
-/// # Why a minimum runtime needs a memory
+/// A receding-horizon controller commits only the **first** slot of each plan,
+/// and that slot has no predecessor in the model. Without this state, minimum
+/// on-time and off-time would never bind on what is executed, and the compressor
+/// would short-cycle although every plan is feasible.
 ///
-/// A heat pump's minimum on-time and minimum off-time are
-/// stated *inside* a plan: on at slot `k` and off at `k − 1` forces on at
-/// `k + 1`. That is the textbook unit-commitment formulation and it is right —
-/// but a receding-horizon controller commits only the **first** slot and then
-/// throws the rest away, and the first slot is the one with no `k − 1` in the
-/// model to be constrained against.
-///
-/// So without this the constraint binds only on slots that are never executed.
-/// A plan may start the compressor at 08:00, the box commits that quarter hour,
-/// re-plans at 08:15 against a model with no memory at all, and stops it again —
-/// for ever, at every re-plan, and each plan is individually feasible. The
-/// executed trajectory short-cycles exactly as though `min_on_slots` had never
-/// been written, and nothing anywhere reports a violation, because within each
-/// plan there is none.
-///
-/// Carrying the two facts a compressor has — whether it is running, and for how
-/// long — closes the horizon boundary: the planner turns them into the slots at
-/// the start of the plan that are not decisions any more, and pins those rather
-/// than branching on them.
-///
-/// It lives here rather than in the planner because the **simulator** needs the
-/// same two facts to answer one, and a house whose compressor obeyed a different
-/// rule from the plan's would make every cycling figure meaningless.
+/// The planner turns these two facts into the slots at the start of the horizon
+/// that are already decided, and pins them. The simulator uses the same type, so
+/// both follow one rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CompressorState {
@@ -191,31 +137,15 @@ impl CompressorState {
 
 /// A building archetype, for a box that has not identified its own house yet.
 ///
-/// # Why the default is not good enough
+/// It is the **prior** an installer picks. The box replaces it with a building
+/// identified from the household's own thermometer (`ems_forecast::building`)
+/// once it has watched a few excited days.
 ///
-/// The fabric capacity is what decides whether pre-heating into a cheap hour
-/// pays at all, and between a 1970s solid-wall house and a new timber frame it
-/// differs by a factor of five. The envelope loss differs by four. A box that
-/// planned every household against one set of numbers would over-heat most of
-/// them and pay the comfort slack for the overshoot — so the archetype an
-/// installer picks in the cellar is the **prior**, and the box replaces it with
-/// a building identified from the household's own thermometer
-/// (`ems_forecast::building`) once it has watched a few excited days.
-///
-/// # Where the numbers come from
-///
-/// Each is a 150 m² dwelling, and the two capacities are the effective thermal
-/// capacity classes of DIN EN ISO 13790 (light 80 kJ/m²K ≈ 22 Wh/m²K, heavy
-/// 260, very heavy 370) times that floor area. `R_air_out` is `ΔT / Q` at the
-/// archetype's specific heat load, taken at the German design pair of 21 °C
-/// indoors and −20 °C outdoors — so a class quoted at *q* W/m² has
-/// `R = 41 K / (q · 150 W)`.
-///
-/// `R_air_mass = 0,4 K/kW` is shared: with an air capacity near 0,6 kWh/K it is
-/// an air–fabric time constant of about a quarter of an hour, which is the
-/// number the exact discretisation exists for (see the module header) and is a
-/// property of how a room exchanges heat with its own walls rather than of how
-/// well the outside wall is insulated.
+/// The capacities are the classes of DIN EN ISO 13790 (light 80 kJ/m²K ≈
+/// 22 Wh/m²K, heavy 260, very heavy 370) times the floor area, 150 m² except for
+/// the flat. `R_air_out` is `ΔT / Q` at the specific heat load, for 21 °C indoors
+/// and −20 °C outdoors: *q* W/m² gives `R = 41 K / (q · 150 W)`.
+/// `R_air_mass = 0,4 K/kW` is shared, because it does not depend on the insulation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
@@ -325,29 +255,13 @@ impl Rc2 {
     /// Heat this building gets for nothing, kW.
     ///
     /// `irradiance_w_per_m2` is on the **vertical** plane the glazing is mostly
-    /// in — see [`Rc2::solar_aperture_m2`]. It enters the model exactly where
-    /// the heat pump's kilowatts do, which is why the discretisation needs no
-    /// new term and the planner stays a linear program: the state equation is
-    /// linear in the heat input, and free heat is a *known constant* in each
-    /// slot rather than a decision.
+    /// in — see [`Rc2::solar_aperture_m2`]. It enters the model where the heat
+    /// pump's kilowatts do and is a *known constant* in each slot, so the
+    /// planner stays a linear program.
     ///
-    /// # Why a model without this is not merely less precise
-    ///
-    /// The German single-family archetype loses `(21 − T_out) / 6` kW. At 5 °C
-    /// that is 2,7 kW; a clear March noon on a vertical south plane is about
-    /// 550 W/m², which through a 4,5 m² aperture is 2,5 kW, and the internal
-    /// gains are another 0,45. **The free heat exceeds the demand.** Even at
-    /// −2 °C in January it is about half of it.
-    ///
-    /// A planner that does not model it therefore believes the house needs
-    /// heating all day on exactly the days it does not, runs the compressor into
-    /// a room the sun is already warming, and pays the comfort slack for the
-    /// overshoot at the top of the band — which is the *opposite* of the error a
-    /// conservative omission would make, so leaving it out is not the safe
-    /// choice. It is also the error that makes an identified fabric wrong: a fit
-    /// with no aperture has nowhere to put the sun but `R_air_out`, so it
-    /// reports a better-insulated house than the one it watched, and reports a
-    /// different one in June from the one it reported in December.
+    /// Omitting it is not conservative. On a clear March day it can exceed the
+    /// demand, so a planner without it over-heats the house, and a fit without
+    /// it reports too high an `R_air_out` that changes with the season.
     #[must_use]
     pub fn free_heat_kw(&self, irradiance_w_per_m2: f64) -> f64 {
         if !irradiance_w_per_m2.is_finite() {
@@ -515,16 +429,11 @@ impl CopCurve {
 
     /// The same unit running **backwards**, as an energy efficiency ratio.
     ///
-    /// The slope is **negative**, which is the whole difference and is the thing
-    /// a heating curve reused unchanged would get exactly wrong: a heat pump
-    /// heats better when it is warm outside and cools *worse*, because in both
-    /// cases what it is fighting is the gap between indoors and out.
+    /// The slope is **negative**: a unit cools worse the warmer it is outside.
     ///
-    /// Anchored at the two points a datasheet quotes: about 4,5 at 25 °C and
-    /// about 3,0 at 35 °C, which is an ordinary reversible air-to-water unit at a
-    /// cooling flow temperature underfloor heating can carry. The clamp
-    /// [`CopCurve::at`] already applies keeps it inside 1–6, so the extrapolation
-    /// below about 15 °C — where nobody cools anyway — cannot invent free cold.
+    /// Anchored at about 4,5 at 25 °C and about 3,0 at 35 °C, an ordinary
+    /// reversible air-to-water unit at a flow temperature underfloor heating can
+    /// carry. The clamp in [`CopCurve::at`] bounds the extrapolation.
     #[must_use]
     pub const fn air_source_cooling() -> Self {
         Self {

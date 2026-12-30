@@ -1,23 +1,17 @@
-//! Finding out what is on the other end.
+//! Finding out which SunSpec models a device has, and where.
 //!
-//! A SunSpec device does not publish a catalogue. It publishes a **chain**: the
-//! four bytes `SunS` at one of three base addresses, then a run of
-//! `(id, length, body…)` blocks ending at a sentinel. Walking it is the only way
-//! to learn where model 103 lives on *this* inverter, because the answer differs
-//! between manufacturers and between firmware versions of the same one.
+//! A device publishes a **chain**: the four bytes `SunS` at a base address, then
+//! a run of `(id, length, body…)` blocks ending at a sentinel. Model addresses
+//! differ between manufacturers and firmware versions, so the chain is walked.
 //!
-//! Two consequences a driver has to respect.
+//! *The base address is one of three and must be probed*: 40 000, 50 000 or 0. A
+//! model header read from the wrong base decodes as a plausible model id.
 //!
-//! *The base address is one of three and must be probed.* 40 000 is the common
-//! one, 50 000 and 0 are the others, and a device answers on exactly one. Probing
-//! is not a fallback: reading a model header from the wrong base returns whatever
-//! that register happens to hold, which decodes as a plausible model id.
-//!
-//! *One exception ends the walk.* A device that has run out of models answers a
-//! read past the end with `0x02`, illegal data address, rather than with a
-//! sentinel. Every other refusal (busy, device failure, not permitted) says
-//! nothing about what follows, and a chain cut there would hide a model the
-//! device has, the one that limits it among them. The walk then starts again.
+//! *Only some refusals end the walk.* A device that has run out of models may
+//! answer `0x02`, illegal data address, instead of a sentinel. Any other refusal
+//! restarts the walk, because a chain cut there could hide the model that limits
+//! the device. One repeated at the same address walk after walk is taken as the
+//! end of the chain, unless it means "ask again".
 
 use super::decode::{LimitScale, offset};
 use super::{Kind, Purpose};
@@ -303,20 +297,11 @@ enum State {
 
 /// The most models one walk will follow before giving up on the chain.
 ///
-/// Every step is driven by two registers the **device** chose — an identifier
-/// and a length — and the next header is `address + 2 + length`, so the device
-/// decides how long the walk is. A length of zero advances it two registers a
-/// step and never reaches the sentinel; a length that overflows the address
-/// space pins it at the top. Neither is dangerous (a driver that never finishes
-/// discovery reports no models, and the guard falls back to a nameplate) and
-/// both are a box that reads one device for ever and never manages it. The same
-/// reasoning as `super::decode::scaled`: bound what hardware nobody here
-/// controls can ask for.
-///
-/// Sixty-four is far above anything real; the largest device this workspace has
-/// met publishes eleven. Stopping needs no log line to be visible — a truncated
-/// walk declares fewer [`crate::DriverCapabilities`], and `/v1/status` already
-/// names an asset whose driver cannot say what it could produce.
+/// The **device** chooses every length, and so how long the walk is. A length of
+/// zero or one that overflows the address space ends the walk by itself; this
+/// bounds a chain of short blocks that never reaches a sentinel. Sixty-four is
+/// far above anything real. A truncated walk declares fewer
+/// [`crate::DriverCapabilities`].
 const MAX_MODELS: u16 = 64;
 
 impl Default for Discovery {

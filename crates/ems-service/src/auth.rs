@@ -1,63 +1,21 @@
 //! Who is asking, what they may do, and which households they may do it to.
 //!
-//! Every fleet service answers questions about one household's electricity, and
-//! two of the answers are the household itself: `histd`'s Data Act export is
-//! everything the product generated — when the shower ran, when the car charged,
-//! which fortnight nobody was in. So *who is asking* is not a deployment detail
-//! to be added later behind a reverse proxy.
+//! A credential answers **who**, a set of [`Capabilities`] **what**, and a
+//! [`SiteScope`] **which households**. They are separate so that a household's
+//! own box token cannot read a fleet summary. Every question a route asks is a
+//! named method here (`may_read`, `may_write`, `may_read_everything`,
+//! `may_read_the_fleet`); a route must not invent its own test.
 //!
-//! # Three questions, and they are separate on purpose
+//! Capabilities are dotted patterns in two forms only, `hems.record.read` or
+//! `hems.record.*`, so that containment stays decidable. An agent must hold no
+//! more than its delegator, and [`Capabilities::contains`] checks that.
 //!
-//! A credential answers **who** (cryptography), a set of [`Capabilities`]
-//! answers **what** they may do, and a [`SiteScope`] answers **which
-//! households**. Collapsing any two of them lets a household's own box token read
-//! a fleet summary, which names every household that failed to respect a network
-//! operator's reduction.
+//! A [`SiteScope`] rides on every credential. A deployment for one operator's
+//! boxes writes [`SiteScope::Every`]; one hosting several writes a tenant, and a
+//! token from one tenant cannot read another's households.
 //!
-//! So every question a route asks is a **named method** here — `may_read`,
-//! `may_write`, `may_read_everything`, `may_read_the_fleet` — and a route that
-//! invents its own test is the bug, not the exception.
-//!
-//! # Capabilities, not market roles — and they attenuate
-//!
-//! `mako`'s authorisation is built on **Marktrollen** (LF, NB, MSB) because
-//! `mako` is a market participant. hems is not one: it is a box on a wall and
-//! the services around it.
-//!
-//! What replaces them is a set of dotted capability patterns, deliberately in
-//! the shape `agentplane::core::identity::Scope` uses, because that is the
-//! runtime `agentd` will be built on and its authority model is the one
-//! hems has to compose with rather than duplicate. Two pattern forms and no
-//! more — `hems.record.read`, or `hems.record.*` — because attenuation has to be
-//! decidable by **containment**, and a richer grammar (regex, negation) makes
-//! containment undecidable in the general case.
-//!
-//! Attenuation is the property a closed `enum` of roles cannot express, and it
-//! is the one an agent needs: an agent acting for an operator must be able to
-//! hold **less** than that operator — reading a Nachweis without reading the
-//! roster, say. `Role::Operator` delegated to an agent is still `Role::Operator`.
-//! A capability set delegated to an agent is a subset, and
-//! [`Capabilities::contains`] is what makes "no wider than its delegator"
-//! checkable rather than reviewable.
-//!
-//! # Tenancy is a field on the principal, not a layer above it
-//!
-//! A [`SiteScope`] rides on every credential, so "which households does this
-//! token reach" has one answer whatever the holder may do. agentplane calls this
-//! a principal's **audience** and means the same thing by it, so the word here is
-//! the tenant's name and a `Delegation` maps onto this type without a
-//! translation table.
-//!
-//! A deployment hosting one operator's boxes writes [`SiteScope::Every`] and has
-//! *said* so; one hosting several writes a tenant, and a token from one cannot
-//! read the other's breach list.
-//!
-//! # Comparison is constant-time, and an empty set accepts nothing
-//!
-//! A token compared with `==` leaks where two differ, one byte of timing at a
-//! time. And a service configured with no tokens rejects everything rather than
-//! everyone: the deployment where somebody forgot the credentials is exactly the
-//! one nobody would notice.
+//! Tokens are compared in constant time, because `==` leaks where two differ. A
+//! service configured with no tokens rejects every request.
 
 use std::collections::{BTreeMap, BTreeSet};
 

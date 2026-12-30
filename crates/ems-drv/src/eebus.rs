@@ -38,12 +38,13 @@
 //!
 //! [`eebus`] measures in a monotonic [`core::time::Duration`] since the system
 //! started; hems works in wall-clock [`OffsetDateTime`], because a § 14a
-//! evidence record is a statement about calendar time. The conversion is the
-//! whole of the conversion, and it is one-directional: a driver is given
-//! wall-clock instants and never asks what time it is.
+//! evidence record is a statement about calendar time. A driver is given
+//! wall-clock instants and never asks what time it is; a clock set back does not
+//! make its elapsed time run backwards.
 
 use core::time::Duration as StdDuration;
 
+use crate::eebus_clock::ElapsedClock;
 use crate::{
     Driver, DriverCapabilities, DriverError, DriverEvent, FeedInFactor, GridLimit, LimitDirection,
     LimitSource, LinkState,
@@ -172,8 +173,8 @@ pub struct Lpc {
     /// from this one (see the module note), and so is everything the guard is
     /// told.
     actor: ControllableSystemActor,
-    /// The instant `eebus`'s monotonic clock counts from.
-    started_at: OffsetDateTime,
+    /// `eebus`'s monotonic clock.
+    clock: ElapsedClock,
     /// What was last reported upwards, so an unchanged limit is not re-emitted
     /// every tick — the guard is edge-driven and a repeated event is noise in an
     /// evidence record.
@@ -186,12 +187,12 @@ pub struct Lpc {
     /// answer is `[LPC-922]`'s Failsafe Duration Minimum counted from the moment
     /// the state was entered — and the crate publishes the state and the
     /// duration but not the instant between them.
-    state_since: (LpcState, OffsetDateTime),
+    state_since: (LpcState, StdDuration),
     /// When an active limit with a duration of its own lapses, `[LPC-909]`.
     ///
     /// `None` for a limit with no duration, which runs until it is deactivated
     /// or the operator goes quiet.
-    limit_expires_at: Option<OffsetDateTime>,
+    limit_expires_at: Option<StdDuration>,
     /// The Monitoring Appliance side of the box: MGCP scenario 1, the § 9 EEG
     /// feed-in limitation factor `[MGCP-011]`.
     ///
@@ -288,12 +289,12 @@ impl Lpc {
             actor,
             monitor,
             monitoring: false,
-            started_at,
+            clock: ElapsedClock::starting(started_at),
             last_reported: None,
             // `ControllableSystem::new` starts in `Init`, and `[LPC-922]` counts
             // the Failsafe Duration Minimum from the moment a state is entered —
             // so a box that has just started is already inside it.
-            state_since: (LpcState::Init, started_at),
+            state_since: (LpcState::Init, StdDuration::ZERO),
             limit_expires_at: None,
             events: Vec::new(),
         })
@@ -358,7 +359,7 @@ impl Lpc {
     /// a simulator, a relay input, a test. Over a real session the heartbeat
     /// arrives as a datagram and [`Driver::on_bytes`] is what carries it.
     pub fn on_heartbeat(&mut self, now: OffsetDateTime) {
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         self.system_mut().on_heartbeat(elapsed);
         self.publish(elapsed);
         self.drain(now);
@@ -372,7 +373,7 @@ impl Lpc {
     /// decides how the household meets it, and refusing at this layer would be
     /// the driver making a compliance decision on its own.
     pub fn on_limit(&mut self, write: &LimitWrite, now: OffsetDateTime) -> WriteOutcome {
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         let outcome = self
             .system_mut()
             .on_limit_write(write, LocalDecision::Apply, elapsed);
@@ -395,7 +396,7 @@ impl Lpc {
     /// The most important call in the driver: this is where a missed heartbeat
     /// becomes a failsafe.
     pub fn on_timeout(&mut self, now: OffsetDateTime) {
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         // Both clocks, in this order. The engine's own timers retire
         // acknowledgements and re-send what was not answered; the actor's are
         // where the heartbeat this box owes goes out and where a missed one
@@ -424,10 +425,10 @@ impl Lpc {
     #[must_use]
     pub fn limit_ends_at(&self) -> Option<OffsetDateTime> {
         match self.state() {
-            LpcState::Limited => self.limit_expires_at,
+            LpcState::Limited => Some(self.clock.wall(self.limit_expires_at?)),
             LpcState::Init | LpcState::Failsafe => {
                 let minimum = self.system().config().failsafe_duration;
-                Some(self.state_since.1 + time::Duration::try_from(minimum).ok()?)
+                Some(self.clock.wall(self.state_since.1.checked_add(minimum)?))
             }
             LpcState::UnlimitedControlled | LpcState::UnlimitedAutonomous => None,
         }
@@ -448,9 +449,7 @@ impl Lpc {
             (Some(a), Some(e)) => Some(a.min(e)),
             (only, None) | (None, only) => only,
         }?;
-        time::Duration::try_from(soonest)
-            .ok()
-            .map(|d| self.started_at + d)
+        Some(self.clock.wall(soonest))
     }
 
     /// The next thing that happened.
@@ -526,8 +525,7 @@ impl Lpc {
         self.limit_expires_at = write
             .duration
             .filter(|_| write.is_active)
-            .and_then(|duration| time::Duration::try_from(elapsed + duration).ok())
-            .map(|ends| self.started_at + ends);
+            .and_then(|duration| elapsed.checked_add(duration));
     }
 
     /// Report a failsafe the network operator has just written.
@@ -550,7 +548,7 @@ impl Lpc {
             direction: self.which.direction(),
             power: watts(config.failsafe),
             minimum,
-            at: self.started_at + elapsed,
+            at: self.clock.wall(elapsed),
         }));
     }
 
@@ -582,7 +580,7 @@ impl Lpc {
             self.monitor.attach(&mut self.engine, peer, elapsed);
         }
 
-        let at = self.started_at + time::Duration::try_from(elapsed).unwrap_or_default();
+        let at = self.clock.wall(elapsed);
         for event in self.monitor.handle_event(&mut self.engine, event, elapsed) {
             match event {
                 MonitoringEvent::CurtailmentChanged { factor_percent, .. } => {
@@ -617,22 +615,13 @@ impl Lpc {
         }
     }
 
-    /// `eebus`'s monotonic clock, from a wall-clock instant.
-    ///
-    /// Saturating at zero: an instant before the driver started is a caller
-    /// error, and answering "the beginning" is better than panicking inside a
-    /// control loop.
-    fn since_start(&self, now: OffsetDateTime) -> StdDuration {
-        StdDuration::try_from(now - self.started_at).unwrap_or(StdDuration::ZERO)
-    }
-
     /// Emit an event where the effective limit has actually moved.
     fn drain(&mut self, now: OffsetDateTime) {
         // Where every path already passes, so the instant a state was entered is
         // observed rather than recomputed. `[LPC-922]` counts from here.
         let state = self.state();
         if self.state_since.0 != state {
-            self.state_since = (state, now);
+            self.state_since = (state, self.clock.elapsed());
             // A limitation that has ended takes its expiry with it: a stale
             // instant would tell the planner a reduction lapses at a time
             // nothing is going to happen.
@@ -791,8 +780,9 @@ impl Driver for Lpc {
         }
         let signals = self.system().signals(lpc::DIRECTION);
         let seconds = signals.get("lpc:lastHeartbeat")?.as_f64()?;
-        self.started_at
-            .checked_add(time::Duration::seconds_f64(seconds))
+        StdDuration::try_from_secs_f64(seconds)
+            .ok()
+            .map(|at| self.clock.wall(at))
     }
 
     fn asset(&self) -> &AssetId {
@@ -806,7 +796,7 @@ impl Driver for Lpc {
     fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
         let datagram: eebus::model::Datagram = serde_json::from_slice(bytes)
             .map_err(|e| DriverError::Malformed(format!("not a SPINE datagram: {e}")))?;
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         // `handle_datagram` answers `false` for a datagram this device is not
         // the destination of, which over a point-to-point SHIP session means the
         // peer is addressing somebody else. Not an error and not silence: the
@@ -833,7 +823,7 @@ impl Driver for Lpc {
     /// nothing. A driver that forced the failsafe on a TCP reset would restrain
     /// a house for a WLAN glitch.
     fn on_link(&mut self, state: LinkState, now: OffsetDateTime) {
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         match state {
             LinkState::Up => {
                 // Re-published rather than re-installed: a new session's peer
@@ -1029,6 +1019,30 @@ mod tests {
             d.on_heartbeat(at(t));
             t += every;
         }
+    }
+
+    #[test]
+    fn a_clock_set_back_delays_neither_the_failsafe_nor_the_end_of_a_limit() {
+        let hour = time::Duration::hours(1);
+        let mut driver = lpc();
+        driver.on_heartbeat(at(0));
+        let mut write = LimitWrite::active(4_200.0);
+        write.duration = Some(StdDuration::from_mins(30));
+        driver.on_limit(&write, at(1));
+        // The transport wakes the driver at least once a second.
+        (2..=10).for_each(|second| driver.on_timeout(at(second)));
+
+        (11..=115).for_each(|second| driver.on_timeout(at(second) - hour));
+        assert_eq!(driver.state(), LpcState::Limited);
+        let late = driver.limit_ends_at().unwrap() - (at(1_801) - hour);
+        assert_eq!(
+            late,
+            time::Duration::seconds(1),
+            "the one tick it was set in"
+        );
+
+        (116..=122).for_each(|second| driver.on_timeout(at(second) - hour));
+        assert_eq!(driver.state(), LpcState::Failsafe);
     }
 
     #[test]

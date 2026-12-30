@@ -1,35 +1,20 @@
-//! The thing that owns the drivers.
+//! The registry that owns the drivers.
 //!
-//! A driver knows a protocol and nothing else: it is handed bytes and a clock
-//! and answers with events. Something has to hold a *set* of them, give each one
-//! its bytes, collect what they say, and turn that into the two things the
-//! control planes read — [`SiteState`], what the house is doing, and
-//! [`GridLimits`], what the network operator is asking for.
+//! A driver is sans-I/O: it is handed bytes and a clock and answers with events.
+//! The registry holds the *set* of them, passes each its bytes, and turns what
+//! they say into [`SiteState`], what the house is doing, and [`GridLimits`], what
+//! the network operator is asking for. It lives in `hemsd` because this is the
+//! layer that may own sockets.
 //!
-//! That is this. It is the last seam between a simulated day and a managed
-//! house, and it lives in `hemsd` rather than in `ems-drv` for one reason: it
-//! is the layer where a socket becomes legitimate. The drivers stay sans-I/O and
-//! the purity gate keeps them that way; the registry is where a real box's
-//! `tokio` loop hands bytes in and takes bytes out.
+//! # Registration is a check
 //!
-//! # Registration is a check, not a formality
+//! [`Registry::register`] and [`Registry::validate`] refuse mismatches that would
+//! be silent at runtime:
 //!
-//! A declaration nothing validates is a comment with a type, so
-//! [`Registry::register`] is what gives [`ems_drv::DriverCapabilities`] its
-//! meaning. It refuses four mismatches that would otherwise be discovered months
-//! later by a limit that never arrived:
-//!
-//! * a driver for an asset the site does not have — a typo in configuration,
-//!   which otherwise presents as a device that is simply never commanded;
-//! * two drivers for one asset, which is two sources of truth about one meter;
-//! * a **controllable** asset whose driver cannot take commands, which is a
-//!   device the arbiter will spend the day talking to and never move;
-//! * a site under § 14a with no driver that reports grid limits, which is a
-//!   household that believes it is participating and would never hear a
-//!   reduction.
-//!
-//! Each of those is silent at runtime and loud at startup, which is the right
-//! way round.
+//! * a driver for an asset the site does not have;
+//! * two commanding or two measuring drivers for one asset;
+//! * a **controllable** asset whose driver cannot take commands;
+//! * a site under § 14a with no driver that reports grid limits.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,14 +28,10 @@ use time::{Duration, OffsetDateTime};
 
 /// Which registered driver, as distinct from which asset.
 ///
-/// An asset may have two: one that **commands** it and one that **measures**
-/// it. The wallbox is the case the workspace already documented and could not
-/// configure — commanded over Modbus, and read over EEBUS EVCC/EVSOC for
-/// whether there is a car on the cable and how full it is — and the heat pump
-/// is the second, commanded over OHPCF and measured wherever a room temperature
-/// comes from. Both drivers have their own socket, their own link state and
-/// their own deadline, so a transport keyed by asset would have run one of them
-/// and silently starved the other.
+/// An asset may have two: one that **commands** it and one that **measures** it.
+/// A wallbox can be commanded over Modbus and read over EEBUS EVCC/EVSOC; a heat
+/// pump commanded over OHPCF and measured by a room sensor. Each has its own
+/// socket, link state and deadline, so transports are keyed by driver.
 ///
 /// Opaque, and handed back by [`Registry::register`] in registration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -205,36 +186,24 @@ impl Entry {
         if !self.link.is_usable() {
             return false;
         }
-        // A driver that does not measure cannot be judged by the age of a
-        // measurement. The § 14a grid driver is the case: `[A1 4.6]` is an
-        // *instruction*, so it reports limits and link state and nothing else,
-        // and asking it for a recent reading counted a perfectly connected
-        // Steuerbox as a device nobody could hear — for ever, on every box that
-        // has one. The readiness probe then stays bad on a box that is working,
-        // which is the state in which nobody looks at it again.
+        // A driver that does not measure cannot be judged by the age of a measurement.
+        // The § 14a grid driver is the case: `[A1 4.6]` is an *instruction*, so it
+        // reports only limits and link state, and an age check would count a connected
+        // Steuerbox as silent.
         //
-        // A driver that *can* measure is still judged by the age: a device may
-        // stop updating a register while its socket stays open, and only the
-        // timestamp says so.
+        // A driver that *can* measure is judged by the age, because a device may stop
+        // updating a register while its socket stays open.
         let caps = self.driver.capabilities();
         if !caps.measures {
             return true;
         }
-        // And a driver whose peer **notifies** it cannot be judged that way
-        // either, for a reason one step further in. A subscription delivers a
-        // value when it *changes*, so a hot-water tank holding 52 °C and a room
-        // holding 21 °C are silent for hours — which is the protocol working.
-        // Judging them by the age of the last reading dropped both from the
-        // site's state seconds after every reading, so the tank and the building
-        // were in the plan only in the moments just after they moved, which is
-        // the opposite of when a plan needs them.
+        // A driver whose peer **notifies** it cannot be judged by age either. A
+        // subscription delivers a value when it *changes*, so a tank holding 52 °C is
+        // silent for hours while the protocol works.
         //
-        // What such a driver owes instead is a **link**, and it reports one on
-        // its own initiative: a SHIP session that goes away takes the driver's
-        // link with it, which the branch above already catches. Where the peer
-        // stamps its readings the age is meaningful again, and the driver puts
-        // the peer's own instant on the measurement — so this is a fallback for
-        // the peers that send none rather than a blanket exemption.
+        // Such a driver owes a **link** instead: a SHIP session that goes away takes the
+        // driver's link with it, which the branch above catches. Where the peer stamps
+        // its readings, the driver puts that instant on the measurement.
         if caps.reports_on_change {
             return self.latest.is_some();
         }
@@ -339,17 +308,12 @@ impl Registry {
 
     /// Add a driver, checking that it and the site agree about what it is for.
     ///
-    /// # An asset may have two drivers, and only two
+    /// An asset may have two drivers: one that **commands** it and one that
+    /// **measures** it. Two of either are refused. A driver that does both is both.
     ///
-    /// One that **commands** it and one that **measures** it. What is refused is
-    /// two of either: two commanders is a device nobody can predict, and two
-    /// meters is two sources of truth with nothing downstream that could tell
-    /// which to believe. A driver that does both is simply both.
-    ///
-    /// Whether a *controllable* asset has a commanding driver at all is not
-    /// asked here, because it cannot be: the commanding driver may be the second
-    /// one registered. [`Registry::validate`] asks it once, when the set is
-    /// complete.
+    /// Whether a *controllable* asset has a commanding driver is checked by
+    /// [`Registry::validate`] once the set is complete, because that driver may be
+    /// the second one registered.
     ///
     /// # Errors
     /// [`RegistryError`] for any of the mismatches in the module note.
@@ -422,16 +386,11 @@ impl Registry {
         if self.shadow {
             return Ok(());
         }
-        // Asked here rather than at registration, because the commanding driver
-        // may be the second one registered: a wallbox read over EEBUS and
-        // commanded over Modbus is a household that is perfectly well managed,
-        // and judging each driver as it arrived refused the pair on the strength
-        // of the order they were listed in.
+        // Asked here because the commanding driver may be the second one registered: a
+        // wallbox read over EEBUS and commanded over Modbus is valid in either order.
         //
-        // An asset with **no** driver at all is a different fact and not this
-        // one — `undriven` reports it, and a partially commissioned box is
-        // allowed to run — so only an asset something already speaks for is
-        // checked.
+        // An asset with **no** driver at all is reported by `undriven` instead; a
+        // partially commissioned box is allowed to run.
         for asset in &site.assets {
             let id = asset.meta().id.clone();
             if !ems_realtime::guard::is_controllable(asset) {
@@ -754,18 +713,13 @@ impl Registry {
 
     /// What the house is doing, as far as the drivers can tell.
     ///
-    /// # A stale driver contributes nothing rather than something old
+    /// A measurement keeps the instant it was *observed*, and the guard refuses one
+    /// older than its own tolerance. A driver that reports itself
+    /// [`LinkState::Stale`] has its last reading dropped at once, because it knows
+    /// something the timestamp does not.
     ///
-    /// A measurement carries the instant it was *observed*, and the guard
-    /// already refuses one older than its own tolerance — so the honest thing
-    /// here is to pass the age through rather than to hide it. What the registry
-    /// adds is the link: a driver that has reported itself
-    /// [`LinkState::Stale`] has said, in so many words, that it no longer knows.
-    /// Its last reading is dropped rather than left to age out, because the
-    /// driver knows something the timestamp does not.
-    ///
-    /// The guard's response to an absent measurement is already the safe one: a
-    /// controllable device nobody can hear is assumed to be running flat out.
+    /// The guard's response to an absent measurement is the safe one: a controllable
+    /// device nobody can hear is assumed to be running flat out.
     #[must_use]
     pub fn state(&self, grid_meter: Option<&AssetId>, now: OffsetDateTime) -> SiteState {
         let mut state = SiteState::default();
@@ -790,18 +744,13 @@ impl Registry {
 
     /// The controllable assets of `site` that no driver speaks for.
     ///
-    /// Not an error, and that is a judgement rather than an oversight. The
-    /// registry refuses a driver that *cannot command* a controllable asset,
-    /// because that is a declaration contradicting itself. An asset with no
-    /// driver at all is a different thing: a box part-way through commissioning,
-    /// or a household that owns a device hems has no driver for yet. Refusing to
-    /// start would make the site model a list of what is wired rather than a
-    /// list of what is there.
+    /// Not an error: the box may be part-way through commissioning, or the household
+    /// may own a device ems has no driver for. The site model lists what is there,
+    /// not what is wired.
     ///
-    /// But it is not nothing either — the arbiter will decide a setpoint for
-    /// each of these on every tick and have nowhere to send it — so it is named
-    /// once at start-up and counted on the status surface, which is where a
-    /// fact that is equally true every second belongs.
+    /// The arbiter still decides a setpoint for each of these on every tick and has
+    /// nowhere to send it, so they are named once at start-up and counted on the
+    /// status surface.
     pub fn undriven<'a>(&'a self, site: &'a Site) -> impl Iterator<Item = &'a AssetId> {
         site.assets
             .iter()
@@ -812,17 +761,12 @@ impl Registry {
 
     /// The assets no driver has been heard from.
     ///
-    /// The number a box should put on a screen: a device nobody can hear is one
-    /// the guard is being conservative about, and being conservative costs the
-    /// household money.
+    /// The guard is conservative about a device nobody can hear, and that costs the
+    /// household money, so this number belongs on a screen.
     ///
-    /// **Age counts as well as link state.** A driver reports [`LinkState`] on
-    /// its own initiative, so a device that stops updating a register without
-    /// dropping its socket would otherwise stay `Up` for ever: the guard drops
-    /// its reading at `max_measurement_age` — nothing is unsafe — while the
-    /// screen still calls the device healthy and the household is never told why
-    /// its budget shrank. Two questions, and both have to be asked. See
-    /// [`SILENCE`].
+    /// **Age counts as well as link state.** A device can stop updating a register
+    /// without dropping its socket: its link stays `Up` while the guard drops the
+    /// reading at `max_measurement_age`. See [`SILENCE`].
     pub fn silent(&self, now: OffsetDateTime) -> impl Iterator<Item = &AssetId> {
         self.entries
             .iter()
@@ -850,14 +794,9 @@ impl Registry {
 
 /// How long a driver may be silent before the registry stops believing it.
 ///
-/// Deliberately **shorter** than the guard's own `max_measurement_age` (30 s):
-/// the two answer different questions and the order between them matters. The
-/// guard asks "may I act on this number", and answers by falling back to a
-/// conservative assumption. The registry asks "is this device being heard from",
-/// and the answer is what a household is shown and what `obsd` counts. If this
-/// were the *longer* of the two, a reading could age out of the guard — the
-/// budget shrinking, the wallbox slowing down — while the screen still called
-/// the link healthy, and nobody could tell the household why.
+/// Deliberately **shorter** than the guard's `max_measurement_age` (30 s). If it
+/// were longer, a reading could age out of the guard, shrinking the budget and
+/// slowing the wallbox, while the screen still called the link healthy.
 pub const SILENCE: Duration = Duration::seconds(10);
 
 /// Everything the drivers said, in the shape the control planes read.
@@ -972,18 +911,15 @@ impl Registry {
     }
 }
 
-/// The household's own load — everything the meter saw that no instrumented
-/// asset accounts for.
+/// The household's own load: everything the meter saw that no instrumented asset
+/// accounts for.
 ///
 /// Under the load convention the connection point equals the sum of the assets
-/// behind it, so what is left over is the part of the house nobody metered: the
-/// kettle, the lights, the fridge. It is what the load forecast is *about*, and
-/// it is computed in one place because the control loop teaches the forecast
-/// from it and the planner falls back on it — and two derivations of one
-/// quantity are two chances to get the sign wrong.
+/// behind it, so the remainder is the unmetered part of the house. The control
+/// loop teaches the load forecast from it and the planner falls back on it, so
+/// both share this one derivation and its sign.
 ///
-/// `None` where the grid meter is not being heard from. There is no useful
-/// guess: a house nobody is measuring did not use nothing.
+/// `None` where the grid meter is not being heard from.
 #[must_use]
 pub fn household_load(observed: &Observed) -> Option<Power> {
     let grid = observed.state.grid.and_then(|m| m.power)?;
@@ -1711,15 +1647,12 @@ mod tests {
 
     #[test]
     fn the_controllable_devices_nothing_speaks_for_are_named() {
-        // Not refused, and that is the judgement. A driver that *cannot command*
-        // a controllable asset is a declaration contradicting itself and is
-        // refused; an asset with no driver at all is a box part-way through
-        // commissioning, or a household that owns a device hems has no driver
-        // for yet. Refusing would make the site model a list of what is wired
-        // rather than a list of what is there.
+        // Not refused: an asset with no driver at all is a box part-way through
+        // commissioning, or a device ems has no driver for yet. Only a driver that
+        // *cannot command* a controllable asset is refused.
         //
-        // But the arbiter decides a setpoint for each of them every tick and has
-        // nowhere to send it, so they are counted rather than left implicit.
+        // The arbiter still decides a setpoint for each of them every tick, so they are
+        // counted.
         let s = site();
         let mut r = Registry::new();
         assert!(

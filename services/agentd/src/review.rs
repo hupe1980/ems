@@ -1,26 +1,14 @@
-//! The cadence, and what it leaves behind.
+//! The review loop: on a cadence, read the fleet once and run every specialist.
 //!
-//! # A review, not a subscription
+//! The trigger is a cadence rather than an event, because a specialist answers a
+//! question about a population over a window, and one box's day changes such an
+//! answer by one row.
 //!
-//! Both specialists answer a question about a **population over a window** —
-//! which of a week's § 14a breaches share a cause, what a fleet's saving figure
-//! rests on. One box reporting one day changes such an answer by one row, so a
-//! per-event trigger would be ten thousand reviews a day on a fleet of ten
-//! thousand households, each reading the whole window to reach very nearly the
-//! previous answer. The trigger is a **cadence**, and what a run reads is stated
-//! by [`SPECIALISTS`].
+//! The summary is fetched **once** per review and handed to every one of
+//! [`SPECIALISTS`] as its run input. The specialists therefore agree about the
+//! fleet, and the journal holds the input each finding was drawn from.
 //!
-//! # One read, every specialist
-//!
-//! The summary is fetched **once** per review and handed to each specialist as
-//! its run input. Two properties, not optimisations: the specialists cannot
-//! disagree about the fleet, and the input is in the journal — so *"why did the
-//! queue say that in March"* is answered by reading the March run rather than by
-//! asking `obsd` what it says now.
-//!
-//! It is labelled [`Tainted::from_source`] rather than trusted, because it
-//! crossed a socket. Nothing here acts on it, but a plane that recorded
-//! fleet data as operator-vouched would be a plane whose labels mean nothing.
+//! The input is labelled [`Tainted::from_source`] because it crossed a socket.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -147,13 +135,8 @@ pub const UPSTREAM: &str = "obsd";
 
 /// The probe a daemon registers **before** it serves.
 ///
-/// `Health::new` starts a daemon ready, which is right for one with nothing to
-/// check and wrong for this one: an advisory queue that has never been filled
-/// looks exactly like a fleet in good order, so a plane reported ready before
-/// its first review would answer "nothing to report" about a fleet it has not
-/// read. Registering the probe unready is how that becomes a state an
-/// orchestrator can see (`Health::new`'s own note says this is the caller's
-/// decision, made by registering a probe before serving).
+/// `Health::new` starts a daemon ready. This one must not be: before the first
+/// review the queue is empty, which looks like a fleet in good order.
 #[must_use]
 pub fn not_reviewed_yet() -> ems_service::Probe {
     ems_service::Probe::bad("no review has completed yet")
@@ -162,14 +145,12 @@ pub fn not_reviewed_yet() -> ems_service::Probe {
 /// Run every specialist once over one window.
 ///
 /// Returns what each said, in [`SPECIALISTS`] order. A specialist whose run
-/// failed is **absent** rather than reported as having found nothing: an empty
-/// queue means a compliant fleet, and a failure that rendered as one would be
-/// the most expensive kind of wrong answer this daemon can give.
+/// failed is **absent** rather than reported as having found nothing, because
+/// an empty proposal means a compliant fleet.
 ///
 /// # Errors
 /// [`UpstreamError`] where the window could not be read at all. Nothing is
-/// recorded then, so the queue keeps the last answer it had — which is stale and
-/// says which window it was about, rather than empty and saying nothing.
+/// recorded then, so the queue keeps its last answer and that answer's window.
 pub async fn review_once(
     runtime: &Runtime,
     upstream: &dyn Upstream,
@@ -274,13 +255,10 @@ pub async fn review_loop(
                 tracing::info!(findings, "a review completed");
             }
             Err(error) => {
-                // **Not ready**, which is the same answer `forecastd` gives when
-                // its fetch fails and for the same reason: what this daemon then
-                // serves is a queue about a window it can no longer confirm, and
-                // an advisory queue read as current when it is a day old is
-                // worse than one that is visibly absent. `Health::bad` keeps the
-                // instant it was last good, so the readiness body says *how*
-                // stale rather than only that something is wrong.
+                // **Not ready**, as in `forecastd` when its fetch fails: the
+                // queue is about a window this daemon can no longer confirm.
+                // `Health::bad` keeps the instant it was last good, so the
+                // readiness body says how stale it is.
                 health.bad(UPSTREAM, error.to_string());
                 if error.is_worth_retrying() {
                     tracing::warn!(%error, "a review could not read the fleet; retrying next round");
@@ -381,15 +359,8 @@ mod tests {
         assert_eq!(proposal, triage.proposal, "the same answer, re-derived");
     }
 
-    /// The identifier an operator's dashboard reads is unchanged by having
-    /// become a type.
-    ///
-    /// `Reviewed.run` was a `String` built with `RunId::to_string()`; it is now
-    /// a `RunId`. That is only safe to do silently because `agentplane` 0.32
-    /// made `Serialize` write what `Display` already wrote, and "only safe
-    /// because of an upstream release note" is exactly the kind of claim that
-    /// wants an assertion rather than a comment. A field on a served API is a
-    /// wire form, and a wire form nothing pins is one that moves.
+    /// `Reviewed.run` is a served field, so its wire form is pinned: `RunId`
+    /// serialises to the string `Display` writes.
     #[test]
     fn the_run_identifier_is_the_same_string_on_the_wire_as_in_a_log() {
         let id = RunId::generate();

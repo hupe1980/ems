@@ -14,16 +14,13 @@ use ems_forecast::quantile::Band;
 
 use crate::store::{Store, StoreError};
 
-/// How much of a day must be scored before its coverage is a day's worth.
+/// How much of a day must be scored before its coverage is a day's worth, in
+/// slots.
 ///
-/// Half. A coverage figure is a fraction of the slots that fell inside their
-/// band, and `obsd` merges each day as **one episode** — one draw — regardless
-/// of how many slots stand behind it. So a box that saw eight slots after a
-/// restart and reported them as a day would give a handful of quarter hours the
-/// same weight in a fleet's calibration as a household that ran all day.
-///
-/// Half rather than all, because insisting on ninety-six would throw away every
-/// day a box was restarted on, and a box under a rollout is restarted often.
+/// `obsd` merges each day as **one episode**, however many slots stand behind it,
+/// so a few quarter hours after a restart must not weigh as much as a full day.
+/// Half a day, because requiring all ninety-six would discard every day on which
+/// a box was restarted.
 const ENOUGH_OF_A_DAY: usize = 48;
 
 /// What the box forecast for a slot, kept until the slot has happened.
@@ -151,16 +148,13 @@ impl Unplanned {
 
 /// What the hardware would not take, accumulated across a day.
 ///
-/// The counterpart of [`Unplanned`] on the other seam: not "the arbiter had no
-/// plan" but "the arbiter had one and the device could not hold it". Kept in
-/// memory for the same reason — it is two numbers a day, and a row per tick of
-/// ordinary operation would be a lot of rows to answer them.
+/// [`Unplanned`] counts ticks with no plan; this counts ticks where the arbiter
+/// decided and the device could not hold the value. Kept in memory, because it is
+/// two numbers a day.
 ///
-/// Unlike [`Unplanned`] a restart is **not** reported as an absence: a partial
-/// count of clipped ticks is still a true statement about the ticks it saw, and
-/// the failure it is watching for is a device that refuses commands *often*
-/// rather than one that refused exactly `n` of them. Under-reporting after a
-/// reboot understates a problem; refusing to report understates it to zero.
+/// Unlike [`Unplanned`], a restart is **not** reported as an absence: a partial
+/// count is still true of the ticks it saw, and the fault it watches for is a
+/// device that refuses commands *often*.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Clipping {
     ticks: u32,
@@ -184,18 +178,13 @@ impl Clipping {
 
 /// The furthest the connection point went over its § 9 EEG ceiling today.
 ///
-/// § 14a is recorded as *events* — a network operator's instruction has a
-/// beginning and an end and `[A1 7.2]` asks for a record of it — so the day's
-/// § 14a compliance can be read back out of the store. § 9 Abs. 2 is not an
-/// event: it applies to the plant by force of law all day, every day, and there
-/// is nothing to open a record against. It is therefore accumulated as the loop
-/// runs, exactly like [`Clipping`], and for the same reason: a statute nobody
-/// measures against is a statute nobody is keeping.
+/// A § 14a instruction is an *event* the store records under `[A1 7.2]`. § 9
+/// Abs. 2 applies all day by force of law and has no event, so this is
+/// accumulated as the loop runs, like [`Clipping`].
 ///
 /// Measured on the **instantaneous** Einspeiseleistung, because § 9 Abs. 2 says
-/// Leistung. The quarter-hour registers in the store answer a different and
-/// coarser question, and a roof can sit above the statutory limit for minutes
-/// inside a slot whose average is under it.
+/// Leistung: a roof can exceed the limit for minutes inside a slot whose average
+/// is under it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FeedIn {
     worst_overshoot_w: f64,
@@ -227,16 +216,12 @@ impl FeedIn {
 /// Build the KPIs for the Berlin calendar day `date`, from what the box wrote
 /// down.
 ///
-/// The day boundary comes from `metering::time::calendar`, which is the same one
-/// `[A1 10.1]` and the Zählzeitdefinitionen are written in — and the only one
-/// that tiles a DST transition without a gap or an overlap. A day computed from
-/// a fixed `+01:00` would lose an hour every March and double one every October,
-/// on the two days of the year a household is most likely to look.
+/// The day boundary comes from `metering::time::calendar`, the one `[A1 10.1]`
+/// and the Zählzeitdefinitionen are written in. It tiles a DST transition without
+/// a gap or an overlap.
 ///
-/// `None` where the box has no register for that day at all — a box that was off,
-/// or one whose prices never arrived. Reporting a day of zeroes would put a
-/// household on the fleet's roll with no imports, no exports and perfect
-/// compliance, which is what a box that was unplugged looks like.
+/// `None` where the box has no register for that day at all. A day of zeroes
+/// would read as a household with perfect compliance.
 ///
 /// # Errors
 /// [`StoreError`] where the box's own store cannot be read.

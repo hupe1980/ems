@@ -121,13 +121,10 @@ async fn one_sites_events_are_an_index_scan() {
 async fn the_retention_sweep_does_not_read_the_whole_table() {
     // `[A1 7.3]`'s sweep runs daily over every household and deletes **one day**
     // of a two-year record. Without an index on `slot_start` that is a full scan
-    // of the fleet's whole settlement record to remove a fraction of a per cent
-    // of it — which is why that index exists even though it competes with the
-    // key index on the query above.
+    // of the fleet's settlement record.
     //
-    // The cutoff matters to what this proves: asking to delete most of the table
-    // correctly plans as a sequential scan, and a test written that way would
-    // fail for the right reason and the wrong cause.
+    // The cutoff matters: a delete of most of the table correctly plans as a
+    // sequential scan.
     let fixture = loaded().await;
     let client = fixture.db.get().await.expect("a connection");
     let rows = client

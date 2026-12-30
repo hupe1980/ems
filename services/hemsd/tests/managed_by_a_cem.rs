@@ -129,18 +129,12 @@ fn event_name(e: &CemEvent) -> String {
 
 /// A real Customer Energy Manager, on a real socket.
 ///
-/// `s2-kit`'s own [`CemSession`] driven by its own [`Driver`], rather than a
-/// hand-written sequence of frames. That is the point rather than a convenience:
-/// the engine performs the handshake in the order S2 specifies, acknowledges what
-/// the standard says must be acknowledged, and — the part this file is for —
-/// **validates every message the box sends against the rule catalogue** before
-/// accepting it. A test that wrote its own frames would be testing the box
-/// against a peer that exists nowhere.
+/// `s2-kit`'s own [`CemSession`] driven by its own [`Driver`]: it performs the
+/// handshake in the order S2 specifies, acknowledges what must be acknowledged,
+/// and **validates every message the box sends against the rule catalogue**.
 ///
-/// S2's binding says nothing about authentication, so the credential rides in the
-/// ordinary `Authorization` header — S2 Connect's own rule, and the same scheme
-/// every other surface in this workspace uses. `WebSocket::connect` puts it
-/// there, so nothing here builds a handshake request by hand.
+/// The credential rides in the ordinary `Authorization` header, S2 Connect's own
+/// rule; `WebSocket::connect` puts it there.
 struct Manager {
     session: CemSession,
     driver: Driver<Dialled>,
@@ -275,16 +269,8 @@ impl Manager {
 
     /// Fail if the validator had anything to say about what the **box** sent.
     ///
-    /// The whole value of driving a real CEM. A rule-numbered refusal or warning
-    /// against one of this box's own messages is a defect in this product, and it
-    /// is one that "the far end did not crash" would never have found.
-    ///
-    /// There is no allowlist. Every rule in the catalogue is a failure here with
-    /// no way to opt out, which is what makes the check mean anything: the one
-    /// disagreement this workspace ever had — `S2-RMD-003`, whether a battery may
-    /// be storage, load *and* generator for electricity — was settled by the
-    /// standard's own `maxItems: 3` on `roles`, and the rule was narrowed to the
-    /// `(role, commodity)` pair rather than tolerated here.
+    /// There is no allowlist: a rule-numbered refusal or warning against one of this
+    /// box's own messages is a defect in this product.
     fn assert_clean(&self) {
         for event in &self.seen {
             let (what, report) = match event {
@@ -516,16 +502,12 @@ async fn there_is_nothing_to_manage_on_an_asset_this_household_does_not_have() {
 
 /// A § 14a reduction overrides an instruction, and the manager is **told**.
 ///
-/// The half of an S2 implementation that is usually left out, and leaving it out
-/// is not cosmetic. An instruction is answered `Accepted` the moment it decodes,
-/// which is an answer about the *wire*; whether the household actually carries it
-/// out is a different question, and a network operator's reduction arrives after
-/// the first answer has been given. A manager that is never told has sold
-/// flexibility the grid took back, and `[BK6-22-300 A1 4.6 S. 3]` is what took it.
+/// An instruction is answered `Accepted` the moment it decodes, which says only
+/// that the *wire* worked. A network operator's reduction can take the
+/// flexibility back afterwards (`[BK6-22-300 A1 4.6 S. 3]`).
 ///
-/// The control loop is not run here — this drives the seam directly, because what
-/// is under test is that the override *reaches the wire*, and the arbiter's own
-/// precedence is pinned where it is decided (`ems-realtime`).
+/// The control loop is not run here: this tests that the override *reaches the
+/// wire*. `ems-realtime` tests the arbiter's precedence.
 #[tokio::test]
 async fn a_manager_is_told_when_the_grid_overrides_its_instruction() {
     let (address, cem, site) = a_box_that_can_be_managed().await;
@@ -625,16 +607,8 @@ async fn a_manager_is_told_when_the_grid_overrides_its_instruction() {
 /// Nothing this box serves about a household is served without the household's
 /// own credential.
 ///
-/// The gate is a **layer over the whole assembly** rather than a check in each
-/// handler, so what this asserts is the assembly: every surface `main` puts up,
-/// refused without a token and answered with one. A route added tomorrow is
-/// covered by a decision nobody has to remember to repeat — which is the defect
-/// `obsd` shipped when four call sites each spelled the test themselves.
-///
-/// The § 14a properties never depended on this: everything both surfaces produce
-/// is a *desire* the guard narrows. What depended on it is a household's
-/// electricity — `/v1/status` says what every device is doing, `/v1/series` is
-/// the Data Act's local API — and its right to decide who drives its house.
+/// The gate is a **layer over the whole assembly**, so this tests the assembly:
+/// the surfaces `main` puts up are refused without a token and answered with one.
 #[tokio::test]
 async fn the_box_answers_nothing_about_a_household_without_its_credential() {
     let (address, _cem, site) = a_box_that_can_be_managed().await;
@@ -705,14 +679,8 @@ async fn the_box_answers_nothing_about_a_household_without_its_credential() {
 
 /// A household can see **which** manager is driving its house, and withdraw one.
 ///
-/// The § 14a side has had this since the SHIP trust store: a Steuerbox is
-/// trusted by SKI, shown on a screen and forgotten from one. A Customer Energy
-/// Manager drove the same house holding the household's *own* credential, so a
-/// household could see that something was driving its battery and not what — and
-/// could revoke it only by rotating the token every other surface uses.
-///
-/// Four claims, and the last is the one that makes it a revocation rather than a
-/// label: the credential stops working, and the household's own does not.
+/// After the withdrawal the manager's credential stops working and the
+/// household's own does not.
 #[tokio::test]
 async fn a_manager_is_named_and_can_be_withdrawn() {
     let household = hemsd::Household::build(&hemsd::HouseholdConfig::default())

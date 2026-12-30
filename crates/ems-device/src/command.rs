@@ -82,25 +82,11 @@ impl Decision {
 
 /// The power `asset` will actually take if it is asked for `wanted`.
 ///
-/// Some devices are **semi-continuous**: a charge point is off, or somewhere
-/// between the 6 A of IEC 61851 and its maximum, with nothing in between. Asking
-/// one for 3,7 kW on three conductors is asking for 5,3 A, and it answers by
-/// charging nothing at all.
-///
-/// Every layer above has to know that. Otherwise the arbiter commands the value,
-/// the energy tracker counts it as delivered, the plan falls behind by exactly
-/// that much, and the only place the truth appears is the meter.
-///
-/// A request below the minimum therefore resolves to **zero**, not up to the
-/// minimum. Up would be the tempting choice — a semi-continuous device can
-/// deliver a fractional average by running at its minimum for part of a slot —
-/// and it is wrong twice over. The planner's own semi-continuous constraint
-/// already guarantees it never *asks* for a fraction, so the only requests below
-/// the minimum are the two where more power is the wrong answer: the tail of a
-/// slot whose energy has already been delivered, and a guard that has cut the
-/// device below what it can start on. Rounding either of them up buys energy
-/// nobody wanted. On the reference winter day it bought 2,2 kWh of it, at the
-/// evening price.
+/// A charge point is **semi-continuous**: off, or between the 6 A of IEC 61851
+/// and its maximum. A request below its minimum resolves to **zero**, never up
+/// to the minimum: such a request is either the tail of a slot whose energy has
+/// been delivered, or a guard that has cut the device below what it can start
+/// on, and neither calls for more power.
 #[must_use]
 pub fn realisable(asset: &Asset, wanted: Power, mode: PhaseMode, allowed: Envelope) -> Power {
     match asset {
@@ -113,30 +99,13 @@ pub fn realisable(asset: &Asset, wanted: Power, mode: PhaseMode, allowed: Envelo
                 candidate
             }
         }
-        // A hot-water tank is the other device with no dial. An immersion
-        // heater and a small hot-water heat pump are both **on or off**, and
-        // `commands_for` sends the only thing their driver accepts: a contact
-        // state.
+        // An immersion heater and a small hot-water heat pump are **on or off**,
+        // so the request rounds to the nearer of the two, and the envelope decides
+        // whether the rating is available.
         //
-        // So it rounds to the **nearest** of the two values it has, and the
-        // envelope decides whether the upper one is available at all. Both
-        // halves of that are load-bearing:
-        //
-        // * rounding *down* only — refusing to run until the request reaches the
-        //   full rating — starves the tank. The arbiter tracks a slot's energy,
-        //   so it asks for the *average* power the slot still needs, and a
-        //   device that waits for its own rating never runs while that average
-        //   is below it. Measured on the § 9 EEG reference day, the tank emptied
-        //   completely and the household lost 0,3 kWh of hot water it had asked
-        //   for — €0,90 at the objective's own price, which was two thirds of
-        //   that day's entire saving.
-        // * rounding *up* without asking the envelope hands the device more than
-        //   the guard allowed it, which under a § 14a budget is an exceedance
-        //   rather than a rounding error.
-        //
-        // Together they are ordinary bang-bang: the tank runs at its rating when
-        // the slot needs about that much on average, stops when the energy is
-        // in, and never crosses a limit to do it.
+        // Waiting for a request at the full rating would starve the tank, because
+        // the arbiter asks for the average power a slot still needs. Rounding up
+        // without asking the envelope would exceed a § 14a budget.
         Asset::Dhw(tank) => {
             let full = tank.heater.max(Power::ZERO);
             if full > Power::ZERO && allowed.ceiling >= full - EPS && wanted >= full * 0.5 {
@@ -159,23 +128,12 @@ const EPS: Power = Power::new_const(1e-3);
 
 /// The one power a device has, where it has exactly one.
 ///
-/// A hot-water tank is on at its rating or off; there is nothing in between and
-/// nothing above. That is a different shape from a charge point, which is off or
-/// anywhere in a **range** above its minimum, and the difference decides how the
-/// arbiter should track a slot's energy through it.
-///
-/// For a device with a range, the average power a slot still needs is itself a
-/// value the device can hold, so asking for it is right. For a device with one
-/// operating point it is not, and asking for it means asking for nothing until
-/// the average happens to reach half the rating — by which time the device has
-/// to run flat out for the rest of the slot, and any interruption at all leaves
-/// the energy undelivered. Measured on the § 9 EEG reference day, that emptied
-/// the tank and lost the household hot water it had asked for.
-///
-/// So the arbiter runs a single-speed device **early**: at its rating for as
-/// long as the slot still owes energy, then off. That is ordinary bang-bang, it
-/// is what a thermostat behind a relay does, and it cannot under-deliver by
-/// waiting.
+/// A hot-water tank is on at its rating or off, unlike a charge point, which
+/// can hold any power in a range above its minimum. The average power a slot
+/// still needs is therefore not something a tank can be asked to hold, and
+/// waiting until that average reaches half the rating leaves no slack for an
+/// interruption. The arbiter runs such a device **early**: at its rating while
+/// the slot still owes energy, then off.
 #[must_use]
 pub fn single_speed(asset: &Asset) -> Option<Power> {
     match asset {

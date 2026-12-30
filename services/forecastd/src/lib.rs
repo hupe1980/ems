@@ -1,31 +1,15 @@
-//! `forecastd` — what the sky is going to do, for a household's own roof.
+//! `forecastd` — the weather a household's PV forecast is computed from.
 //!
-//! `ems-forecast::weather` parses ICON-D2 out of Open-Meteo and
-//! `ems-forecast::solar` turns irradiance into what *this* array would make.
-//! Both are pure functions. This is the process that fetches, caches and serves
-//! them.
+//! It fetches, caches and serves irradiance and temperature.
+//! `ems-forecast::weather` parses ICON-D2 out of Open-Meteo, and
+//! `ems-forecast::solar` turns irradiance into what an array would make.
 //!
-//! # It serves weather, not a forecast
+//! It serves weather, not a production forecast. The correction for shading,
+//! soiling and the rest of one roof is `ems-forecast::residual`'s, learned and
+//! applied **on the box** from that box's own metering.
 //!
-//! The distinction is the whole architecture. A weather model knows about the
-//! sky and knows nothing about the tree that shades the east string, the chimney,
-//! or the fact that this roof has not been cleaned since 2023. Turning modelled
-//! irradiance into a *forecast* is `ems-forecast::residual`'s job and it happens
-//! **on the box**, from that box's own metering — because the correction is a
-//! property of one roof and cannot be learned centrally without the meter that
-//! sees it.
-//!
-//! So what crosses the wire is irradiance and temperature, and the household's
-//! own residual model is applied to it locally. A fleet service that shipped
-//! finished production forecasts would be a fleet service that had to know every
-//! roof.
-//!
-//! # Why the cache is the same shape as `tariffd`'s
-//!
-//! For the same reason: a box with no WAN still has to plan. A weather run is
-//! good for hours, so an outage that lasts one is invisible; the readiness probe
-//! is computed from how much of the horizon is *covered* rather than from when
-//! the last request returned.
+//! The cache lets a box plan through an outage. Readiness is computed from how
+//! much of the horizon is *covered*, not from when the last request returned.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, clippy::pedantic)]

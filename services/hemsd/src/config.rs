@@ -79,15 +79,12 @@ pub struct Settings {
     pub serial_buses: BTreeMap<String, SerialBus>,
     /// What speaks to the hardware. One entry per device.
     pub drivers: Vec<DriverSettings>,
-    /// Where the box keeps its own two years, and what it has learned.
+    /// Where the box keeps its two years of records, and what it has learned.
     ///
-    /// `None` runs entirely in memory, which is right for a demonstration and
-    /// wrong for a household: `[A1 7.3]` documents a control event for two years
-    /// and G3 says the house is never worse off when the cloud is gone, so a
-    /// record that exists only once it has been uploaded is an intention with a
-    /// network dependency. It is also where the box keeps what it has *learned* —
-    /// the correction its own roof has earned and its own household's quarter
-    /// hours — and without it a reboot costs a fortnight of both.
+    /// `None` runs entirely in memory, which suits a demonstration only: `[A1 7.3]`
+    /// documents a control event for two years, and that record must not depend on
+    /// an upload (G3). The store also holds the learned roof correction and
+    /// household load profile, which a reboot would otherwise lose.
     pub store_path: Option<std::path::PathBuf>,
     /// Where the box keeps its own one-second measurement series, and for how
     /// long.
@@ -177,19 +174,14 @@ impl AsMut<ems_service::Settings> for Settings {
 pub struct ControlSettings {
     /// How often the guard and the arbiter decide, in seconds.
     ///
-    /// The guard needs it as more than a schedule: a bound on a *state* — a
-    /// backup reserve, a tank's ceiling — is only a bound on a *rate* once you
-    /// know how long the rate will be held for, so this number is an input to
-    /// the arithmetic and not only to the timer.
+    /// The guard uses it in its arithmetic as well: a bound on a *state* (a backup
+    /// reserve, a tank's ceiling) becomes a bound on a *rate* only for a known
+    /// holding time.
     ///
-    /// It decides one more thing, and it is the § 9 EEG one. The guard lends the
-    /// inverter the household's own consumption as feed-in headroom, which the
-    /// statute allows because it bounds the Einspeisung at the connection point
-    /// — but a loan is outstanding until the guard next runs, so a thermostat
-    /// that cuts out puts the roof over a statutory ceiling for exactly one of
-    /// these. `GuardConfig::lend_window` is what turns that into a fraction: at
-    /// a second the whole draw is lendable, and a box asked to tick once a
-    /// minute lends a sixth of it and curtails the rest.
+    /// It also sets how much of the household's own consumption the guard may lend
+    /// the inverter as feed-in headroom under § 9 EEG. A load that cuts out leaves
+    /// the roof over the ceiling until the next tick, so `GuardConfig::lend_window`
+    /// lends the whole draw at one second and a sixth of it at one minute.
     pub tick_period_s: u64,
     /// How often the planner re-solves, in seconds.
     ///
@@ -623,17 +615,11 @@ impl TariffSettings {
 
 /// Which § 14a network-charge module the household chose.
 ///
-/// # Modul 3 is transcribed, never invented
-///
-/// There is no machine-readable national format for a Modul 3 calendar: it is a
-/// PDF or an Excel sheet per network operator. This workspace will not invent
-/// one — but an installer standing in a cellar with the operator's price sheet
-/// can *transcribe* it, and [`Modul3Settings`] is where. What makes that safe
-/// rather than a second way to be wrong is that the box **refuses to start** on
-/// a calendar that breaks the Anwendungshilfe: `run --check` runs
-/// `ems_grid::modul3::Modul3Calendar::assess` before a byte moves, and a
-/// household billed on a non-conformant calendar is a year of somebody's
-/// electricity priced against a tariff nobody may sell.
+/// There is no machine-readable national format for a Modul 3 calendar, so an
+/// installer transcribes the network operator's price sheet into
+/// [`Modul3Settings`]. The box **refuses to start** on a calendar that breaks the
+/// Anwendungshilfe; `run --check` applies the same
+/// `ems_grid::modul3::Modul3Calendar::assess`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Modul {
@@ -971,17 +957,14 @@ impl Default for SiteSettings {
 
 /// Which house this is, thermally.
 ///
-/// Either an archetype — what an installer can answer from the front door — or
-/// the four parameters of the two-mass model, for somebody who has them from a
-/// building simulation. An explicit parameter wins over the archetype, so a
-/// household can pick the closest class and correct the one number it knows.
+/// Either an archetype or the four parameters of the two-mass model. An explicit
+/// parameter wins over the archetype, so a household can pick the closest class
+/// and correct the one number it knows.
 ///
-/// It is a **prior**, not a fact: the box identifies its own building from the
-/// household's own thermometer once it has watched a few excited days
-/// (`ems_forecast::building`). What the prior buys is the weeks before that,
-/// and the difference is not cosmetic — the fabric capacity decides whether
-/// pre-heating into a cheap hour pays at all, and it spans a factor of five
-/// across the classes.
+/// It is a **prior**: the box identifies its own building from the room
+/// thermometer after a few excited days (`ems_forecast::building`). Until then
+/// the prior matters, because the fabric capacity decides whether pre-heating
+/// into a cheap hour pays, and it spans a factor of five across the classes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct BuildingSettings {
@@ -1008,15 +991,12 @@ pub struct BuildingSettings {
     pub internal_gain_kw: Option<f64>,
     /// Which way the glazing mostly faces, degrees clockwise from north.
     ///
-    /// 180 is a south front, and it is the default because it is the orientation
-    /// a German house is built to where the plot allows. It matters: the same
-    /// aperture facing east sees its sun before the house is cold and none of it
-    /// at four in the afternoon.
+    /// The default is 180, a south front. The same aperture facing east gets its sun
+    /// in the morning and none in the late afternoon.
     ///
-    /// It is the plane [`Rc2::solar_aperture_m2`] is driven with, so the value
-    /// here and the value the box **identifies** the aperture against are the
-    /// same by construction — an azimuth that is wrong makes the fitted aperture
-    /// absorb the error rather than making the model diverge.
+    /// [`Rc2::solar_aperture_m2`] is driven with this plane, and the box
+    /// **identifies** the aperture against the same one. A wrong azimuth is therefore
+    /// absorbed by the fitted aperture and does not make the model diverge.
     pub facade_azimuth_deg: f64,
 }
 
@@ -1908,15 +1888,12 @@ impl ChargingSettings {
 
     /// The first slot the car is gone, inside `horizon`.
     ///
-    /// Half-open, like every other deadline in the planner, and that is not a
-    /// presentation choice: read as "the last slot it can charge in", a car
-    /// leaving at seven is planned as though it could still be charging at
-    /// 07:14, and at 11 kW that is 2,75 kWh the car never receives.
+    /// Half-open, like every other deadline in the planner: a car leaving at seven
+    /// does not charge in the slot that starts at 07:00.
     ///
-    /// The **next** occurrence of the time of day, so a plan made at ten in the
-    /// evening aims at tomorrow morning rather than at one that has passed.
-    /// `None` where the departure is not a time, or is beyond the horizon —
-    /// which is a car that has all the time in the world and needs no deadline.
+    /// It is the **next** occurrence of the time of day, so a plan made at ten in
+    /// the evening aims at tomorrow morning. `None` where the departure is not a
+    /// time or lies beyond the horizon.
     #[must_use]
     pub fn departure_slot(
         &self,
@@ -2260,16 +2237,10 @@ meter_id = "06855817"
 
     #[test]
     fn a_bidirectional_wallbox_is_offered_as_a_producer() {
-        // Three separate places read `Evse::bidirectional` — the envelope's
-        // floor in `ems_core::asset`, the roles in `ems_flex::map`, the
-        // discharge operation mode in `ems_flex::describe` — and each had a
-        // unit test for both branches. What nothing had was a way to *reach* the
-        // true one: the daemon wrote `bidirectional: false` into every wallbox
-        // in the country and no setting said otherwise, so a V2H household was
-        // unconfigurable and the three true branches were dead on a real box.
-        //
-        // This asserts the chain rather than the flag: a setting, through the
-        // site, to the thing a Customer Energy Manager is actually told.
+        // `Evse::bidirectional` is read in three places: the envelope's floor in
+        // `ems_core::asset`, the roles in `ems_flex::map` and the discharge operation
+        // mode in `ems_flex::describe`. This asserts the whole chain, from the setting
+        // through the site to what a Customer Energy Manager is told.
         let evse = |bidirectional: bool| {
             let settings = SiteSettings {
                 evse_bidirectional: bidirectional,

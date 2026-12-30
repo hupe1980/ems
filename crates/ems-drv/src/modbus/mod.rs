@@ -798,19 +798,11 @@ impl SunSpec {
 
     /// What the device says it will actually do, read off its own registers.
     ///
-    /// Two things can have gone wrong and neither shows in the write answer.
-    /// The device may have **clipped** the percentage — an inverter with a
-    /// minimum curtailment step, or one that refuses to go below some floor —
-    /// which is a smaller reduction than the guard commanded and a number the
-    /// plan needs. Or it may have taken `WMaxLimPct` and left `WMaxLim_Ena` at
-    /// zero, which is the classic way to curtail nothing at all and believe
-    /// otherwise: the setpoint is stored, the limit is not in force, and every
-    /// layer above reports a compliant house until the meter disagrees.
+    /// Two faults do not show in the write answer. The device may have
+    /// **clipped** the percentage, which the plan has to know. Or it stored
+    /// `WMaxLimPct` and left `WMaxLim_Ena` at zero, so the limit is not in force.
     ///
-    /// A short answer is not read optimistically. A device that returned fewer
-    /// registers than the model has is one whose enable flag was not in the
-    /// reply, and assuming it is set would be inventing the confirmation this
-    /// whole exchange exists to obtain.
+    /// A reply too short to hold the enable flag is not a confirmation.
     fn readback(&self, wanted: u16, regs: &[u16], now: OffsetDateTime) -> CommandOutcome {
         let Some((&raw, &enabled)) = regs.first().zip(regs.get(ENABLE_OFFSET)) else {
             return CommandOutcome {

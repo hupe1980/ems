@@ -1,25 +1,13 @@
 //! The Model Context Protocol surface of `agentd`.
 //!
 //! Mounted at `/mcp` on the port the daemon already binds, over the same queue
-//! the REST route reads — so the two surfaces cannot come to different
-//! conclusions about what the specialists said.
-//!
-//! # Read-only, and here that is structural rather than a hint
-//!
-//! Every fleet daemon's `/mcp` is read-only. On this one there is nothing that
-//! could be otherwise: the only state `agentd` holds is what its own specialists
-//! concluded, `Advice` is a leaf type nothing in this workspace consumes, and no
-//! authority derivable here holds a capability that writes. An agent on
-//! the other end of this surface reads the same queue an operator does.
-//!
-//! # And it says what a finding is *not*
+//! the REST route reads. It is read-only: no authority derivable here holds a
+//! capability that writes.
 //!
 //! Every tool description states that these are proposals about a population and
-//! that the exact answers are `obsd`'s and `histd`'s. That is not politeness: a
-//! model reading "four of five breaches were unplanned" without being told it is
-//! a correlation over a window will quote it as a fact about a household, and the
-//! household it names will be one of the five that happened to be listed as
-//! evidence.
+//! that the exact answers are `obsd`'s and `histd`'s. Without that, a model
+//! would quote a correlation over a window as a fact about one household named
+//! in the evidence.
 
 use std::sync::Arc;
 

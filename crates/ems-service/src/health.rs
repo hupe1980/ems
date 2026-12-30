@@ -150,16 +150,10 @@ impl Health {
     /// Run a task the process cannot do its job without, and fail `/livez` if
     /// it ever stops.
     ///
-    /// Without it `/livez` answers 200 from a process whose control loop has
-    /// panicked, and an orchestrator told to restart a wedged process never
-    /// restarts it.
-    ///
-    /// A **clean** end is not a fault. A vital task that returns because
-    /// shutdown was asked for is a process on its way out, and failing liveness
-    /// then would have an orchestrator send `SIGKILL` in the middle of a drain.
-    /// So the flag drops on a panic, on a cancellation, and on a vital task that
-    /// returned while nobody asked it to — which is the case a restart clears
-    /// and nothing else notices.
+    /// The flag drops on a panic, on a cancellation, and on a task that returned
+    /// while nobody asked it to. A clean end after shutdown was triggered is not
+    /// a fault: failing liveness then would have an orchestrator send `SIGKILL`
+    /// in the middle of a drain.
     ///
     /// `cargo xtask check-vital` fails the build on a daemon that spawns a
     /// background loop without this.

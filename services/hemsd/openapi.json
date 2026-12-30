@@ -585,7 +585,7 @@
         "type": "object"
       },
       "CostBreakdown": {
-        "description": "What following a plan costs, term by term.\n\nThe objective the planner minimises prices battery wear, curtailed\nproduction, time outside the comfort band and **service it decided not to\ndeliver** alongside the energy bill, all in euros, so that the terms can\nhonestly be added up. Reporting only the energy bill would put the saving\nback exactly where § 9.2 of the concept says it must not be: a number that\ncredits the optimiser for a cycle it paid for in battery life.\n\nSo the same terms are reported for the plan **and** for the baseline it is\nmeasured against, which owns the same battery on plain self-consumption: the\ncomparison is only fair once both sides carry every cost they incur.\n\n# Every term of the objective is a term of the report\n\nThe invariant this type exists to hold. A term the plan may *spend* and is\nnot *charged* for is a discount the optimiser helps itself to: leave the car\ntwo kilowatt-hours short, let the tank run cold before the morning shower,\nand the electricity bill falls while nothing else on the report moves.",
+        "description": "What following a plan costs, term by term, in euros.\n\nReported for the plan **and** for the baseline it is measured against, which\nowns the same battery on plain self-consumption.\n\nInvariant: every term of the planner's objective is a term here. A cost the\nplan may incur but is not charged for, such as a car left short or a cold\ntank, would show up as a saving.",
         "properties": {
           "curtailment_eur": {
             "description": "Production that could be neither used nor exported.",
@@ -604,7 +604,7 @@
           },
           "sharing_eur": {
             "default": 0.0,
-            "description": "What a § 42c energy-sharing community took off the bill — a **credit**,\nso it is negative or zero.\n\nKept as an entry of its own rather than folded into\n[`CostBreakdown::energy_eur`] because it answers a question the energy\nline cannot: *what did belonging to the community buy?* A household\ndeciding whether to join one, or an operator setting the Aufteilungs-\nschlüssel, needs the number on its own — and it belongs in\n[`CostBreakdown::billed_eur`] as well as in the total, because unlike\nwear and comfort it really is on the invoice.\n\nThe **baseline is in the same community**, so the saving a report shows\nis the value of *shifting load into the community's generation*, not the\nvalue of the membership. Crediting the plan with the membership would be\nthe same asymmetry as measuring it against a household that ignored the\nnetwork operator.",
+            "description": "What a § 42c energy-sharing community took off the bill — a **credit**,\nso it is negative or zero.\n\nSeparate from [`CostBreakdown::energy_eur`] so that the value of the\ncommunity can be read on its own. It is on the invoice, so it counts in\n[`CostBreakdown::billed_eur`] as well as in the total.\n\nThe **baseline is in the same community**: a reported saving is the value\nof shifting load into the community's generation, not of the membership.",
             "format": "double",
             "type": "number"
           },
@@ -616,13 +616,13 @@
           },
           "unserved_eur": {
             "default": 0.0,
-            "description": "Service the household asked for and did not get, at its own price: the\nkilowatt-hours the car was promised and did not receive by its\ndeparture, and the hot water drawn from a tank that had none left.\n\nThe objective prices both — that is what makes the charging deadline and\nthe morning shower *soft* rather than infeasible — so a report that left\nthem out would reward giving up: a plan abandoning the last two\nkilowatt-hours of a charging session buys two kilowatt-hours less\nelectricity. Energy nobody used is energy nobody bought.\n\nIt is charged on **both** sides. A thermostat and an unmanaged wallbox\ncan fall short too — a car plugged in an hour before it leaves is short\nwhatever anybody does — and a baseline that never pays this while the\nplan does would be the same mistake pointing the other way.",
+            "description": "Service the household asked for and did not get, at its own price: the\nkilowatt-hours the car was promised and did not receive by its\ndeparture, and the hot water drawn from a tank that had none left.\n\nThe objective prices both, which keeps those demands soft instead of\ninfeasible. Without this entry a plan would be rewarded for giving up.\n\nCharged on **both** sides: the baseline can fall short too, for example\nwhen a car is plugged in an hour before it leaves.",
             "format": "double",
             "type": "number"
           },
           "vehicle_eur": {
             "default": 0.0,
-            "description": "Charge put into the car **beyond what the household asked for**, valued\nat what it would cost to buy — a credit, and zero on any period that\ndelivered exactly the service it was asked to.\n\n# Why the excess and not the whole charge\n\nEnergy delivered *up to* the target is the service the household bought;\nit is already in the bill, and crediting it again would report a day with\na €21 electricity bill as costing €12. Energy delivered *past* it is\nsomething nobody asked for, and that is the case this entry exists for.\n\n# Why it is not [`CostBreakdown::stored_eur`]\n\n**Both households have the same car.** A\nkilowatt-hour a controller pushed into it past the target is a\nkilowatt-hour nobody buys later, and refusing to credit it measures a\nmanager that absorbed a sunny afternoon into the car against one that\nexported the same energy at the feed-in tariff — and loses. That is not a\nmodelling nicety: it is how a switchable wallbox came to *appear* to be\nrewarded for charging past the household's own Ladelimit.\n\nThe other direction — a car left short — is\n[`CostBreakdown::unserved_eur`]'s, at the household's own price for it.",
+            "description": "Charge put into the car **beyond what the household asked for**, valued\nat what it would cost to buy — a credit, and zero on any period that\ndelivered exactly the service it was asked to.\n\nOnly the excess counts: energy up to the target is the service the\nhousehold bought and is already in the bill. Energy past it is a\nkilowatt-hour nobody buys later.\n\nA car left short is [`CostBreakdown::unserved_eur`]'s.",
             "format": "double",
             "type": "number"
           },
@@ -799,7 +799,7 @@
           },
           "worst_feed_in_overshoot_w": {
             "default": 0.0,
-            "description": "The furthest the Einspeiseleistung ever went over the § 9 EEG ceiling,\nwatts. Zero on a compliant day.\n\nBoth § 14a and § 9 EEG are statutory limits on the same connection\npoint, enforced by the same guard on the same tick, so both get a\ncompliance answer.\n\nMeasured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG\nsays Leistung. The quarter-hour register a settlement is built from is a\ndifferent and coarser question, and a roof can sit above the statutory\nlimit for minutes inside a slot whose average is under it.\n\nThere is no companion boolean, deliberately:\n[`DayKpis::respected_the_feed_in_ceiling`] derives from this number, so\nthe two cannot disagree. Its § 14a neighbour has one because\n[`DayKpis::respected_the_grid`] is *not* derivable — a `[A1 7.2]` record\ncan be non-compliant for reasons an overshoot in watts does not capture.",
+            "description": "The furthest the Einspeiseleistung ever went over the § 9 EEG ceiling,\nwatts. Zero on a compliant day.\n\nMeasured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG\nsays Leistung. A roof can sit above the limit for minutes inside a\nquarter hour whose average is under it.\n\n[`DayKpis::respected_the_feed_in_ceiling`] derives from this number.\n[`DayKpis::respected_the_grid`] is a field of its own because a\n`[A1 7.2]` record can be non-compliant for reasons an overshoot in watts\ndoes not capture.",
             "format": "double",
             "type": "number"
           },
@@ -1319,7 +1319,7 @@
       },
       "Economics": {
         "additionalProperties": false,
-        "description": "What a day cost, and what it would have cost with no energy manager.\n\n**Both or neither.** A cost with no baseline is a number with nothing to\ncompare it against, and a baseline is only comparable to a cost the same\nmodel produced. Keeping them together makes the third state — a cost that\nlooks complete beside a missing counterfactual — unrepresentable.\n\nOnly a **simulator** has these. All but one of `CostBreakdown`'s terms are\nmodelled rather than metered — battery wear, curtailment, discomfort, energy\nborrowed from the stores, charge delivered past what was asked for — and the\nbaseline is a counterfactual that has to be re-run. A box on a wall meters\nits energies and its compliance and reports those; it does not publish a\nfigure about its own product that no meter saw.",
+        "description": "What a day cost, and what it would have cost with no energy manager.\n\n**Both or neither**: a cost is only comparable to a baseline the same model\nproduced.\n\nOnly a **simulator** has these. All but one of `CostBreakdown`'s terms are\nmodelled rather than metered, and the baseline is a counterfactual that has to\nbe re-run. A box on a wall reports its metered energies and its compliance.",
         "properties": {
           "baseline": {
             "$ref": "#/components/schemas/CostBreakdown",
@@ -4570,7 +4570,7 @@
   "info": {
     "description": "The local API of a hems box. A request authenticated by the session cookie that changes anything must carry `Content-Type: application/json`.",
     "title": "hemsd",
-    "version": "0.23.0"
+    "version": "0.23.1"
   },
   "openapi": "3.1.0",
   "paths": {

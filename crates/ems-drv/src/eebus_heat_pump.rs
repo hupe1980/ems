@@ -1,79 +1,24 @@
-//! The heat pump, over EEBUS: the compressor it can run, and the room it heats.
+//! The heat pump, over EEBUS: the compressor it can run, the temperatures it
+//! reports and the limit it obeys.
 //!
-//! Three use cases on one session, because a household has one heat pump.
-//! **OHPCF** is the lever — the one use case in the whole set that can ask an
-//! appliance to consume *more*. **MRT** is the state that lever is aimed at: the
-//! air temperature of the space, which is what the planner's thermal model is
-//! integrated from and what identifies which house this is. **LPC** is the
-//! limit: here the box is the Energy Guard and the unit answers, which is how a
-//! § 14a reduction reaches the heat pump and how its confirmation comes back.
+//! SHIP has one session per peer pair, so one driver carries every use case:
 //!
-//! They are in one driver because SHIP has one session per peer
-//! pair. Two drivers dialling the same unit would be two connections to a device
-//! that grants one, and the second would spend the day being refused.
+//! * **OHPCF** asks the compressor to run now. Its offer goes up as
+//!   [`DriverEvent::Flexibility`], with the minimum run and rest times the
+//!   machine states. A sequence whose `sequenceRemoteControllable` is false is
+//!   not reported: every start would be refused.
+//! * **MRT** reports room temperatures. The driver reports the unweighted
+//!   **mean** of the rooms that have spoken, because `Rc2` has a single air node
+//!   and nothing on the wire carries a room's volume.
+//! * **MOT** reports the outdoor temperature.
+//! * **LPC**, as Energy Guard, turns a [`Command::ConsumptionCeiling`] into a
+//!   limit, and the unit's answer into a [`DriverEvent::Command`]. A lower
+//!   ceiling goes out at once; a higher one waits for the five minutes the
+//!   implementation guide asks between writes (§2.10). The caller states the
+//!   failsafe the unit holds itself to when this box goes silent.
 //!
-//! # The lever
-//!
-//! Everything else on the grid side asks a device to do less: LPC a consumption
-//! ceiling, § 9 EEG a production one, `opev` a current not to exceed. A ceiling
-//! is a bound, and a bound an appliance is already under changes nothing. So a
-//! planner that has worked out the building will be cheaper if the compressor
-//! runs **now**, while the roof is exporting, has had no way to say so — and
-//! pre-heating into a cheap hour is the whole reason a thermal model is in the
-//! optimiser at all.
-//!
-//! OHPCF is that lever. The compressor announces that it *could* run, what it
-//! would draw, how long it must run once started and how long it must then rest;
-//! the CEM schedules it, and may stop, pause or resume it afterwards.
-//!
-//! # It is not a setpoint, and the difference decides which one to use
-//!
-//! [`hvac::cdt`](eebus::usecases::hvac::cdt) raises a hot-water **setpoint** and
-//! leaves the circuit's own controller to decide what to do about it — so a tank
-//! already at temperature does nothing. This **starts a process** at a time the
-//! CEM names. A household that wants the compressor to run on today's surplus
-//! wants this one.
-//!
-//! # What the driver reports, and what it refuses
-//!
-//! An offer is a *capability*, not a measurement, so it goes up as a
-//! [`DriverEvent::Flexibility`] rather than as a reading. Two things in it are
-//! load-bearing for a planner that already has minimum-runtime constraints:
-//! `active_duration_min` is how long the compressor must run once started, and
-//! `pause_duration_min` how long it must then rest — the same two numbers
-//! `CompressorState` carries, arriving from the machine rather than from a
-//! configuration file.
-//!
-//! # The room, and what is done with several of them
-//!
-//! MRT reports the air temperature of an **HVAC Room**, which the specification
-//! defines as "a logical or physical indoor space" — one room, or a whole floor.
-//! A device that monitors four announces the use case four times, and this
-//! driver reports the **mean** of them.
-//!
-//! The mean rather than one of them, because the model it feeds has a single air
-//! node: `Rc2` describes a dwelling, and picking the first room would have the
-//! planner heat the house to keep one bedroom in band. It is unweighted, because
-//! nothing on the wire carries a room's volume — an approximation, and the
-//! honest one available.
-//!
-//! # The limit
-//!
-//! A [`Command::ConsumptionCeiling`] becomes an LPC limit, and the unit's answer
-//! a [`DriverEvent::Command`]. A lower ceiling goes out at once; a higher one
-//! waits for the five minutes the implementation guide asks between writes
-//! (§2.10), so a plan that moves every quarter hour never floods the unit.
-//!
-//! LPC gives the unit a failsafe too: the power it holds itself to when this box
-//! goes silent. It is stated by the caller, who knows the device's § 14a minimum.
-//!
-//! What the driver does **not** report is power. What the unit draws is the site
-//! meter's business, and the registry allows one measuring driver per asset.
-//!
-//! A sequence whose `sequenceRemoteControllable` is false is **not** reported as
-//! flexibility. It is a compressor describing itself to a manager that may not
-//! drive it, and a plan built on one would schedule a start that is refused every
-//! time.
+//! Power is not reported: the site meter measures it, and the registry allows
+//! one measuring driver per asset.
 
 use core::time::Duration as StdDuration;
 
@@ -91,6 +36,7 @@ use ems_core::prelude::{AssetId, Measurement, Power};
 use ems_core::setpoint::Command;
 use time::OffsetDateTime;
 
+use crate::eebus_clock::ElapsedClock;
 use crate::{
     CommandOutcome, Driver, DriverCapabilities, DriverError, DriverEvent, Flexibility, LinkState,
     eebus::SpineIdentity,
@@ -153,7 +99,7 @@ pub struct HeatPump {
     sequence: Option<PowerSequenceId>,
     /// The last offer reported upwards, so an unchanged one is not re-emitted.
     last: Option<Flexibility>,
-    started_at: OffsetDateTime,
+    clock: ElapsedClock,
     link: LinkState,
     events: Vec<DriverEvent>,
     /// The Energy Guard: what turns a ceiling into an LPC limit.
@@ -222,7 +168,7 @@ impl HeatPump {
             flexibility: None,
             sequence: None,
             last: None,
-            started_at,
+            clock: ElapsedClock::starting(started_at),
             link: LinkState::Down,
             events: Vec::new(),
             guard,
@@ -304,11 +250,6 @@ impl HeatPump {
     /// thing it said goes.
     fn running(&self) -> bool {
         self.last.as_ref().is_some_and(|offer| offer.running)
-    }
-
-    /// `eebus`'s monotonic clock, from a wall-clock instant.
-    fn since_start(&self, now: OffsetDateTime) -> StdDuration {
-        StdDuration::try_from(now - self.started_at).unwrap_or(StdDuration::ZERO)
     }
 
     /// This device's one client feature.
@@ -556,7 +497,7 @@ impl HeatPump {
             ));
         };
         let client = self.client();
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         // Partial: Table 10 makes partial support mandatory for exactly this, so
         // everything the compressor announced stays as it announced it and only
         // the instruction arrives. A full write would restate the whole offer
@@ -586,7 +527,7 @@ impl Driver for HeatPump {
     fn on_bytes(&mut self, bytes: &[u8], now: OffsetDateTime) -> Result<(), DriverError> {
         let datagram: eebus::model::Datagram = serde_json::from_slice(bytes)
             .map_err(|e| DriverError::Malformed(format!("not a SPINE datagram: {e}")))?;
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         self.engine.handle_datagram(&datagram, elapsed);
         self.consume(elapsed, now);
         Ok(())
@@ -619,14 +560,14 @@ impl Driver for HeatPump {
             self.events.push(DriverEvent::Link(state));
         }
         if state == LinkState::Up {
-            let elapsed = self.since_start(now);
+            let elapsed = self.clock.advance(now);
             self.discover(elapsed);
             self.consume(elapsed, now);
         }
     }
 
     fn on_timeout(&mut self, now: OffsetDateTime) {
-        let elapsed = self.since_start(now);
+        let elapsed = self.clock.advance(now);
         self.engine.handle_timeout(elapsed);
         let reports = self.guard.handle_timeout(&mut self.engine, elapsed);
         self.answered(reports, now);
@@ -709,8 +650,6 @@ impl Driver for HeatPump {
         let guard = (self.link == LinkState::Up && self.guard.peers().next().is_some())
             .then(|| self.guard.poll_timeout());
         let soonest = self.engine.poll_timeout().into_iter().chain(guard).min()?;
-        time::Duration::try_from(soonest)
-            .ok()
-            .map(|d| self.started_at + d)
+        Some(self.clock.wall(soonest))
     }
 }

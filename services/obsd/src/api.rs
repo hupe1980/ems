@@ -71,18 +71,12 @@ impl Observed {
 
     /// The window a summary is computed over, for the households `scope` names.
     ///
-    /// `keep_days` back from today, which is the same window the retention sweep
-    /// deletes outside — so a figure and the record it rests on cannot disagree
-    /// about how much record there is. Read per request rather than held,
-    /// because two replicas holding their own copy is how a fleet view answers
-    /// about half a fleet.
+    /// `keep_days` back from today, the same window the retention sweep deletes
+    /// outside. Read per request, so replicas agree.
     ///
-    /// `scope` goes to the **query**. It is also applied again by
-    /// `Fleet::summarise_within`, and the repetition is deliberate: the
-    /// predicate is what keeps one tenant's rows out of another tenant's
-    /// request, and the filter is what keeps the aggregation correct if a caller
-    /// ever hands it a wider read. Neither is redundant with the other, and the
-    /// one that is easy to forget is the first.
+    /// `scope` goes to the **query**, which keeps one tenant's rows out of
+    /// another tenant's request. `Fleet::summarise_within` applies it again, so
+    /// the aggregation stays correct if a caller hands it a wider read.
     async fn fleet_in(
         &self,
         scope: &ems_service::SiteScope,
@@ -159,17 +153,14 @@ pub fn router(observed: Observed) -> Router {
 
 /// A box reporting one day, as a signed CloudEvent.
 ///
-/// Idempotent by date: a reconnecting box re-sending yesterday is correcting
-/// itself, not adding a day.
+/// Idempotent by date: a box re-sending yesterday is correcting itself, not
+/// adding a day.
 ///
-/// The body is taken as **bytes**. Deserialising a `DayKpis` first and
-/// re-serialising it to check would verify a document this service produced
-/// rather than the one the box sent, and the two agree until a field order or a
-/// `serde` version does not.
+/// The body is taken as **bytes**, because the signature covers what the box
+/// sent and not a re-serialisation of it.
 ///
-/// Every refusal is one `401`: which of "no signature", "too old" and "wrong
-/// signature" it was goes to the log, where an operator needs it and a prober
-/// is not.
+/// Every signature refusal is the same `401`; which check failed goes to the
+/// log only.
 async fn report(
     State(state): State<Observed>,
     headers: HeaderMap,

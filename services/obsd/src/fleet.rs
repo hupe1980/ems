@@ -94,15 +94,10 @@ impl Fleet {
 
     /// The same, over the households one caller may see.
     ///
-    /// A shared deployment hosts several operators, and a summary is the one
-    /// answer where "which households" cannot be a parameter the caller
-    /// chooses: it carries the **named list** of those that did not respect a
+    /// A summary carries the **named list** of households that did not respect a
     /// network operator's reduction, so a scope that leaked would hand one
-    /// tenant another's compliance incidents.
-    ///
-    /// `sites` counts the households in scope rather than the households on
-    /// record, because a denominator that included somebody else's would make
-    /// every rate quietly wrong as well.
+    /// tenant another's compliance incidents. `sites` counts the households in
+    /// scope, not those on record.
     #[must_use]
     pub fn summarise_within(
         &self,
@@ -127,20 +122,10 @@ impl Fleet {
             }
             for day in history.days.values() {
                 summary.days += 1;
-                // A day the planner was shown the answer to is an upper bound
-                // rather than a result, and averaging it into a saving figure
-                // produces a number no household can reach. It is counted and
-                // then left out.
                 // Self-sufficiency is **metered**, so it is averaged over every
-                // day on record rather than over the ones a saving can be
-                // computed from. The two exclusions below exist because a saving
-                // is a *counterfactual* — an upper bound, or a baseline nobody
-                // re-ran — and neither says anything about how much of its own
-                // electricity a household made. Tying it to `measured_days`
-                // meant a fleet of real boxes, which never carry economics,
-                // reported a self-sufficiency of **nought** while every
-                // one of them was reporting a perfectly good figure from its own
-                // three meters.
+                // day on record. The exclusions below apply only to the saving,
+                // which is a *counterfactual*: a day with perfect foresight is an
+                // upper bound, and a real box has no baseline.
                 summary.self_sufficiency += day.self_sufficiency;
                 match (day.saving_eur(), day.bill_saving_eur()) {
                     (Some(saving), Some(bill)) if day.is_measurable() => {
@@ -250,14 +235,8 @@ fn one_episode(coverage: f64, crps: f64) -> ems_forecast::Calibration {
     }
 }
 
-/// The two shared wire types, from the crate that owns them.
-///
-/// They were defined here until `agentd` became a second reader of `/v1/fleet`.
-/// A summary defined inside the service that computes it and mirrored by hand at
-/// the far end is a wire contract held together by two people remembering the
-/// same field names, which is the failure `ems_core::report`'s own module note
-/// opens with — so they moved to the domain crate both sides already depend on,
-/// exactly as `DayKpis` did.
+/// The two shared wire types, from the domain crate that `agentd`, the other
+/// reader of `/v1/fleet`, depends on as well.
 pub use ems_core::report::{Finding, Summary};
 
 #[cfg(test)]

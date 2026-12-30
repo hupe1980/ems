@@ -1,85 +1,28 @@
 //! What the physical model got wrong last time, remembered.
 //!
-//! [`crate::solar`] computes what an array *would* produce under a clear sky
-//! from geometry alone. That is a model, not a forecast: it knows nothing about
-//! the tree that shades the east string until ten, the chimney, the fact that
-//! the installer wired one string in reverse, or that this roof has not been
-//! cleaned since 2023. Every one of those is a **systematic** error — the same
-//! sign, at the same time of day, every day — and a planner that never learns
-//! them plans the same battery too small every morning.
+//! [`crate::solar`] knows nothing about shade, soiling or a miswired string. Those
+//! errors are **systematic**, so the model's output is multiplied by a ratio
+//! learned from the site's own history. The ratio is multiplicative because the
+//! errors scale with irradiance, bucketed by hour of the solar day because shade
+//! is, and exponentially weighted so it follows change.
 //!
-//! So the model's output is multiplied by a ratio learned from the site's own
-//! history, and the *spread* of that ratio becomes the width of the band. The
-//! form is deliberately the humblest thing that works:
+//! # The band is calibrated against its own outcomes
 //!
-//! * **multiplicative**, because the errors scale with the irradiance — a 10 %
-//!   shading loss is 400 W at noon and 40 W at eight in the morning, and an
-//!   additive correction learned at noon would invent 400 W of production at
-//!   midnight;
-//! * **bucketed by hour of the solar day**, because a residual at eight in the
-//!   morning is a different fact from a residual at noon — that is where the
-//!   shade is;
-//! * **exponentially weighted**, so a roof that has just been cleaned, or a
-//!   winter that has just started, is not held to the last two years;
-//! * and it **widens rather than narrows** where there is no history, because a
-//!   forecast with no evidence behind it must not look confident.
-//!
-//! This is the "online residual correction on the ratio actual/model" of the
-//! design, and it is the whole difference between a photovoltaic *model* and a
-//! photovoltaic *forecast*. The same object works for any quantity a physical
-//! model predicts and a meter later measures.
-//!
-//! # The band is calibrated against its own outcomes, not against a normal
-//!
-//! The median is one question and the **width** is another, and the second is
-//! where a corrector like this normally goes wrong. The obvious construction —
-//! take the mean absolute deviation of the ratio, multiply by the factor that
-//! turns a MAD into a 10–90 half-width *for a normal distribution* (1,606), and
-//! floor it so a quiet week cannot claim certainty — is wrong on two counts.
-//!
-//! The residual of a roof is **not normal**: it has a hard ceiling at the clear
-//! sky and a long tail downwards, so a Gaussian conversion of its dispersion
-//! over-states the central quantiles. And the floor is a **constant**: measured
-//! on this crate's own June reference day, sixty-six of the sixty-seven daylight
-//! quarter hours came out sitting exactly on it. A band that is the same ±12 %
-//! in every slot of a clear summer day is not an uncertainty estimate, it is a
-//! house number wearing one — and the scenario planner pays for its width in
-//! every hedge it takes against a pessimistic future that never happens.
-//!
-//! So the two tails are **calibrated online against the outcomes they are meant
-//! to bound**. Each bucket carries a multiplier per tail, seeded at the Gaussian
-//! guess and then moved by
+//! A roof's residual is not normal, so each bucket carries a multiplier per tail,
+//! seeded at the Gaussian guess and then moved by
 //!
 //! ```text
 //! lo ← lo · exp(η · (1{actual < p10} − 0,10))
 //! hi ← hi · exp(η · (1{actual > p90} − 0,10))
 //! ```
 //!
-//! which has its fixed point exactly where a tenth of outcomes fall outside each
-//! side — that is, where the band covers 80 % — whatever shape the residual
-//! distribution has. It is the update of **adaptive conformal inference** (Gibbs
-//! and Candès, *Adaptive Conformal Inference Under Distribution Shift*, 2021)
-//! applied to one scalar per tail rather than to a miscoverage level, and it
-//! costs two multiplications per observation. It is cited as a method rather
-//! than as a normative source; the fixed point above is its whole content.
+//! The fixed point is a tenth of outcomes outside each side, whatever the
+//! distribution. This is **adaptive conformal inference** (Gibbs and Candès,
+//! *Adaptive Conformal Inference Under Distribution Shift*, 2021) applied to one
+//! scalar per tail.
 //!
-//! Three consequences worth naming. The band comes out **asymmetric**, which is
-//! right: a roof can fall a long way below the model and cannot rise far above
-//! it. A bucket whose dispersion has collapsed can still be calibrated, because
-//! the multiplier rides on a base that is floored rather than on the dispersion
-//! alone. And the floor now applies where it belongs — to a bucket with too
-//! little history to have been calibrated at all — rather than to every slot of
-//! every clear day.
-//!
-//! [`crate::metrics::Calibration::coverage`] is then a genuine check on this
-//! estimator rather than a check on an assumption, which is the property that
-//! makes it worth reporting beside the money.
-//!
-//! # What it deliberately does not do
-//!
-//! It does not learn from slots where the model predicted nothing. A ratio of
-//! `actual / 0` is not a large residual, it is an undefined one, and feeding it
-//! in is how a corrector learns to produce electricity at night.
+//! Slots where the model predicted nothing are not learned from: `actual / 0` is
+//! undefined.
 
 use std::collections::BTreeMap;
 
@@ -129,14 +72,11 @@ const TAIL: f64 = 0.10;
 
 /// How hard the **first** outcomes move the tail they fell outside of.
 ///
-/// The gain decays with the bucket's own history — see [`calibration_gain`] —
-/// because the two directions of this update are not symmetric and a constant
-/// rate has to choose which one to serve. A miss moves a tail by `η · (1 − 0,1)`
-/// and a hit by `η · 0,1`, so a band that is too **narrow** corrects nine times
-/// faster than one that is too **wide**; at a rate small enough to be stable
-/// after a year, a bucket seeded at the Gaussian guess needs a season to work
-/// its width down. Starting at half and decaying is the ordinary Robbins–Monro
-/// answer: converge in days, settle in weeks, and never stop adapting.
+/// A miss moves a tail by `η · (1 − 0,1)` and a hit by `η · 0,1`, so a band that
+/// is too **narrow** corrects nine times faster than one that is too **wide**. A
+/// constant rate small enough to be stable would take a season to narrow a
+/// bucket. The gain therefore starts high and decays with the bucket's history
+/// (Robbins–Monro); see [`calibration_gain`].
 const CALIBRATION_RATE: f64 = 0.5;
 
 /// How many observations the gain decays over.
@@ -358,14 +298,12 @@ impl ResidualModel {
     /// The relative half-widths of the band for this time of day,
     /// `(below the median, above it)`.
     ///
-    /// Asymmetric, because a roof's residual is: it can fall a long way below
-    /// the clear-sky model and cannot rise far above it, and a band forced to be
-    /// symmetric buys the impossible side at the price of the one that matters.
+    /// Asymmetric, because a roof can fall a long way below the clear-sky model
+    /// and cannot rise far above it.
     ///
     /// Both are the bucket's dispersion times the tail multiplier its own
-    /// outcomes have earned — see the module note. Capped at one on the way
-    /// down, because a 10th percentile below zero is not a forecast, and at
-    /// three on the way up, which is the widest thing that is still a statement.
+    /// outcomes have earned — see the module note. Capped at one below, because
+    /// a 10th percentile under zero is meaningless, and at three above.
     #[must_use]
     pub fn spreads_at(&self, slot: Slot) -> (f64, f64) {
         match self.buckets.get(&Self::bucket_of(slot)) {

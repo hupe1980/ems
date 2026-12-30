@@ -1,47 +1,23 @@
 //! Mounting an MCP server on a daemon that already has an HTTP surface.
 //!
-//! Every fleet service answers the same two audiences. An operator reads JSON
-//! over REST; an agent reads the same numbers over the Model Context Protocol,
-//! and gets told what they *mean* — which clock a deadline is on, what a null
-//! rate is and is not, whose target a threshold is. The second audience is the
-//! reason a tool carries prose a REST route does not need.
-//!
-//! # One port, one path, one credential model
-//!
-//! The MCP transport is mounted at `/mcp` on the socket the daemon already
-//! binds. A second port is a second thing to firewall, a second thing to
-//! certificate and a second thing an operator forgets; `Router::merge` costs
-//! nothing.
-//!
-//! Authentication is **this workspace's own** rather than `mako`'s.
-//! `mako-service` carries OIDC and a Cedar schema built on market roles a
-//! household energy manager does not have, so what gates this surface is
-//! the same bearer credential every other route on these daemons already takes —
-//! [`crate::Credentials`] — resolved to the same [`Authority`].
+//! The transport is mounted at `/mcp` on the socket the daemon already binds, so
+//! there is no second port to firewall or certify. A daemon that holds household
+//! data gates it with the same bearer [`crate::Credentials`] as its REST routes,
+//! resolved to the same [`Authority`].
 //!
 //! # Every call is authorised as its own caller
 //!
-//! `rmcp`'s streamable-HTTP transport injects the request's
-//! [`http::request::Parts`] into the extensions a tool handler receives, so a
-//! tool takes `Extension<Parts>` and reads the `Authorization` header that
-//! reached *it*. [`caller`] is that step, in one place, so a tool cannot invent
-//! its own.
-//!
-//! The alternative — one authority fixed for the whole server at start-up — is
-//! worth naming because it looks reasonable and is not. A surface holding an
-//! operator's credential would answer **every** caller as that operator, so
-//! anyone who could reach the port would read every household. The
-//! authorisation model would be sound and the transport would have thrown the
-//! caller away before it was consulted.
+//! `rmcp`'s streamable-HTTP transport puts the request's
+//! [`http::request::Parts`] into the extensions a tool handler receives.
+//! [`caller`] reads the `Authorization` header from there. One authority fixed at
+//! start-up would answer every caller as the same principal.
 //!
 //! # Every tool declares how far an agent may go
 //!
-//! Each tool carries its autonomy level in `_meta["x-mcp"].level` (the stack's
-//! AUT-1), and [`router`] refuses to mount a surface with a tool that does not,
-//! or whose `readOnlyHint` contradicts it. [`Autonomy`] has no `act`: the one
-//! thing an agent must never be able to do through this surface is move a
-//! household's energy or limit its supply (AUT-3) — that decision belongs to
-//! the arbiter, behind the guard, on the box.
+//! Each tool carries its autonomy level in `_meta["x-mcp"].level` (AUT-1), and
+//! [`router`] refuses to mount a surface with a tool that does not, or whose
+//! `readOnlyHint` contradicts it. [`Autonomy`] has no `act`: an agent never moves
+//! a household's energy or limits its supply (AUT-3).
 
 use std::sync::Arc;
 
@@ -134,18 +110,11 @@ impl McpAuth {
 
     /// Build one for a daemon that holds a household's data.
     ///
-    /// `histd`, `obsd` and `fleetd`. Every call is authorised as its own caller
-    /// against `credentials`, so the surface has exactly the reach of whoever is
-    /// on the other end of it and no more.
+    /// Every call is authorised as its own caller against `credentials`.
     ///
-    /// A daemon with **no** credentials configured is refused: an MCP surface
-    /// over a store that accepts nothing would answer every call with the same
-    /// denial, which looks like a caller's mistake for as long as nobody looks.
-    ///
-    /// `settings.token` must be unset. A token here would be a second
-    /// authorisation model beside the real one, and the shape it invites — one
-    /// operator credential answering every caller — is what per-caller
-    /// authorisation exists to prevent.
+    /// A daemon with **no** credentials configured is refused, because its
+    /// surface would deny every call. `settings.token` must be unset: one shared
+    /// token would answer every caller as the same principal.
     ///
     /// # Errors
     /// [`crate::ConfigError::BadEnvironment`] for a configured token, or for a

@@ -1,22 +1,14 @@
 //! The Model Context Protocol surface of `obsd`.
 //!
 //! Mounted at `/mcp` on the port the daemon already binds, over the same
-//! `Fleet` the REST routes read.
+//! `Fleet` the REST routes read. Every tool states how its number may be quoted:
 //!
-//! # The numbers here are the ones easiest to quote wrongly
-//!
-//! `obsd` exists because a fleet view built out of averages hides the only
-//! things anybody needs to see, and every tool carries that distinction:
-//!
-//! * a § 14a breach is **counted and named**, never averaged. One household in
-//!   ten thousand is an incident with a site and a date; "99,99 % compliant"
-//!   reads as success and is the same fact;
+//! * a § 14a breach is **counted and named**, never averaged;
 //! * a **saving** is a mean over the days a saving can be computed from. Days
 //!   run with the weather known in advance are excluded and reported separately,
-//!   because a figure that included them is an upper bound no box can reach;
-//! * a **calibration** figure needs twenty independent days. Below that the
-//!   coverage number is a coin toss quoted to three significant figures, and
-//!   `forecast_is_calibrated` is what says so.
+//!   because they are an upper bound no box can reach;
+//! * a **calibration** figure needs twenty independent days, and
+//!   `forecast_is_calibrated` says whether there are enough.
 
 use std::sync::Arc;
 
@@ -75,12 +67,9 @@ pub struct Handler {
 impl Handler {
     /// The window every tool here answers over, for the households `scope` names.
     ///
-    /// The same read the REST surface makes, so the two surfaces cannot come to
-    /// different conclusions about one fleet — which is the property `/mcp`
-    /// mounting over the same state was always for, and which an in-memory
-    /// `Fleet` gave for free and a database has to be asked for once. The scope
-    /// is a predicate here for the same reason it is there: an agent acting for
-    /// one tenant must not pull another tenant's rows through its request.
+    /// The same read the REST surface makes, so the two agree. The scope is a
+    /// predicate of the query: an agent acting for one tenant must not pull
+    /// another tenant's rows through its request.
     async fn fleet(&self, scope: &ems_service::SiteScope) -> Result<Fleet, McpError> {
         let since = crate::store::window_start(
             self.state.keep_days,

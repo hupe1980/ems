@@ -1,33 +1,22 @@
-//! Telling the fleet how the day went.
+//! Telling the fleet how the day went, as one signed CloudEvent.
 //!
-//! One signed CloudEvent, and the three rules around it: it goes inside TLS
-//! unless it is going nowhere, it does not hang, and a failure that could
-//! succeed later is not a lost day.
+//! The report says what a household consumed, when the car charged and when
+//! nobody was in. That is personal data under the GDPR and data-in-transit under
+//! the CRA (Annex I Part I (2)(e)), so it goes over TLS. The Standard Webhooks
+//! signature gives integrity, not confidentiality.
 //!
-//! What crosses this link is a household's day — what it consumed, when the car
-//! charged, when nobody was in. That is personal data under the GDPR and
-//! data-in-transit under the CRA (Annex I Part I (2)(e)), and the Standard
-//! Webhooks signature does not stand in for TLS: a signature buys integrity and
-//! says nothing about who is reading.
+//! # Transient and permanent failures
 //!
-//! # Transient and permanent are different failures
+//! A `5xx`, a `429` and a refused connection mean the fleet is unavailable, and
+//! the day is kept for a retry. Any other `4xx` means `obsd` **read** the document
+//! and refused it; no retry changes that.
 //!
-//! A `5xx`, a `429` and a refused connection are the fleet being unavailable,
-//! and the day is worth keeping until it is not. A `4xx` that is not a rate
-//! limit is `obsd` having **read** the document and refused it — a signature it
-//! cannot verify, a body it cannot parse, a site it does not know — and no
-//! number of retries changes any of those. Treating the two alike gives either
-//! a box that discards a day because a service restarted, or a box that asks
-//! the same rejected question every five minutes for ever.
-//!
-//! # The signature is made at the attempt, never stored
+//! # The signature is made at the attempt
 //!
 //! Standard Webhooks signs `id . timestamp . body`, and a receiver refuses a
-//! timestamp outside five minutes. So a signature made when a day was queued is
-//! worthless by the time a box back from an overnight outage sends it. What is
-//! kept is the **body**; each attempt signs it again. The `webhook-id` stays the
-//! same across every attempt, because it is derived from the site and the date
-//! and is what the receiver deduplicates on.
+//! timestamp outside five minutes. Only the **body** is stored; each attempt signs
+//! it again. The `webhook-id` is derived from the site and the date and stays the
+//! same, because the receiver deduplicates on it.
 
 /// Why one delivery attempt failed.
 #[derive(Debug, thiserror::Error)]

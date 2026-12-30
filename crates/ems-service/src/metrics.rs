@@ -145,19 +145,11 @@ pub fn publish_pool(pool: &crate::db::Db) {
 /// under: a second port is a second thing to secure and a second thing to
 /// forget.
 pub(crate) fn routes() -> Router {
-    // Registered here rather than on the first request, so the *collectors*
-    // exist from start-up.
-    //
-    // That is not the same as the **series** existing, and the distinction is
-    // worth being exact about because it decides what an alert can be written
-    // on. A labelled vector has no series until some combination of its labels
-    // has been observed — there is no list of routes and statuses to
-    // pre-populate it with, and inventing one would publish a
-    // `status="500"` of zero for every route in the daemon. So
-    // `ems_http_requests_total` is absent until the first request, and an
-    // alert on *silence* has to be written against something that is always
-    // there: the scrape itself (`up`), and the pool gauges below, which are
-    // unlabelled and are published the moment a daemon opens its pool.
+    // Registers the *collectors* at start-up, not the series: a labelled vector
+    // has no series until a combination of its labels has been observed. So
+    // `ems_http_requests_total` is absent until the first request, and an alert
+    // on silence has to use the scrape itself (`up`) or the unlabelled pool
+    // gauges.
     let _ = http_metrics();
     Router::new().route("/metrics", get(render))
 }

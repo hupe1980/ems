@@ -1,21 +1,11 @@
 //! The whole plane, end to end, from the days a box would report.
 //!
-//! The unit tests cover each half — a specialist's arithmetic over a `Summary`,
-//! the queue's order, who may read it. This is the one that puts them together,
-//! and it deliberately starts one step further back than the specialists do:
-//! it writes **days**, folds them with `obsd`'s own `Fleet::summarise`, and runs
-//! the plane on what comes out.
+//! The test writes **days**, folds them with `obsd`'s own `Fleet::summarise` and
+//! runs the specialists on the result, so it fails when `agentd` and the service
+//! that computes its summary drift apart. `obsd` is a **dev**-dependency for
+//! this; nothing in `src/` names it.
 //!
-//! That link is the point. `agentd` reads a summary it does not compute, so a
-//! test that assembled one by hand would agree with itself and drift from the
-//! service that produces it — the field is populated per site here and per day
-//! there, and nothing but this would notice. `obsd` is a **dev**-dependency for
-//! exactly this: the two stay separate deployables, and nothing in `src/` names
-//! it.
-//!
-//! It is also `just agent-demo`, which is why it prints. A demonstration that
-//! runs a test suite and reports "33 passed" shows that the code compiles; this
-//! shows what the code *says*.
+//! It is also `just agent-demo`, which is why it prints.
 
 use std::sync::Arc;
 
@@ -78,13 +68,11 @@ fn a_fleet() -> Vec<DayKpis> {
         });
     }
 
-    // One roof over its § 9 EEG ceiling on four days — a plant configured
-    // wrongly, which is a different party to ask and so a different finding.
+    // One roof over its § 9 EEG ceiling on four days: a plant configured
+    // wrongly.
     //
-    // On days **after** the quiet fortnight, and that is not decoration: `Fleet`
-    // is keyed on `(site, date)` and a second day for one household replaces the
-    // first, because a box re-sending yesterday is correcting itself. A fixture
-    // that reused 5–8 January would silently be four days shorter than it looks.
+    // The days lie **after** the quiet fortnight, because `Fleet` is keyed on
+    // `(site, date)` and a second day for one household replaces the first.
     for offset in 0..4 {
         days.push(DayKpis {
             worst_feed_in_overshoot_w: 1_200.0,

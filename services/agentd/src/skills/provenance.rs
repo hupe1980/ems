@@ -1,35 +1,18 @@
 //! What the fleet's headline saving figure rests on.
 //!
-//! # The numbers are `obsd`'s; what stands behind them is the agent's
-//!
 //! `obsd` computes `saving_eur` over `measured_days` and reports the exclusions
-//! beside it. Everything it says is true. What it cannot do is notice that the
-//! **ratio** between them has become absurd — that a fleet of four thousand
-//! households is quoting a saving computed from three simulated days — because
-//! that is a judgement about a population and `obsd` deals in exact counts.
+//! beside it. This specialist compares those counts and recomputes nothing. It
+//! reports when:
 //!
-//! So this reads counts and compares them, and computes nothing `obsd` computes.
-//! Two things make a saving figure not worth quoting, and they are different:
+//! * **the saving rests on simulations.** A real box reports no baseline, because
+//!   only a simulator can re-run the counterfactual;
+//! * **most reported days had perfect foresight.** Such a day is an upper bound
+//!   no household reaches, and `obsd` excludes it from the saving;
+//! * **the forecast scores rest on too few days.** Error is correlated across a
+//!   day, so a day counts as one episode, and a coverage figure needs
+//!   [`EPISODES_FOR_A_CALIBRATION`] of them.
 //!
-//! * **it rests on simulations.** A box on a wall reports no baseline, because a
-//!   baseline is a counterfactual only a simulator can re-run. A fleet
-//!   whose excluded days outnumber its measured ones is publishing a figure
-//!   about `hemsd simulate`;
-//! * **it rests on days the planner was shown the answer to.** A
-//!   perfect-foresight day is an upper bound no household reaches, worth 60 % of
-//!   the reference winter day's saving, and `obsd` already excludes them. Worth
-//!   saying when they are most of what was *reported*: that is a back-test being
-//!   mistaken for a fleet.
-//!
-//! And the forecast scores need days, not slots. Error is correlated across a
-//! day, so ninety-six quarter hours of one Tuesday are close to one draw; below
-//! twenty episodes a coverage figure is a coin toss quoted to three significant
-//! figures. `forecast_is_calibrated` says so — but a dashboard shows the
-//! coverage first, so this says how far off twenty it is.
-//!
-//! No finding here names a site: each is a statement about a ratio of counts,
-//! and evidence that cannot be acted on trains a reader to skip the field where
-//! it can.
+//! No finding here names a site, because each is about a ratio of counts.
 
 use agentplane::prelude::*;
 use serde_json::Value;

@@ -1,21 +1,7 @@
 //! The day that actually happened, as opposed to the day that was forecast.
 //!
-//! # Why this module exists
-//!
-//! Until it did, every simulated day in this workspace handed the planner the
-//! *same* production and load curves the simulator was about to run. The
-//! forecast could not be wrong. Every saving figure the project has ever quoted
-//! was therefore a **perfect-foresight** number: an upper bound no controller in
-//! the field can reach, produced by a test that could not distinguish a good
-//! planner from a planner that had been shown the answer.
-//!
-//! It also meant that the one mechanism built specifically to absorb forecast
-//! error — the arbiter tracking the plan's *energy* rather than its setpoint
-//! — was never once exercised by a day. The quantity it corrects was
-//! identically zero.
-//!
-//! So the simulator gets a **realisation** and the planner gets an
-//! **expectation**, and they are not the same series. That is the whole idea:
+//! The planner gets an **expectation** and the simulator a **realisation**, so a
+//! simulated day contains forecast error:
 //!
 //! | Quantity | The planner is told | The house does |
 //! |---|---|---|
@@ -24,27 +10,13 @@
 //! | outdoor temperature | the diurnal shape | the shape plus a slow error |
 //! | hot water | the household's usual draw | this morning's actual draw |
 //!
-//! # Deterministic, and not merely repeatable
+//! The realisation is a pure function of `(seed, instant)`, so a day replays
+//! identically on any machine and any number of threads.
 //!
-//! Replaying a day and getting the same answer is a *property* of this project,
-//! so the realisation is a pure function of `(seed, instant)` — there is
-//! no generator state, no iteration order to depend on, and no way for a
-//! parallel test run to change it. `hemsd --day winter` on any machine, any
-//! number of threads, produces the same cloud at 12:19.
-//!
-//! # The shape of the noise, and why not white
-//!
-//! White noise on a photovoltaic series is the wrong error entirely: it averages
-//! out inside a quarter hour, so a planner working in quarter hours never sees
-//! it, and the arbiter's energy tracking has nothing to catch up on. Real
-//! forecast error is **correlated** — a cumulus field passes for twenty minutes,
-//! a front is three hours late, a whole afternoon is hazier than the model said.
-//!
-//! So the process is value noise summed over four octaves (a crude fractional
-//! Brownian motion) at about four hours, one hour, a quarter hour and four
-//! minutes — a front, a haze, a cumulus field and one cloud. It is smooth,
-//! bounded, and has energy at exactly the time scales a receding-horizon
-//! controller has to correct for, including *below* the planner's own grain.
+//! Forecast error is **correlated**, and white noise would average out inside a
+//! quarter hour. The process is value noise summed over four octaves, at about
+//! four hours, one hour, a quarter hour and four minutes. The fastest moves below
+//! the planner's own grain, which is what the arbiter has to correct.
 
 use ems_core::prelude::Slot;
 use time::OffsetDateTime;
@@ -176,16 +148,11 @@ impl Realisation {
 
     /// The outdoor temperature at an instant, °C.
     ///
-    /// The **diurnal shape** is the forecastable part — coldest around five in
-    /// the morning, warmest around three in the afternoon — and
-    /// [`Realisation::forecast_outdoor_c`] returns exactly it. What this adds is
-    /// the slow error a forecast makes: a front that is two hours late, an
-    /// afternoon three kelvin milder than modelled.
+    /// [`Realisation::forecast_outdoor_c`] is the forecastable diurnal shape. This
+    /// adds the slow error a forecast makes, scaled by `error_k`.
     ///
-    /// It matters more than it looks. The heat pump's coefficient of performance
-    /// is linear in this number, so a plan made against a flat 2 °C prices the
-    /// morning and the afternoon identically — and pre-heating into the *warm*
-    /// part of the day is one of the two things a heating plan is for.
+    /// The heat pump's coefficient of performance depends on this number, which is
+    /// why a plan can gain by pre-heating in the warm part of the day.
     #[must_use]
     pub fn outdoor_c(&self, at: OffsetDateTime, mean_c: f64, swing_k: f64, error_k: f64) -> f64 {
         let n = fbm(self.seed, STREAM_OUTDOOR, Self::hours(at), 8.0);

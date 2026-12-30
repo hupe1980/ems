@@ -1,9 +1,4 @@
-//! The box speaks first: Web Push for the four things worth an interruption.
-//!
-//! A household that has to open a page to learn its car will not be ready has
-//! been told too late. A box that notifies about everything is muted by the
-//! second week. So exactly four kinds of event, each one something a person
-//! would do something about, each opt-in per browser:
+//! Web Push for the four events worth an interruption, each opt-in per browser:
 //!
 //! | Kind | Notifies |
 //! |---|---|
@@ -14,29 +9,19 @@
 //!
 //! # What leaves the house
 //!
-//! One HTTPS request to the browser vendor's push service, carrying a message
-//! only that browser can read (`[RFC 8291]`, [`super::webpush`]) and a signature
-//! only this box can make (`[RFC 8292]`). The message is a sentence and the view
-//! to open — never a power, a price or a device's name — so what the push
-//! service learns is that this box said something to this browser, and when.
-//!
-//! The message is the *Declarative Web Push* document, which Safari shows on
-//! its own and every other browser hands to the page's small service worker.
+//! One HTTPS request to the browser vendor's push service, encrypted for that
+//! browser (`[RFC 8291]`, [`super::webpush`]) and signed by this box
+//! (`[RFC 8292]`). The message is a *Declarative Web Push* document with a sentence
+//! and the view to open, never a power, a price or a device's name.
 //!
 //! # Where a subscription may point
 //!
-//! The endpoint is a URL the subscribing browser supplies, and the box will
-//! `POST` to it — so an endpoint that could be anything would turn the box into
-//! a way of reaching the household's own network from a browser tab. It may
-//! therefore only be `https` on the default port at one of the push services
-//! browsers actually use ([`PUSH_SERVICES`]), and the client follows no redirect.
+//! The browser supplies the endpoint, so it is held to `https` on the default port
+//! at one of [`PUSH_SERVICES`], and no redirect is followed. Otherwise the box
+//! could be made to reach into the household's network.
 //!
-//! # What is deliberately not here
-//!
-//! No queue. A reduction that ended an hour ago is not news, so a message the
-//! box cannot send is dropped, and one a push service cannot deliver within
-//! [`TTL_S`] is dropped there. Quiet hours are the one deferral, and what they
-//! defer is sent only if it is still true when they end.
+//! There is no queue: a message that cannot be sent, or delivered within
+//! [`TTL_S`], is dropped. Quiet hours defer only what is still true when they end.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

@@ -1,36 +1,24 @@
 //! Where the sun is, and what a roof does with it.
 //!
-//! A photovoltaic forecast has two halves that fail differently. The geometry,
-//! meaning where the sun stands over a roof in a given quarter hour, is exact and
-//! deterministic and needs no internet. The weather is neither. So the geometry is
-//! computed here, and a weather service's irradiance is an input on top of it. A
-//! box that loses its connection keeps a clear-sky expectation instead of nothing.
+//! The geometry is computed here; a weather service's irradiance is an input. A box
+//! without a connection keeps a clear-sky expectation.
 //!
 //! The physics is [`renewables`]'s, in its forecast grade:
 //!
 //! - **Sun**: NREL SPA with refraction, as the mean over the quarter hour
-//!   ([`renewables::sun::position_during`]). In the slot that holds sunrise or
-//!   sunset, the sun stands in the middle of the sunlit minutes and carries the
-//!   sunlit share, so a slot mean is neither lost nor smeared.
-//! - **Split** of the global irradiance into beam and diffuse: DIRINT, from the
-//!   clearness index and how steady it is from slot to slot. Engerer2 needs a
-//!   site clear sky with turbidity, which a box does not have.
-//! - **Transposition** onto each plane: Perez, with a physical incidence-angle
-//!   modifier.
+//!   ([`renewables::sun::position_during`]).
+//! - **Split** into beam and diffuse: DIRINT. Engerer2 needs a site clear sky with
+//!   turbidity, which a box does not have.
+//! - **Transposition**: Perez, with a physical incidence-angle modifier.
 //! - **Cell temperature**: Faiman.
 //! - **DC**: PVWatts with PVWatts' DC losses (14 %).
-//! - **Inverter**: the PVWatts part-load curve, then the AC clip. The planes
-//!   share the inverter, so an east–west roof clips on the sum of its planes,
-//!   not on each plane separately.
+//! - **Inverter**: the PVWatts part-load curve, then the AC clip on the sum of the
+//!   planes.
 //!
-//! # A simulated roof cannot check this model
-//!
-//! `hemsd`'s simulated roof calls [`PvPlant::ac_power`] as its *truth*, so the
-//! reference days compare a plan with a realisation drawn from the same
-//! physics. An error in that physics cancels out of every such comparison. The
-//! defence is external: published models, implemented and tested against
-//! pvlib in `renewables`. [`crate::residual::ResidualModel`] then corrects what
-//! a real roof does differently (shade, soiling, a wrong tilt).
+//! `hemsd`'s simulated roof uses [`PvPlant::ac_power`] as its *truth*, so the
+//! reference days cannot reveal an error in this physics. The models are tested
+//! against pvlib in `renewables`, and [`crate::residual::ResidualModel`] corrects
+//! what a real roof does differently.
 
 use ems_core::prelude::{GeoPoint, Power, Slot};
 use renewables::irradiance;

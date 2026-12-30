@@ -65,19 +65,14 @@ pub struct SlotPrice {
     #[cfg_attr(feature = "serde", serde(default))]
     pub export_known: bool,
     /// What a kilowatt-hour **allocated by a § 42c community** costs here,
-    /// gross, ct/kWh — `None` where the household is not in one.
+    /// gross, ct/kWh. `None` where the household is not in one.
     ///
     /// The same stack as [`SlotPrice::import_ct`] with the community's energy
-    /// price in place of the supplier's, so the two are directly comparable and
-    /// the difference is the whole of what membership is worth per kilowatt-hour.
-    /// It is normally a *little* below the import price rather than a lot: the
-    /// energy component is under a third of a German retail bill and § 42c
-    /// changes nothing else, because the electricity crosses the public grid.
+    /// price in place of the supplier's, so the difference is what membership is
+    /// worth per kilowatt-hour.
     ///
-    /// How *many* kilowatt-hours are allocated is not a price and does not live
-    /// here — it is the community's generation times this member's
-    /// Aufteilungsschlüssel, capped at what the member actually draws
-    /// (`ems_grid::sharing`), and the planner takes it as a forecast.
+    /// How *many* kilowatt-hours are allocated comes from `ems_grid::sharing`,
+    /// and the planner takes it as a forecast.
     #[cfg_attr(feature = "serde", serde(default))]
     #[cfg_attr(feature = "serde", serde(with = "rust_decimal::serde::str_option"))]
     pub shared_import_ct: Option<Decimal>,

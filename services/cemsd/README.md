@@ -1,6 +1,6 @@
 # cemsd
 
-Energy management for an industrial site, where grid charges depend on the highest quarter-hour mean drawn from the grid. cemsd commissions an import meter, checks its register against independently closed quarter hours, and replays battery dispatch against a quarter-hour peak. It is for energy engineers and integrators who need to see what a meter and a battery did, quarter by quarter, including across the autumn clock change.
+Energy management for an industrial site, where grid charges depend on the highest quarter-hour mean drawn from the grid. cemsd commissions an import meter, checks its register against independently closed quarter hours, and replays battery dispatch against a quarter-hour peak.
 
 cemsd is experimental. Its commands read meters, review evidence and rehearse decisions; none of them controls plant equipment.
 
@@ -61,9 +61,9 @@ cargo run -p cemsd --features openadr -- openadr
 cargo run -p cemsd --features openadr -- openadr --cancel-before-dispatch --json
 ```
 
-Each command starts a fresh, authenticated OpenADR 3 (1.1.0) VTN on loopback. The simulated site reads its event and projects both battery start times against the requested 1,100 kW quarter-hour mean. At close, the site reports the original battery-idle meter’s 285 kWh to the VTN and reads the report back. Withdrawal clears the request before either dispatch. Add `--json` to either run for the numeric receipt.
+Each command starts a fresh, authenticated OpenADR 3 (1.1.0) VTN on loopback. The simulated site reads its event and projects both battery start times against the requested 1,100 kW quarter-hour mean. At close, the site reports the original battery-idle meter’s 285 kWh to the VTN and reads the report back. Withdrawal clears the request before either dispatch.
 
-The private program defines `EMS_QUARTER_MEAN_LIMIT` in `KW` over 15 minutes. Its meter report uses `USAGE` in `KWH` with `DIRECT_READ`. The optional feature uses the upstream wire model, timeline and in-memory VTN with a ten-second loopback HTTP client that disables proxies and redirects. [OpenADR crate](https://docs.rs/openadr/0.16)
+The private program defines `EMS_QUARTER_MEAN_LIMIT` in `KW` over 15 minutes. Its meter report uses `USAGE` in `KWH` with `DIRECT_READ`. [OpenADR crate](https://docs.rs/openadr/0.16)
 
 [Simulation guide](https://hupe1980.github.io/ems/docs/simulation/)
 

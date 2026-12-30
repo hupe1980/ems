@@ -1,25 +1,12 @@
 //! What a household draws out of its hot-water tank, and when.
 //!
 //! A four-person household uses six to seven kilowatt-hours of hot water a day,
-//! and almost none of it at random: a shower before work, washing-up after
-//! lunch, baths and dishes in the evening. That predictability is the whole
-//! reason a tank is worth planning with — a store whose demand nobody can
-//! forecast is a store nobody can pre-charge.
+//! mostly at predictable times.
 //!
-//! # It is a prior, and it says so
-//!
-//! This is a fixed diurnal shape rather than something learned, and the reason
-//! is the same one that keeps the building on `Rc2::house()`: nothing measures a
-//! *draw*. MDT reports the tank's **temperature**, which is what the store's
-//! state of charge is read from, and a draw would have to be inferred from a
-//! temperature falling faster than the standing loss explains — which is a
-//! different piece of work with its own failure modes (a cold fill and a shower
-//! look alike for the first minute).
-//!
-//! So it is one shape, in one place, and the simulator and the running box plan
-//! against the same one. That is not tidiness: a reference day whose planner saw
-//! a different hot-water prior from the box's would be measuring a household
-//! nobody can buy.
+//! This is a **prior**, a fixed diurnal shape. Nothing measures a draw: MDT
+//! reports only the tank's temperature, and a cold fill and a shower look alike
+//! for the first minute. The simulator and the running box plan against the same
+//! shape.
 
 use ems_core::prelude::{Energy, Slot};
 

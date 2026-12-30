@@ -1,9 +1,6 @@
 //! The mixed-integer linear program, and what comes out of it.
 //!
-//! # The formulation
-//!
-//! One set of variables per quarter-hour slot `k` of the horizon, all in watts
-//! and all non-negative:
+//! One set of variables per quarter-hour slot `k`, in watts and non-negative:
 //!
 //! | Variable | Meaning |
 //! |---|---|
@@ -14,7 +11,7 @@
 //! | `ev_e[k]` | energy in the car at the end of slot `k`, Wh |
 //! | `curtail[k]` | production thrown away |
 //! | `sh_start[i][k]` | binary: appliance `i` starts its programme in slot `k` |
-//! | `z[k]` | binary: the connection point is exporting — **only where a price could pay for a round trip** |
+//! | `z[k]` | binary: the connection point is exporting, only in slots where `direction_binary` needs it |
 //!
 //! subject to, in every slot,
 //!
@@ -32,45 +29,16 @@
 //! curtail ≤ pv
 //! ```
 //!
-//! `a` is what the shiftable appliances draw. Five details of the § 14a rows are
-//! each a decision rather than an accident, and `grid_rules` gives the argument
-//! for every one: curtailment is on the **left** because throwing energy away
-//! cannot buy headroom; the tank and the appliances are on the left because they
-//! spend the surplus without being steuerbare Verbrauchseinrichtungen
-//! themselves; the battery's **discharge** is on the left with a minus, because
-//! `[A1 2.3]` measures what crosses the connection point; the `max(0, ·)` around
-//! the surplus is dropped, which is exact wherever the surplus survives and
-//! conservative where it does not; and `Σ SteuVE` is the devices a network
-//! operator may actually reduce rather than every device this crate models, which
-//! is a fact about a site's nameplates and arrives in
-//! [`crate::model::SteuVeDevices`].
-//!
 //! and minimising
 //!
 //! ```text
 //! Σ Δ·(price_in·g_in − price_out·g_out + wear·(b_ch + b_dis) + penalty·curtail)
 //! ```
 //!
-//! # Three things this does that most do not
-//!
-//! **Battery wear is in the objective.** Without it a cost-minimising plan will
-//! cycle a battery for a spread that does not cover the damage — measured at up
-//! to ten times the saving in arXiv:2606.16051. With it, the
-//! plan only moves energy when the spread actually pays.
-//!
-//! **The § 14a constraint is on the netzwirksamer Leistungsbezug**, not on
-//! consumption, so the surplus a roof is producing raises the ceiling exactly as
-//! `[A1 2.3]` says it does. The same arithmetic runs in the guard at one-second
-//! resolution against measurements; here it runs against the forecast.
-//!
-//! **The connection point runs one way at a time.** `g_in` and `g_out` are two
-//! non-negative variables whose difference the balance fixes, so adding the same
-//! watt to both is always feasible and the objective charges `import − export`
-//! for it. Where that is negative — a deeply negative quarter hour, a legacy
-//! feed-in tariff above retail — an unconstrained plan imports the whole load
-//! *and* exports the whole roof at once and books the spread as revenue. No inequality implies `g_in · g_out = 0`, so the direction is a
-//! binary; `direction_binary` declares one only in the slots that could pay for
-//! the round trip, which on a modern tariff is none of them.
+//! `a` is what the shiftable appliances draw. The § 14a rows bound the
+//! netzwirksamer Leistungsbezug `[A1 2.3]`, not consumption; `grid_rules` explains
+//! them. Wear is priced so that a battery is not cycled for a spread that does not
+//! cover the damage (arXiv:2606.16051).
 
 use ems_core::prelude::{
     AssetId, AssetTarget, Envelope, Inventory, Plan, PlanId, Power, SlotPlan, ThermalMode,
@@ -388,21 +356,14 @@ pub fn solve(
 
 /// Whether the problem's inputs actually describe the horizon it plans over.
 ///
-/// An input that does not reach far enough has to be refused rather than filled
-/// in, because a plan built on a filler is not obviously wrong, is not logged
-/// and fails no test — it is simply optimal against a day nobody is going to
-/// have. Two fillers are lies:
+/// Refused, because a plan built on a filler looks valid:
 ///
-/// * a **forecast** with no band for a slot reads as zero, which says the roof
-///   is dark *and* the house is empty — wrong in both directions at once, so the
-///   plan defers flexible load into hours it believes cost nothing;
+/// * a **forecast** with no band for a slot would read as zero, a dark roof and
+///   an empty house;
 /// * a **price stack** whose entry `k` is not the horizon's slot `k` prices the
-///   day against somebody else's hours. The stack carries its own [`Slot`], so
-///   this costs one comparison per slot.
+///   day against other hours. The stack carries its own [`Slot`].
 ///
-/// A price stack that merely *stops short* is allowed: a horizon can run past
-/// the last published auction, and a flat default out there makes the plan
-/// indifferent about when to act, which is the state of knowledge. So do the
+/// Allowed to stop short: the price stack (a flat default after its end), the
 /// outdoor temperature (the last value given, then 10 °C) and the hot-water draw
 /// (no draw).
 ///
@@ -513,18 +474,9 @@ fn shadow_prices(
 
     // ── The duals are prices, so the objective they come from is a price ─────
     //
-    // The plan may have been made under a risk preference: `(1 − λ)·mean +
-    // λ·CVaR`. Its duals are marginal values *of that objective*, which is a
-    // mixture of money and a household's appetite for being caught out — and
-    // "what is a kilowatt-hour worth here" is a question about money. Worse, the
-    // state equations appear inside `cost_s`, which appears in both the
-    // objective and the tail rows, so under a mixture the dual of a battery's
-    // own state equation is a combination nobody can put a unit on.
-    //
-    // So the dual pass re-solves the same futures, with the same discrete
-    // decisions pinned, against the **expectation**. The risk preference decided
-    // the plan; it does not get to decide what the plan says a kilowatt-hour
-    // costs.
+    // The plan may minimise `(1 − λ)·mean + λ·CVaR`, whose duals mix money with
+    // a risk preference. The dual pass therefore re-solves the same futures,
+    // with the same discrete decisions pinned, against the **expectation**.
     let priced = Problem {
         risk: crate::model::Risk {
             cvar_weight: 0.0,
@@ -534,22 +486,12 @@ fn shadow_prices(
     };
     let problem = &priced;
     let (problem_vars, declared, risk, shared) = build_variables(problem, Some(&pins));
-    // The objective is scaled before the dual pass, and this is not a tuning
-    // knob — it is the difference between duals and noise.
+    // Scale the objective before the dual pass. In watts and euros a variable is
+    // of order 10³ and its coefficient of order 10⁻⁵, so against Clarabel's
+    // default tolerances the objective is nearly flat and the duals are noise.
     //
-    // The model is written in **watts** and **euros**: a variable is order 10³
-    // and its objective coefficient is order 10⁻⁵ (a quarter hour of a
-    // 30 ct/kWh kilowatt-hour, per watt). That is a condition number around
-    // 10⁸, which a simplex method walks through without noticing — it only ever
-    // compares coefficients with each other — and which an interior-point method
-    // does not: against Clarabel's default tolerances the objective is nearly
-    // flat, and the duals it returns are the arithmetic of that flatness rather
-    // than the marginal values of anything. Unscaled, every slot of an eight-slot
-    // household came back at 5 986 €/kWh.
-    //
-    // Multiplying the objective by a positive constant leaves the optimum
-    // exactly where it was and scales every dual by the same constant, so
-    // dividing them back out afterwards is not an approximation.
+    // A positive factor leaves the optimum unchanged and scales every dual by
+    // the same constant, so dividing it out afterwards is exact.
     let objective = build_objective(problem, &declared, risk.as_ref()) * DUAL_OBJECTIVE_SCALE;
     let mut rows: Vec<Rows> = Vec::new();
     let mut lp_model = problem_vars.minimise(objective).using(good_lp::clarabel);
@@ -947,14 +889,11 @@ fn recourse_variables(
         // The § 42c cheap block: import the community allocated to this member.
         // Bounded by the share above and by the household's own import below
         // (`sharing`), so it is exactly `min(share, g_in)` wherever the community
-        // is the cheaper of the two — which is the only case a linear program can
-        // represent, and the only case anybody signs a contract for.
+        // is the cheaper of the two.
         //
-        // **Not declared at all** where there is no community, rather than
-        // declared and pinned to zero. A pinned column is not free: it changes
-        // the order the backend sees the model in, and the reference winter day
-        // comes back a cent different for it. A household outside a community
-        // gets the model without these columns.
+        // **Not declared at all** where there is no community. A column pinned to
+        // zero would change the order the backend sees the model in, and with it
+        // the plan it returns.
         if has_sharing {
             v.shared
                 .push(vars.add(variable().min(0.0).max(problem.community_share_at(k))));
@@ -1075,18 +1014,14 @@ fn building_variables(problem: &Problem<'_>, vars: &mut ProblemVariables, v: &mu
 /// Whether the connection point exports in this slot — `None` where the
 /// question cannot arise.
 ///
-/// `g_in` and `g_out` are two non-negative variables whose *difference* the
-/// balance fixes, so adding the same watt to both is always feasible and the
-/// objective charges `import − export` for it. Where a kilowatt-hour earns more
-/// leaving than it costs arriving — a deeply negative quarter hour, a legacy
-/// feed-in tariff above retail — that is negative, and the plan takes as much of
-/// it as the export bound allows: a household importing its whole load *and*
-/// exporting its whole roof at once, which one connection point cannot do.
+/// The balance fixes only the *difference* of `g_in` and `g_out`. Where a
+/// kilowatt-hour earns more leaving than it costs arriving (a deeply negative
+/// quarter hour, a legacy feed-in tariff above retail), the plan would import and
+/// export at once, which one connection point cannot do.
 ///
-/// `g_in · g_out = 0` is a disjunction and no inequality implies it — the mirror
-/// of the export bound is algebraically the export bound (see [`balance`]) — so
-/// the direction is a binary, declared **only in the slots that can pay for the
-/// round trip**. On a modern feed-in tariff that is none of them.
+/// `g_in · g_out = 0` is a disjunction that no inequality implies, so the
+/// direction is a binary, declared **only in the slots that can pay for the round
+/// trip**.
 fn direction_binary(
     problem: &Problem<'_>,
     vars: &mut ProblemVariables,
@@ -1120,22 +1055,14 @@ fn direction_binary(
 /// Whether the battery may charge in this slot — `None` where the question
 /// cannot arise.
 ///
-/// A household that has set `grid_charging_allowed = false` has said its
-/// storage is only ever filled from its own roof. That is not a preference: it
-/// is the **Ausschließlichkeitsprinzip** a storage system has to satisfy for its
-/// energy to stay green, and MiSpeL measures it as
-/// [`gleichzeitiger Netzbezug`](ems_grid::mispel) — import and charging in the
-/// same quarter hour. A plan that charges while the meter is running has spent
-/// the household's claim to it.
+/// With `grid_charging_allowed = false` the storage is only filled from the
+/// household's own roof. That is the **Ausschließlichkeitsprinzip**, and MiSpeL
+/// measures a violation as [`gleichzeitiger Netzbezug`](ems_grid::mispel): import
+/// and charging in the same quarter hour.
 ///
-/// The constraint is therefore `min(g_in, b_ch) = 0`, which is a disjunction and
-/// no inequality implies it. `b_ch ≤ pv` looks like it says the same thing and
-/// does not: with a roof producing 3 kW, a house drawing 1 kW and a battery
-/// taking all 3, the meter runs and every kilowatt-hour in that battery is grey.
-///
-/// So it is a binary — one per slot per future, and **only** for a household
-/// that asked for it. A battery that may take grid energy gets the model
-/// without this column.
+/// The constraint is `min(g_in, b_ch) = 0`, a disjunction, so it needs a binary.
+/// `b_ch ≤ pv` is not enough: with 3 kW from the roof, 1 kW of load and 3 kW into
+/// the battery, the house still imports.
 fn charge_source_binary(
     problem: &Problem<'_>,
     vars: &mut ProblemVariables,
@@ -1173,19 +1100,15 @@ fn burning_pays(problem: &Problem<'_>, b: &crate::model::BatteryModel) -> bool {
 
 /// Which way the pack is running in slot `k`, per future.
 ///
-/// `1` charging, `0` discharging. **One pack cannot do both**: charging X and
-/// discharging X leaves the state of charge where it was and destroys the
-/// round-trip loss, which is a way to empty a pack for free — and a pack with
-/// room in it absorbs surplus that would otherwise be curtailed, which is priced.
+/// `1` charging, `0` discharging. **One pack cannot do both**: doing so would
+/// destroy energy through the round-trip loss and avoid the price of curtailment.
 ///
-/// Per **future** rather than shared, for the reason `exporting` is: this is
-/// physics rather than a commitment, and a bright afternoon fills a pack where a
-/// dull one empties it.
+/// Per **future** rather than shared, because a bright afternoon fills a pack
+/// where a dull one empties it.
 ///
 /// `None` where the question cannot arise: no battery, a pack that can only go
 /// one way, or one whose wear costs more than the loss could ever be worth
-/// ([`burning_pays`]). Without that the search spends most of its time proving
-/// what the prices already say.
+/// ([`burning_pays`]).
 fn battery_direction_binary(
     problem: &Problem<'_>,
     vars: &mut ProblemVariables,
@@ -1278,39 +1201,15 @@ fn charge_point_binary(
     }
 }
 
-/// The heat pump's on/off binary for one slot.
-///
-/// A binary only where the unit really is on/off. For a modulating unit it is
-/// pinned to one and never branches, so the problem stays a linear program —
-/// which is what keeps a long horizon solvable on a gateway box.
-///
-/// It is also pinned over the slots the compressor's **own history** has already
-/// decided. A unit that started four minutes ago owes its minimum runtime
-/// whatever this plan would prefer, and the model's own `min_on_slots` rows
-/// cannot say so: they are written against a `k − 1` that, for the first slot of
-/// a horizon, does not exist. Pinning is the same mechanism the charge point's
-/// absent slots use — the bound enforces it, so branch and bound never opens a
-/// node for a decision that was made before the plan started. See
-/// [`CompressorState`].
-///
-/// [`CompressorState`]: crate::model::CompressorState
 /// Which way the compressor runs in slot `k`.
 ///
-/// `1` is cooling, `0` is heating, and the pair of big-M rows in [`building`]
-/// is what makes it mean anything.
+/// `1` is cooling, `0` is heating; the pair of big-M rows in [`building`] uses it.
+/// **Pinned to zero unless the unit is reversible**, so a heating-only unit adds
+/// nothing to the search.
 ///
-/// **Pinned to zero unless the unit is reversible**, which is the majority of
-/// the installed German base. A pinned variable is a column branch and bound
-/// never opens, so a heating-only household pays nothing at all for this — the
-/// same discipline `heat_pump_binary` applies to a modulating unit.
-///
-/// There is no cheaper exact formulation and it is worth saying why, because the
-/// rest of this model works hard to avoid binaries. "At most one of two
-/// non-negative variables is positive" is a disjunction, and no linear
-/// inequality over `hp` and `cool` expresses one: every bound that admits
-/// `(P, 0)` and `(0, P)` admits the convex combinations between them, and the
-/// convex combinations are exactly the operating points a compressor does not
-/// have.
+/// A binary is needed because "at most one of `hp` and `cool` is positive" is a
+/// disjunction, and every linear bound that admits both extremes also admits the
+/// mixtures between them.
 fn cooling_binary(
     problem: &Problem<'_>,
     vars: &mut ProblemVariables,
@@ -1334,6 +1233,13 @@ fn cooling_binary(
     }
 }
 
+/// The heat pump's on/off binary for one slot.
+///
+/// A modulating unit is pinned to one and never branches. An on/off unit is
+/// pinned over the slots its own history has already decided, because the
+/// `min_on_slots` rows cannot see before the horizon. See [`CompressorState`].
+///
+/// [`CompressorState`]: crate::model::CompressorState
 fn heat_pump_binary(
     problem: &Problem<'_>,
     vars: &mut ProblemVariables,
@@ -1488,15 +1394,11 @@ fn shiftable_total(problem: &Problem<'_>, vars: &Vars<'_>, k: usize) -> Expressi
 /// ```
 ///
 /// The second line is Rockafellar and Uryasev's linearisation: minimising over
-/// `ζ` makes it exactly the mean cost of the worst `1 − α` of outcomes, at the
-/// price of one free variable and one row per future. With
-/// [`ScenarioSet::Swanson`]'s three futures and `α = 0,7` the tail is the
-/// pessimistic one, so the objective reads "mostly the average day, partly the
-/// dull cold one".
+/// `ζ` makes it the mean cost of the worst `1 − α` of outcomes. With
+/// [`ScenarioSet::Swanson`] and `α = 0,7` the tail is the pessimistic future.
 ///
-/// `λ = 0` collapses it to expected cost, and a single-future set collapses the
-/// whole construction to the deterministic objective, which is what makes
-/// [`Risk::deterministic`] an honest comparison rather than a different model.
+/// `λ = 0` is expected cost, and a single future is the deterministic objective
+/// ([`Risk::deterministic`]).
 ///
 /// [`ScenarioSet::Swanson`]: crate::model::ScenarioSet::Swanson
 /// [`Risk::deterministic`]: crate::model::Risk::deterministic
@@ -1525,17 +1427,13 @@ fn build_objective(
 /// What a kilowatt-hour costs and earns at the connection point in slot `k`,
 /// €/kWh.
 ///
-/// The two coefficients the objective puts on `g_in` and `g_out`, in **one**
-/// place because a second consumer needs exactly the same pair and must not be
-/// able to disagree with it: [`recourse_variables`] decides from them whether a
-/// slot needs a direction binary, and a slot the objective thinks is concave
-/// while the variables think it is convex is a slot in which the plan invents
-/// money (see [`balance`]).
+/// The two coefficients the objective puts on `g_in` and `g_out`. They are
+/// computed only here, because [`recourse_variables`] decides from the same pair
+/// whether a slot needs a direction binary, and the two must agree (see
+/// [`balance`]).
 ///
-/// A carbon price and an autarky premium are what the household is willing to
-/// pay to avoid a kilogram of CO₂ and a kilowatt-hour of import, so they add to
-/// the energy price instead of replacing it — which is what keeps them
-/// comparable with battery wear, curtailment and discomfort.
+/// A carbon price and an autarky premium are added to the energy price, not
+/// substituted for it.
 fn connection_prices(problem: &Problem<'_>, k: usize) -> (f64, f64) {
     let price = problem.prices.slots.get(k);
     let carbon_eur = price
@@ -1614,14 +1512,12 @@ fn scenario_cost(problem: &Problem<'_>, vars: &Vars<'_>) -> Expression {
         }
     }
 
-    // A programme the plan decided not to run at all. Priced once, not per slot:
-    // it is a decision rather than a flow, and it is the term that stops the
-    // cheapest schedule being the one where nothing ever happens.
+    // A programme the plan decided not to run at all. Priced once, not per
+    // slot; without it the cheapest schedule would run nothing.
     //
-    // It is the same shared variable in every future, so it adds the same
-    // constant to each — which shifts ζ and leaves the tail where it was. It is
-    // carried inside the scenario cost anyway, so that `cost_s` is the whole of
-    // what a future costs and the report and the objective say the same thing.
+    // It is the same shared variable in every future, so it shifts ζ and leaves
+    // the tail where it was. It is carried in the scenario cost so that `cost_s`
+    // is the whole of what a future costs.
     for (i, run) in problem.shiftable.iter().enumerate() {
         objective += vars.sh_short[i] * run.unserved_eur.max(0.0);
     }
@@ -1751,18 +1647,13 @@ fn add_constraints<M: SolverModel>(
 
 /// The first slot is decided **once**, whatever the weather turns out to be.
 ///
-/// Non-anticipativity, and it is what makes the plan a plan. The arbiter is
-/// about to commit the next fifteen minutes; a schedule that gave three
-/// different answers for it — one per future — would be three schedules and a
-/// coin. Everything after the first slot is *recourse*: the plan may say "and if
-/// the afternoon is dull I do this instead", which is exactly what makes hedging
-/// affordable rather than a tax on every sunny day.
+/// Non-anticipativity: the arbiter is about to commit the next fifteen minutes,
+/// so the futures must agree on it. Everything after it is *recourse* and may
+/// differ per future.
 ///
 /// Only the **controllable** decisions are tied. The grid, the curtailment and
-/// every state variable are left free, and that is not an oversight: production
-/// differs between the futures by kilowatts in the first slot, so an import that
-/// had to be identical in all three would be infeasible the moment the band was
-/// wider than nothing.
+/// the state variables stay free, because production differs between the futures
+/// in the first slot already and identical imports would be infeasible.
 fn non_anticipativity<M: SolverModel>(mut model: M, problem: &Problem<'_>, per: &[Variables]) -> M {
     if problem.horizon.len == 0 {
         return model;
@@ -1858,29 +1749,13 @@ fn balance<M: SolverModel>(
         model = model.with(constraint!(*shared <= vars.g_in[k]));
     }
 
-    // Power cannot be imported and exported at the same instant. Stating it as a
-    // physical bound rather than a binary keeps the model a pure linear program —
-    // which matters on a gateway box — and says something true: exported power
-    // has to come from the roof or the battery.
+    // Exported power has to come from the roof or the battery. Without this row
+    // the model is *unbounded* wherever export earns more than import costs.
     //
-    // Without it the model is *unbounded* wherever export earns more than import
-    // costs, and it will happily invent an infinite round trip through a meter.
-    //
-    // # Its mirror is implied, and stating it destroys every shadow price
-    //
-    // The mirror statement — `g_in ≤ load + b_ch + ev + hp + dhw`, imported power
-    // has to go into the house or a store — reads like the other half of the
-    // same fact and is **implied by this one and the balance**. Substituting the
-    // balance into it gives it back exactly, so it constrained nothing.
-    //
-    // A redundant constraint is usually harmless. This one was not, because it
-    // is *always active*: whenever the household is not exporting, the import
-    // equals the consumption and the row is tight. An always-tight redundant row
-    // has a free non-negative dual, and it absorbs the energy balance's dual
-    // along with it — so the shadow price of a kilowatt-hour became
-    // indeterminate, and an interior-point solver, asked for the analytic centre
-    // of a dual face that is a whole ray, returned 5 986 €/kWh for an ordinary
-    // 20 ct hour. See [`shadow_prices`].
+    // Do not add the mirror, `g_in ≤ load + b_ch + ev + hp + dhw`. This row and
+    // the balance already imply it, and it is tight whenever the household is
+    // not exporting. Such a redundant row absorbs the balance's dual and makes
+    // the shadow price indeterminate. See [`shadow_prices`].
     model = model.with(constraint!(
         vars.g_out[k] <= pv - vars.curtail[k] + vars.b_dis[k]
     ));
@@ -1965,23 +1840,13 @@ fn charging<M: SolverModel>(
     )));
 
     // A charge point is semi-continuous: off, or between the 6 A of IEC 61851
-    // and its maximum. Without this the cheapest way to meet a modest target is
-    // to trickle a few hundred watts across many hours — which delivers nothing
-    // at all, and the model has no way to find that out.
+    // and its maximum. Without this a plan would trickle a few hundred watts
+    // across many hours, which delivers nothing.
     //
-    // A charge point that can drop to one conductor has *two* such ranges, and
-    // they are mutually exclusive. Only the wider one is modelled, which makes
-    // the plan pessimistic about hardware the household owns: under a limit that
-    // leaves it 3 kW it refuses to charge, while the arbiter would have switched
-    // and charged.
-    //
-    // That is a decision rather than an omission, and it is
-    // [`EvSession::min_charge`]'s. The two ranges need a second binary per slot,
-    // and the cheap substitute — taking the *lowest* minimum the wiring reaches
-    // — is worse than the pessimism: it lets a plan dribble through hours it did
-    // not need to use. Phase switching is the arbiter's lever, and the arbiter
-    // earns its keep precisely where the guard has cut the charge point below
-    // what three conductors can start on.
+    // A charge point that can drop to one conductor has *two* such ranges. Only
+    // the one from [`EvSession::min_charge`] is modelled, so the plan is
+    // pessimistic under a tight limit. The second range would need another
+    // binary per slot; phase switching is the arbiter's.
     if e.min_charge > Power::ZERO {
         model = model.with(constraint!(
             vars.ev[k] <= vars.ev_on[k] * e.max_charge.get()
@@ -2015,22 +1880,11 @@ fn charging<M: SolverModel>(
 /// on[j] ≤ 1 − on[k−1] + on[k]  for j ∈ (k, k + ℓ)     (once stopped, stay off)
 /// ```
 ///
-/// Both rows constrain a **transition**, so each needs the slot before it — and
-/// the first slot of the horizon is the one a receding-horizon controller
-/// actually executes. Written for `k ≥ 1` only, they leave it unconstrained: the
-/// box starts the compressor, commits that quarter hour, re-plans against a
-/// model with no memory and stops it again, every plan feasible and the day
-/// short-cycling as though the minimum runtime had never been written.
-///
-/// So `on[−1]` is a constant here — the compressor's own
-/// [`CompressorState`](ems_core::prelude::CompressorState) — and
-/// `heat_pump_binary` pins the opening slots its minimum still owes. Anchoring
-/// that first transition also shrinks the search: a 96-slot heating day solves
-/// in about 1,0 s against 5,0 s, because a free first transition branches the
-/// length of the horizon.
-///
-/// The rows are the pairwise ones rather than Rajan and Takriti's convex hull,
-/// which was built and measured at 6,9 s against 4,9 s here.
+/// Both rows constrain a **transition**, and the first slot, the one that is
+/// executed, has no predecessor in the horizon. So `on[−1]` is a constant, the
+/// compressor's own [`CompressorState`](ems_core::prelude::CompressorState), and
+/// `heat_pump_binary` pins the opening slots its minimum still owes. Without that
+/// the box would short-cycle although every plan is feasible.
 ///
 /// `hp_on` is shared by every scenario, so these are stated once rather than
 /// per future.
@@ -2097,24 +1951,16 @@ fn shiftable_runs<M: SolverModel>(mut model: M, problem: &Problem<'_>, vars: &Va
 
 /// § 14a: the controllable devices, net of the surplus that covers them.
 ///
-/// A heat pump is Fallgruppe b `[A1 2.4.1.b]`, so it counts here too. The
-/// surplus is what the roof *delivers*, so curtailed production does not raise
-/// the ceiling: throwing energy away cannot buy headroom.
+/// A heat pump is Fallgruppe b `[A1 2.4.1.b]`, so it counts here too. Curtailed
+/// production does not raise the ceiling, because the surplus is what the roof
+/// *delivers*.
 ///
 /// The battery's **discharge** is on the left with a minus, because `[A1 2.3]`
-/// measures what the controllable devices draw *from the grid* and energy that
-/// came out of a store never crossed the connection point. Two notes on why this
-/// is safe here where it needed care in the guard: the plan decides both sides
-/// of it in the same solve, so there is no risk of the discharge being reversed
-/// by a later decision; and charging and discharging appear with opposite signs,
-/// so no round trip through the battery can manufacture headroom. It is what
-/// stops a plan refusing to charge a car under a teatime reduction while a full
-/// battery sits behind the meter — and it is the same arithmetic
-/// `ems_realtime::Guard::lend_generation` runs against measurements a second at
-/// a time.
+/// measures what the controllable devices draw *from the grid*. Charging and
+/// discharging have opposite signs, so a round trip creates no headroom.
+/// `ems_realtime::Guard::lend_generation` does the same against measurements.
 ///
-/// The ceiling is read **per slot**: a ninety-minute reduction is not a
-/// forty-eight-hour one, and an anticipated window is not in force yet.
+/// The ceiling is read **per slot**, because a reduction has a start and an end.
 fn grid_rules<M: SolverModel>(
     mut model: M,
     problem: &Problem<'_>,
@@ -2134,20 +1980,13 @@ fn grid_rules<M: SolverModel>(
     let (pv, load) = problem.forecasts_in(realisation, k);
     let steuve = problem.limits.steuve_devices;
     let row = if pv <= load {
-        // No surplus to lift the ceiling with, so the rule is the bare one — and
-        // nothing that is *not* a steuerbare Verbrauchseinrichtung belongs on
-        // the left. A hot-water tank and a dishwasher count here for what they
-        // *spend* of the surplus, never against the ceiling itself; with no
-        // surplus to spend they do not appear at all, which makes this branch
-        // exact.
+        // No surplus to lift the ceiling with, so only steuerbare
+        // Verbrauchseinrichtungen are on the left. A hot-water tank and a
+        // dishwasher matter only for the surplus they *spend*, and there is none.
         //
-        // Which of the three *controllable* devices belong here is a fact about
-        // the site rather than about the planner: a heat pump group below 4,2 kW
-        // is not a steuerbare Verbrauchseinrichtung and no network operator may
-        // reduce it. See [`crate::model::SteuVeDevices`] — putting it here
-        // anyway made a household with a small heat pump colder than the
-        // Festlegung asks for, on exactly the winter evenings a reduction
-        // happens.
+        // Which of the three controllable devices are bound depends on the site:
+        // a heat pump group below 4,2 kW is not a steuerbare
+        // Verbrauchseinrichtung. See [`crate::model::SteuVeDevices`].
         let mut left = Expression::from(0.0);
         if steuve.battery {
             left += vars.b_ch[k] - vars.b_dis[k];
@@ -2166,35 +2005,17 @@ fn grid_rules<M: SolverModel>(
         model.add_constraint(constraint!(left <= ceiling.get()))
     } else {
         // With a surplus, everything that consumes it reduces the headroom it
-        // buys: the curtailed production that never happened, the tank that took
-        // some, and the appliance somebody set running. Writing them on the left
-        // is the linear way to say
+        // buys, so it goes on the left. This is the linear form of
         // `Σ SteuVE − b_dis ≤ ceiling + max(0, pv − load − curtail − dhw − shiftable)`.
         //
-        // # The `max` is dropped, and that is a decision rather than an oversight
+        // The `max` is dropped. That is exact while the surplus survives those
+        // terms; otherwise the right-hand side falls *below* the ceiling and the
+        // plan is stricter than the Festlegung. The exact form is not convex and
+        // would need a binary per slot. The guard applies it to measurements
+        // (`ems_grid::steuve_budget`).
         //
-        // Exact wherever the surplus survives the three of them; where it does
-        // not, the right-hand side falls *below* the ceiling, so the plan asks
-        // less of the connection than the Festlegung allows. The safe direction —
-        // the guard runs the exact formula against measurements a second at a
-        // time (`ems_grid::steuve_budget`) and would refuse the difference
-        // anyway.
-        //
-        // Restoring the `max` exactly is a disjunction and needs a binary per
-        // slot: substituting the energy balance turns the constraint into
-        // `min(Σ SteuVE − b_dis, g_in − g_out) ≤ ceiling`, which is a union of
-        // two half-spaces and therefore not convex. A § 14a limit sent without a
-        // duration covers the whole horizon, so that is up to sixty more
-        // binaries on a summer day, to buy at most the tank's and the
-        // appliance's own rating of headroom in the slots where a surplus is
-        // small *and* a reduction is in force. Measured on the reference days it
-        // is worth nothing at all, and it was not built.
-        //
-        // [`crate::model::SteuVeDevices`] does **not** appear here, and that is
-        // arithmetic rather than an omission: a device that is not a steuerbare
-        // Verbrauchseinrichtung spends the surplus instead of being bound by the
-        // ceiling, and a spender carries the same `+1` on this row as a
-        // controllable device does. The two readings are the same inequality.
+        // [`crate::model::SteuVeDevices`] does not appear here: a device that is
+        // not controllable spends the surplus and has the same `+1` on this row.
         model.add_constraint(constraint!(
             vars.b_ch[k] + vars.ev[k] + vars.hp[k] + vars.cool[k] - vars.b_dis[k]
                 + vars.curtail[k]
@@ -2207,19 +2028,11 @@ fn grid_rules<M: SolverModel>(
     model
 }
 
-/// The hot-water tank: a linear store with a leak and a deadline every morning.
+/// The hot-water tank: a linear store with a leak and a draw in every slot.
 ///
-/// The cheapest flexibility in most German houses, and the one the first four
-/// versions of this planner did not have. Three hundred litres between 45 and
-/// 60 °C hold about five kilowatt-hours of heat; a hot-water heat pump puts it
-/// there at a coefficient of performance near three, so the whole store is worth
-/// under two kilowatt-hours of electricity — small, but free to move, and it
-/// moves into exactly the hours the roof is producing.
-///
-/// The draw is a **soft** constraint for the same reason the charging deadline
-/// is: a household that starts the day with a cold tank cannot have a hot shower
-/// at seven whatever the plan says, and answering "no schedule exists" is worse
-/// than answering "this one, and it is two kilowatt-hours short".
+/// The draw is a **soft** constraint, like the charging deadline. A household that
+/// starts the day with a cold tank cannot have a hot shower at seven whatever the
+/// plan says, and a plan that is two kilowatt-hours short is better than none.
 fn hot_water<M: SolverModel>(
     mut model: M,
     problem: &Problem<'_>,
@@ -2350,30 +2163,16 @@ fn building<M: SolverModel>(
 
 /// What the same horizon would cost without an energy manager.
 ///
-/// The comparison has to deliver the **same service** or it is not a comparison:
-/// the car still reaches its target and the house is still warm. What the
-/// baseline lacks is the *decisions* — no battery, a charge point that starts the
-/// moment the car is plugged in, and a heat pump on an ordinary thermostat.
+/// The baseline has the household's own equipment and delivers the **same
+/// service**, without the *decisions*: a battery on plain self-consumption, a
+/// charge point that starts the moment the car is plugged in, and a heat pump on
+/// an ordinary thermostat.
 ///
-/// A baseline that priced a household simply consuming its own load, with no car
-/// and no heating at all, produces a saving figure flattering enough to be
-/// useless: it credits the optimiser for energy it never had to buy.
-///
-/// # It faces the same law, and pays for the same failures
-///
-/// The baseline lives under the **same grid rules**. A household with no energy
-/// manager cannot be addressed as one `[A1 4.4.b]`, so its Steuerbox turns each
-/// device down on its own `[A1 4.4.a]` — that is
-/// [`PlanningLimits::direct_control_ceiling`] — and its roof is capped by § 9 EEG
-/// exactly like the managed one, curtailing what it cannot export. Measuring a
-/// saving against a household that ignored the network operator prices a
-/// counterfactual nobody is allowed to buy.
-///
-/// And it pays for **service it fails to deliver**, on the same terms the plan
-/// does. A car plugged in an hour before it leaves is short whatever anybody
-/// does; a tank that starts the day cold cannot fill a bath at seven. Charging
-/// the plan for that and not the baseline would be the same asymmetry pointing
-/// the other way.
+/// It lives under the **same grid rules**. A household with no energy manager
+/// cannot be addressed as one `[A1 4.4.b]`, so its Steuerbox turns each device
+/// down on its own `[A1 4.4.a]` ([`PlanningLimits::direct_control_ceiling`]), and
+/// § 9 EEG caps its roof. It also pays for service it fails to deliver, on the
+/// plan's terms.
 ///
 /// [`PlanningLimits::direct_control_ceiling`]: crate::model::PlanningLimits::direct_control_ceiling
 fn baseline_cost(problem: &Problem<'_>) -> ems_core::prelude::CostBreakdown {
@@ -2616,24 +2415,13 @@ impl Unmanaged {
         ev
     }
 
-    /// An ordinary thermostat. It knows nothing about the price or the weather,
-    /// which is the whole of the difference being measured.
+    /// An ordinary thermostat. It knows nothing about the price or the weather.
     ///
-    /// # The slot average, not a switch per slot
-    ///
-    /// A thermostat cycles in minutes; this model steps in quarter hours. Run as
-    /// a switch that is either off or at full power for a whole slot, it
-    /// overshoots the air by several kelvin, shuts off, falls through the band
-    /// and starts again — a household that is too hot and too cold in alternate
-    /// quarter hours and buys twice the heat. On the cold January reference day
-    /// that priced the unmanaged house at €46,88 of energy and €46,40 of
-    /// discomfort over a day whose minute-by-minute baseline costs €20,60 and
-    /// €0,06, and the plan beside it at €19,05.
-    ///
-    /// So the slot gets the **average** power a cycling thermostat settles at:
-    /// the one that ends the slot at its set point, a quarter kelvin inside the
-    /// band. The building step is linear in the heat it is given, so two
-    /// evaluations find it exactly.
+    /// A thermostat cycles in minutes and this model steps in quarter hours, so
+    /// a switch held for a whole slot would overshoot and overstate the
+    /// baseline's cost. The slot gets the **average** power instead: the one
+    /// that ends it at the set point, a quarter kelvin inside the band. The
+    /// building step is linear in the heat, so two evaluations find it exactly.
     fn heat_pump(&mut self, problem: &Problem<'_>, k: usize, device_ceiling: f64) -> f64 {
         /// How far inside the band a thermostat holds the room, K.
         const INSIDE_K: f64 = 0.25;
@@ -2734,29 +2522,13 @@ impl Unmanaged {
     ///
     /// Takes the household's net position for the slot in watts — positive for a
     /// draw — and returns what the battery does about it, positive for charging,
-    /// negative for discharging. Surplus goes into the store until it is full or
-    /// the charger is at its rail; a deficit comes back out until the store is at
-    /// its floor or the inverter is at its rail. It never charges from the grid
-    /// and never discharges into it, which is exactly the greedy rule every
-    /// hybrid inverter in this market ships with as its default mode.
+    /// negative for discharging. Surplus is stored and a deficit is covered,
+    /// within the limits of the store, charger and inverter. It never charges
+    /// from the grid and never discharges into it.
     ///
-    /// # Why the baseline has a battery at all
-    ///
-    /// A household choosing whether to run hems already has the battery —
-    /// nobody removes one to go back to an unmanaged house — so the
-    /// counterfactual that answers their question is the same hardware on its
-    /// factory controller. Measuring against an idle store credits the planner
-    /// with roughly the import/export spread on everything the battery would
-    /// have cycled anyway, which is most of what a German home battery is
-    /// worth.
-    ///
-    /// It is also the baseline the literature uses: rule-based self-consumption
-    /// is the reference every MPC comparison reports against, and a saving over
-    /// *no storage* is not comparable with any published figure.
-    ///
-    /// It is the same discipline as the tank's configured set point and the
-    /// community membership — the baseline gets the household's own equipment,
-    /// used the way it is used without a manager.
+    /// The baseline has a battery because the household has one with or without a
+    /// manager. An idle store would credit the planner with cycling the factory
+    /// controller does anyway.
     fn battery(&mut self, problem: &Problem<'_>, net_w: f64) -> f64 {
         let Some(b) = problem.battery else {
             return 0.0;
@@ -2803,18 +2575,13 @@ impl Unmanaged {
 
 /// How much has to be in the car by the end of slot `k`, if anything.
 ///
-/// Three cases, and the middle one is the one an implementation forgets:
-///
-/// * the deadline — the slot before the departure — is **inside** the horizon:
-///   the full target applies in that slot, and nothing before it;
-/// * the departure is **beyond** the horizon — no deadline falls inside it, so
-///   an unconstrained model would simply not charge, wait for the next re-plan,
-///   and repeat that until the deadline finally came into view and the car could
-///   no longer be filled in time. A pro-rata floor at the end of the horizon
-///   keeps the plan moving at the constant rate that would just make it;
-/// * the deadline is **behind** the horizon — the car should already be full,
-///   so the target applies from the first slot and the shortfall says how far
-///   off it is.
+/// * The deadline, the slot before the departure, is **inside** the horizon: the
+///   full target applies in that slot, and nothing before it.
+/// * The departure is **beyond** the horizon: a pro-rata floor applies at the end
+///   of the horizon. Without it every re-plan would defer charging until the car
+///   could no longer be filled in time.
+/// * The deadline is **behind** the horizon: the target applies from the first
+///   slot, and the shortfall says how far off it is.
 fn charging_target(problem: &Problem<'_>, ev: EvSession, k: usize) -> Option<f64> {
     let last = problem.horizon.len.saturating_sub(1);
     let first = problem.horizon.first;
@@ -2940,17 +2707,10 @@ fn slot_targets(
             power: f.heat_pump + f.cooling,
             // **Cooling gives the arbiter no headroom upward.**
             //
-            // For heating, a wide envelope is what lets the arbiter spend a
-            // surplus the plan did not know about: more power is more heat, the
-            // unit's own thermostat stops it, and the household is warm either
-            // way. In cooling the sign flips and that reasoning inverts — more
-            // power is a *colder* house, and an arbiter absorbing surplus into a
-            // reversible unit would drive the reference May day to 12,8 °C.
-            //
-            // So the ceiling is what the plan asked for. The floor stays at zero
-            // because a § 14a reduction must still be able to take it away: the
-            // arbiter may always do *less* than the plan, and in this direction
-            // that is the only safe way to be wrong.
+            // In heating, the arbiter may spend an unplanned surplus and the unit's
+            // own thermostat stops it. In cooling more power is a *colder* house,
+            // so the ceiling is what the plan asked for. The floor stays at zero,
+            // because a § 14a reduction must be able to take the power away.
             envelope: if f.cooling > Power::ZERO {
                 Envelope::new(Power::ZERO, f.cooling)
             } else {
@@ -3000,20 +2760,11 @@ fn slot_targets(
 
 /// One slot's flows, read back from the solution.
 ///
-/// A solver returns a basis, not a decision. Two roundings happen here, and the
-/// second one is not cosmetic.
-///
-/// A variable that is logically zero comes back as 1e-13, and it travels from
-/// here into plan targets, JSON and tests that compare against zero. No device
-/// in a household resolves a milliwatt, so neither does this.
-///
-/// And a variable that landed exactly **on** a bound comes back a nanowatt short
-/// of it: a semi-continuous charge point pinned to its own 4 140 W minimum
-/// returns 4 139,999 999 999 896. Downstream that is not a rounding error, it is
-/// a different decision — the arbiter's conductor policy reads it as "below the
-/// three-phase minimum", drops the wallbox to one conductor, and the car charges
-/// at 3,68 kW and 85 % instead of 4,14 kW and 92 % for the rest of the session.
-/// Snapping to the milliwatt costs nothing and removes a whole class of that.
+/// Values are rounded to the milliwatt, which no household device resolves. That
+/// removes a logical zero that comes back as 1e-13, and a value a hair short of
+/// the bound it was pinned to. The second would change a decision: the arbiter
+/// reads a charge point just below its three-phase minimum as a reason to switch
+/// to one conductor.
 fn read_flows(solution: &impl Solution, vars: &Vars<'_>, appliances: &[Power], k: usize) -> Flows {
     let value = |v: Variable| {
         let w = solution.value(v).max(0.0);

@@ -1,23 +1,16 @@
 //! The box on the wall, against a device on a socket.
 //!
-//! Everything else `hemsd` runs is a simulated day: the drivers are handed bytes
-//! by a test and the clock is a variable. This is the other half — a real
-//! `TcpListener` answering real Modbus frames, the real transport task
-//! connecting to it, and the real registry folding what comes back into what the
-//! guard reads.
+//! A real `TcpListener` answers real Modbus frames, the real transport task
+//! connects to it, and the real registry folds what comes back into what the
+//! guard reads. Three things are tested:
 //!
-//! Three things are being proved, and only the first is obvious.
-//!
-//! 1. **A reading gets from a socket to the guard at all.**
-//! 2. **A reconnect does not corrupt the stream.** The transport tells the
-//!    driver its link went and came back, which is the one fact bytes cannot
-//!    carry: a half-frame left over from before the drop would make the whole
-//!    new stream decode at an offset, and every reading after it would be
-//!    plausible and wrong.
-//! 3. **A device that stops answering stops being believed.** Not by falling
-//!    over — by ageing out of [`hemsd::drivers::Registry::state`], so the guard
-//!    goes back to assuming the nameplate, which is the safe assumption and an
-//!    expensive one.
+//! 1. **A reading gets from a socket to the guard.**
+//! 2. **A reconnect does not corrupt the stream.** The transport tells the driver
+//!    its link went and came back; otherwise a half-frame from before the drop
+//!    would shift the decoding of the new stream.
+//! 3. **A device that stops answering stops being believed.** It ages out of
+//!    [`hemsd::drivers::Registry::state`], and the guard assumes the nameplate
+//!    again.
 
 use std::sync::Arc;
 
@@ -362,20 +355,13 @@ async fn a_device_that_stops_answering_stops_being_believed() {
 
 #[tokio::test]
 async fn a_grid_driver_with_no_transport_still_runs_its_clock() {
-    // The trap this closes is subtler than it looks, and getting it wrong the
-    // *other* way is what makes it worth a test.
-    //
     // Every transition out of the LPC machine's first state is a timer. A
-    // Controllable System nobody ticks therefore sits in `Init` for ever — and
-    // in `Init` the effective limit is the **failsafe value**, so a box that
-    // simply left an untransported driver alone would hold the household at its
-    // § 14a minimum indefinitely, on the strength of an implementation accident
-    // rather than anything a network operator asked for.
+    // Controllable System nobody ticks sits in `Init` for ever, where the effective
+    // limit is the **failsafe value**, and would hold the household at its § 14a
+    // minimum although no network operator asked for it.
     //
-    // Given its clock, the same machine does what `[LPC-922]` says: with no
-    // Energy Guard ever in contact it releases itself, and it reports that. The
-    // point is not which answer is more restrictive — it is that the state the
-    // box reports is the state the machine is actually in.
+    // Given its clock, the machine does what `[LPC-922]` says: with no Energy Guard
+    // ever in contact it releases itself, and it reports that.
     let household = hemsd::Household::build(&hemsd::HouseholdConfig::default())
         .expect("the reference household");
     let start = time::OffsetDateTime::now_utc();
@@ -426,15 +412,10 @@ async fn a_grid_driver_with_no_transport_still_runs_its_clock() {
 
 #[tokio::test]
 async fn a_reduction_a_running_box_lived_through_reaches_its_two_year_record() {
-    // The compliance obligation, end to end on the running loop rather than on
-    // a simulated day. `[A1 7.2]` is a document about what a household *did*
-    // while a reduction was in force and `[A1 7.3]` gives a network operator two
-    // years to ask for it — so a box that manages a § 14a household and keeps no
-    // record has an obligation it cannot discharge, and nothing about a working
-    // screen would say so.
-    //
-    // The record is built by the control loop as it runs, because one
-    // reconstructed afterwards from logs that were never kept is not a record.
+    // The compliance record, end to end on the running loop. `[A1 7.2]` documents
+    // what a household *did* while a reduction was in force, and `[A1 7.3]` gives a
+    // network operator two years to ask for it. The control loop has to build the
+    // record as it runs.
     let household = hemsd::Household::build(&hemsd::HouseholdConfig::default())
         .expect("the reference household");
     let start = time::OffsetDateTime::now_utc();
@@ -609,15 +590,9 @@ async fn what_the_fleet_acknowledges_leaves_the_backlog_and_nothing_else_does() 
 
 #[tokio::test]
 async fn a_boost_reaches_the_arbiter_and_still_loses_to_the_grid() {
-    // The one write on the local API, and the reason it is safe. An override is
-    // a *desire*: the arbiter reads it first and then narrows it into whatever
-    // the grid, the fuses and the hardware leave open. So a household can say
-    // "charge the car now, I do not care what it costs" — and a household in the
-    // middle of a § 14a reduction that says it gets as much as the reduction
-    // allows and not a watt more.
-    //
-    // An endpoint that set a value on a driver instead would have gone round the
-    // guard, which is the one property this workspace is built to keep.
+    // An override is a *desire*: the arbiter reads it first and then narrows it into
+    // whatever the grid, the fuses and the hardware leave open. A boost during a
+    // § 14a reduction gets only as much as the reduction allows.
     use hemsd::runtime::overrides::Overrides;
 
     let household = hemsd::Household::build(&hemsd::HouseholdConfig::default())

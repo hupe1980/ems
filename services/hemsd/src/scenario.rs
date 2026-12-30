@@ -54,27 +54,23 @@ pub const DISCOMFORT_EUR_PER_KELVIN_HOUR: f64 = 1.5;
 
 /// What a kilowatt-hour the car was promised and did not get is worth avoiding.
 ///
-/// Far above any electricity price, so the deadline is lexicographic in
-/// practice — and finite, so a session that cannot be finished returns the best
-/// achievable schedule rather than no schedule at all.
+/// Far above any electricity price, so the deadline takes precedence in practice.
+/// Finite, so a session that cannot be finished still gets the best achievable
+/// schedule.
 ///
-/// It is a **price**, not only a weight, and that is the point: the same number
-/// prices the shortfall in the objective and charges it on the report, for the
-/// plan and for the baseline alike. A term the plan may spend and is not charged
-/// for is a discount it can help itself to.
+/// The same number prices the shortfall in the objective and charges it on the
+/// report, for the plan and for the baseline alike.
 pub const UNMET_CHARGE_EUR_PER_KWH: f64 = 5.0;
 
-/// How little slack a charging session must have left before the day is worth
-/// planning against more than one future.
+/// The session tightness above which a day is planned against more than one
+/// future.
 ///
-/// A third. Below it the car will be filled whatever the weather does and there
-/// is nothing to insure; above it, the evening the reference `deadline` day is
-/// built around — a car arriving *as* a § 14a reduction starts with three hours
-/// to take thirteen kilowatt-hours — and three futures leave
-/// less of the charge undelivered than the median.
+/// Below a third the car will be filled whatever the weather does. The reference
+/// `deadline` day is above it: a car arriving *as* a § 14a reduction starts, with
+/// three hours to take thirteen kilowatt-hours. There three futures leave less of
+/// the charge undelivered than the median.
 ///
-/// A threshold rather than a formula because the measurement behind it is
-/// two days, which supports a sign and not a curve.
+/// The measurement behind it covers two days.
 pub const TIGHT_SESSION: f64 = 1.0 / 3.0;
 
 /// What leaving the dishwasher unrun inside its window is worth avoiding.
@@ -99,17 +95,11 @@ const THREE_PHASE_EFFICIENCY: f64 = 0.92;
 
 /// How often the control loop runs in a simulated day.
 ///
-/// A real box ticks once a second; a day at that rate is 86 400 solves of the
-/// same arithmetic and adds nothing a minute does not already show. The guard is
-/// told the period, because a bound on a state is only a bound on a rate once
-/// you know how long the rate is held for.
-/// How often a simulated day re-derives.
-///
-/// A minute, against the one **second** a box on a wall runs at. That ratio is
-/// not a detail: every bound a reactive controller has scales with it, so the
-/// day's own § 9 EEG excursions are sixty times a box's, and the assertions that
-/// bound them say so rather than quoting a number that would be meaningless at
-/// the other cadence. See [`DayResult::worst_uncommanded_export_step_w`].
+/// A minute, against the one **second** of a running box. The guard is told the
+/// period, because a bound on a state is a bound on a rate only for a known
+/// holding time. Every bound a reactive controller has scales with it, so the
+/// day's § 9 EEG excursions last sixty times as long as a box's. See
+/// [`DayResult::worst_uncommanded_export_step_w`].
 pub const CONTROL_PERIOD: Duration = Duration::minutes(1);
 
 /// Which way the reference household's glazing faces, degrees clockwise from
@@ -196,41 +186,27 @@ pub struct Scenario {
     /// three futures the forecast already carries is a *result*, and a result
     /// nobody can reproduce by flipping one field is a claim.
     pub risk: ems_optimizer::Risk,
-    /// Whether to plan against three futures on the days the household has
-    /// something at stake.
+    /// Whether to plan against three futures on the days the household has something
+    /// at stake.
     ///
-    /// Measured on the reference days, and the measurement is the whole
-    /// argument: three futures deliver a charge the median leaves short, and cost
-    /// money on a day with nothing to insure. Something has to decide which day
-    /// it is.
+    /// Three futures deliver a charge the median leaves short, and cost money on a
+    /// day with nothing to insure. The trigger is [`EvSession::tightness`], which
+    /// needs no solve; a plan made on the median alone cannot tell that it is at
+    /// risk.
     ///
-    /// The trigger is [`EvSession::tightness`] — a property of the session that
-    /// needs no solve. The obvious alternative, asking the *plan* whether it
-    /// expects a shortfall, was built and measured and does not work: a plan
-    /// that has looked only at the median cannot know it is at risk, so on the
-    /// reference evening it never fired at all.
-    ///
-    /// **Off by default, on the evidence there is.** `hemsd risk` is four
-    /// weathers on two days; that supports a sign and it does not support
-    /// changing what a household's box does. Turning it on where a household's
-    /// car is tight is a decision somebody can make from the table it prints,
-    /// and a longer sweep is what would make it a default.
+    /// **Off by default**: `hemsd risk` covers four weathers on two days, too few to
+    /// change what a household's box does.
     ///
     /// [`EvSession::tightness`]: ems_optimizer::EvSession::tightness
     pub adaptive_risk: bool,
     /// How many days of metering the box has behind it when the day opens.
     ///
     /// [`crate::forecasting::WARM_UP_DAYS`] on every ordinary reference day: six
-    /// weeks, which is what it takes before a Sunday cell of the load profile has
-    /// enough observations to be worth planning against.
+    /// weeks, so that a Sunday cell of the load profile has enough observations.
     ///
-    /// **Zero is a box on its first evening**, and it is a different question
-    /// from the saving rather than a smaller answer to it. Hour one of every
-    /// real installation runs this code and nothing exercised it: no load
-    /// profile, no correction the roof has earned, no charging session predicted
-    /// from previous weeks. What a cold box owes a household is not a good plan —
-    /// it cannot have one — but a *lawful* one, a delivered one, and an honest
-    /// account of how little it knows.
+    /// **Zero is a box on its first evening**: no load profile, no roof correction, no
+    /// predicted charging session. Such a box owes the household a *lawful* plan, the
+    /// service it asked for, and an honest account of how little it knows.
     pub warm_up_days: usize,
     /// The household's declared annual consumption without heat pump, car or
     /// battery, kWh — what scales the cold-start prior when it is known. `None` on
@@ -271,20 +247,15 @@ pub struct Scenario {
 
 /// What a § 42c energy-sharing community offers this household.
 ///
-/// Since **01.06.2026** final customers inside one Bilanzierungsgebiet may use
-/// renewable electricity together over the public grid (§ 42c Abs. 1). What
-/// is shared is an **allocation**, not physics: each quarter hour the community's
-/// generation is divided among its consumers by an Aufteilungsschlüssel agreed in
-/// writing (§ 42c Abs. 3 Nr. 2), and each member's share is billed at the
-/// community's own price (Nr. 3) instead of at their supplier's.
+/// Since **01.06.2026** final customers inside one Bilanzierungsgebiet may share
+/// renewable electricity over the public grid (§ 42c Abs. 1). What is shared is an
+/// **allocation**: each quarter hour the community's generation is divided by an
+/// agreed Aufteilungsschlüssel (§ 42c Abs. 3 Nr. 2), and each member's share is
+/// billed at the community's own price (Nr. 3).
 ///
-/// The neighbours' roofs are modelled as one array under the **same sky** as
-/// this household's — same location, same tilt, same azimuth, a different
-/// rating. That is a stand-in: a real box is told the community's generation
-/// forecast by whoever operates the community, because the shade on somebody
-/// else's roof is not something this box can learn. What it is *not* is the
-/// household's own residual correction applied to a stranger's array, which
-/// would be learning about the wrong tree.
+/// The neighbours' roofs are modelled as one array with this household's
+/// location, tilt and azimuth. A real box gets the forecast from the community's
+/// operator.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CommunityMembership {
     /// The community's installed generation — the neighbours' roofs together.
@@ -365,15 +336,9 @@ impl EvPlan {
 /// `[A1 4.5.2]`.
 ///
 /// Under an energy management system the minimum is **one number for everything
-/// behind it**, and it grows with the number of controllable devices:
-/// `4,2 kW + (n − 1) · GZF(n) · 4,2 kW`. A household with a wallbox, a heat pump
-/// and a battery is owed **10,5 kW**; with no battery, 7,56 kW.
-///
-/// A flat 4,2 kW is the *base* of that formula rather than the whole of it, so
-/// commanding it is an instruction no operator may send. Deriving the ceiling
-/// keeps a reduction lawful when the household changes — and an operator asking
-/// for the most relief the Festlegung allows commands exactly this, which is
-/// also the sharpest honest test of the household's response.
+/// behind it**: `4,2 kW + (n − 1) · GZF(n) · 4,2 kW`. A household with a wallbox, a
+/// heat pump and a battery is owed **10,5 kW**; with no battery, 7,56 kW. A flat
+/// 4,2 kW is only the base of the formula.
 fn lawful_minimum(config: &HouseholdConfig, date: time::Date) -> Power {
     Household::build(config).map_or(ems_grid::para14a::MINDESTLEISTUNG, |h| {
         ems_grid::para14a::minimum_power(
@@ -429,19 +394,13 @@ impl Scenario {
 
     /// The same June day with the planner switched off.
     ///
-    /// What the box does on its own: cover the house from the roof and the
-    /// store, absorb what is left into the car, and export the rest. It is the
-    /// degraded mode the box promises, and it is the one place a switchable charge
-    /// point pays for itself — surplus arrives as an instantaneous quantity, and
-    /// below 4,14 kW three conductors can do nothing with it at all.
+    /// The box covers the house from the roof and the store, charges the car from
+    /// what is left, and exports the rest. A switchable charge point pays for itself
+    /// here, because three conductors cannot use a surplus below 4,14 kW.
     ///
-    /// **The dishwasher stays unloaded here**, and for the same reason the
-    /// autumn day leaves it unloaded: this day and the one below it are
-    /// controlled experiments on the *surplus* — what a contactor is worth, and
-    /// what the household's Ladelimit stops the fallback doing with it — and an
-    /// appliance that eats a kilowatt-hour of exactly that surplus makes the day
-    /// measure two mechanisms and attribute the sum to one. The no-plan fallback
-    /// for an appliance is covered by a test that loads one deliberately.
+    /// **The dishwasher stays unloaded**: this day and the next measure what happens
+    /// to the *surplus*, and an appliance would add a second effect. A separate test
+    /// covers the no-plan fallback for an appliance.
     #[must_use]
     pub fn summer_without_a_planner(config: HouseholdConfig) -> Self {
         Self {
@@ -457,33 +416,16 @@ impl Scenario {
         }
     }
 
-    /// A **September** day with the planner off and broken cloud — the day a
-    /// switchable charge point is the whole difference.
+    /// A **September** day with the planner off and broken cloud, where a switchable
+    /// charge point decides the outcome.
     ///
-    /// Midsummer is the wrong test for it. A 9,8 kWp roof under high pressure
-    /// spends the middle of the day above the 4,14 kW a three-phase session needs
-    /// to start, so the car fills either way and the contactor earns nothing. The
-    /// German shoulder season is the other nine months: under broken cloud the
-    /// surplus sits in the **1,4 – 4,1 kW band** for hours, where three
-    /// conductors can do nothing with it at all and one can take all of it.
+    /// In midsummer a 9,8 kWp roof exceeds the 4,14 kW a three-phase session needs to
+    /// start, so the contactor earns nothing. Under broken cloud the surplus sits in
+    /// the **1,4 – 4,1 kW band** for hours, which only one conductor can use.
     ///
-    /// Measured: **6,0 kWh** into the car against **0,2** with the wallbox wired
-    /// to three fixed conductors, for **one** contactor operation and 180 minutes
-    /// on a single conductor — and, because the car has somewhere to be at eight,
-    /// the difference between a household that got what it asked for and one
-    /// that is 4,8 kWh short and €24 out of pocket for it.
-    ///
-    /// The car's target is deliberately inside what the day can give: a box with
-    /// no planner surplus-charges and never imports for a deadline, so a
-    /// target beyond the roof measures the absence of a planner rather than the
-    /// presence of a contactor.
-    ///
-    /// And for the same reason **the dishwasher stays unloaded on this day**. It
-    /// eats 1,1 kWh of exactly the surplus the contactor is being measured on,
-    /// which is enough to put the car short of a target calibrated against the
-    /// roof — so the day would report the two mechanisms added together and
-    /// attribute the sum to the one it is named after. It is a controlled
-    /// experiment; the winter day is where the appliance is measured.
+    /// The car's target is inside what the day can give, because a box with no
+    /// planner never imports for a deadline. **The dishwasher stays unloaded**, so it
+    /// does not eat the surplus being measured.
     #[must_use]
     pub fn autumn_without_a_planner(config: HouseholdConfig) -> Self {
         Self {
@@ -507,23 +449,15 @@ impl Scenario {
         }
     }
 
-    /// A January evening with a § 14a reduction and a car that cannot wait for
-    /// the cheap hours.
+    /// A January evening with a § 14a reduction and a car that cannot wait for the
+    /// cheap hours.
     ///
-    /// The car arrives at teatime and has to leave at eight, so the plan cannot
-    /// move the charging into the night — it has to charge *through* the network
-    /// operator's reduction. The § 14a ceiling is 4,2 kW for the whole house, and
-    /// after the heat pump and the household take their share the wallbox is left
-    /// with something between one and three kilowatts.
+    /// The car arrives at teatime and leaves at eight, so it has to charge *through*
+    /// the reduction, with what the heat pump and the household leave of the ceiling.
     ///
-    /// What it demonstrates is the **store lending its discharge** to the § 14a
-    /// budget (`[A1 2.3]`): 5,4 kWh of headroom the connection point never
-    /// saw, and a car that leaves full.
-    ///
-    /// It is *not* a phase-switching day, and the KPI says so — **zero
-    /// switches**. A planner duty-cycles a quarter hour and reaches the same
-    /// average; a contactor pays where
-    /// there is no planner, which is the `autumn` day.
+    /// The day shows the **store lending its discharge** to the § 14a budget
+    /// (`[A1 2.3]`). It is *not* a phase-switching day: a planner reaches the same
+    /// average by duty-cycling a quarter hour. The `autumn` day covers the contactor.
     #[must_use]
     pub fn winter_evening_deadline(config: HouseholdConfig) -> Self {
         let ceiling = lawful_minimum(&config, time::macros::date!(2026 - 01 - 15));
@@ -554,21 +488,15 @@ impl Scenario {
         }
     }
 
-    /// A January evening reduction on a household with **no store** — the case
-    /// § 14a actually bites in.
+    /// A January evening reduction on a household with **no store**.
     ///
-    /// Millions of German households have a heat pump and a wallbox and no
-    /// battery, and they are the ones a 4,2 kW ceiling is hard on: there is no
-    /// discharge to lend the controllable devices headroom (`[A1 2.3]`), so
-    /// the reduction has to be *shared* and somebody gets less than they wanted.
+    /// With no discharge to lend the controllable devices headroom (`[A1 2.3]`), the
+    /// reduction has to be *shared*, so the allocation weights matter here. With the
+    /// reference 10 kWh battery the budget is rarely short.
     ///
-    /// That makes it the day the allocation weights decide something. On the
-    /// reference household with a 10 kWh battery they decide almost nothing —
-    /// the store lends enough that the budget is rarely short, which is a good
-    /// outcome and a poor test. Here the car is three hours from a departure it
-    /// needs 12 kWh for and the heat pump is warming a house that is already
-    /// inside its comfort band, and the two want 16 kW between them under a
-    /// ceiling of 4,2.
+    /// The car is three hours from a departure it needs 12 kWh for, and the heat
+    /// pump is warming a house already inside its comfort band. Together they want
+    /// 16 kW.
     #[must_use]
     pub fn winter_evening_no_store(config: &HouseholdConfig) -> Self {
         let household = HouseholdConfig {
@@ -586,21 +514,13 @@ impl Scenario {
         };
         let ceiling = lawful_minimum(&household, time::macros::date!(2026 - 01 - 15));
         Self {
-            // **Seven minutes past the hour**, and that is the whole scenario.
+            // **Seven minutes past the hour**, off the re-planning grid. `[A1 4.2]` presumes
+            // the command goes out within five minutes of the Netzzustandsermittlung, and
+            // nothing aligns that to a quarter hour.
             //
-            // A network operator does not send its reduction on the household's
-            // re-planning grid: `[A1 4.2]` presumes it goes out within five
-            // minutes of the Netzzustandsermittlung, and nothing aligns that to
-            // a quarter hour. So between the command arriving and the next
-            // re-plan there is a window — up to `REPLAN_PERIOD` — in which the
-            // plan in force was made **without the ceiling** and its targets do
-            // not fit under it.
-            //
-            // That window is the only time the guard's allocator actually
-            // *decides* anything: the rest of the time the planner has already
-            // solved the split under the same ceiling and the arbiter follows
-            // it. It is the case the guard exists for — an optimiser can be infeasible,
-            // a guard cannot.
+            // Until the next re-plan, at most `REPLAN_PERIOD` later, the plan in force was
+            // made **without the ceiling**. Only in that window does the guard's allocator
+            // decide the split; afterwards the planner has solved it.
             grid_event: Some((
                 Duration::minutes(17 * 60 + 7),
                 Duration::minutes(19 * 60 + 30),
@@ -643,20 +563,16 @@ impl Scenario {
         }
     }
 
-    /// The same June day with nobody home: no car on the cable, and a roof the
-    /// house cannot use.
+    /// The same June day with nobody home: no car on the cable, and a roof the house
+    /// cannot use.
     ///
-    /// This is the day § 9 EEG was written for. A 9,8 kWp system commissioned
-    /// after 25.02.2025 without an intelligent metering system and a control
-    /// device may feed in 60 % of its installed direct-current power — 5,88 kW —
-    /// and on a clear June day around noon it produces more than that with a
-    /// full battery and no car to put it in. What is left has to be thrown away,
-    /// and the number this day prints is what the Solarspitzengesetz costs a
-    /// household that has not been given its Steuerbox yet.
+    /// A system commissioned after 25.02.2025 without an intelligent metering system
+    /// and a control device may feed in 60 % of its installed direct-current power
+    /// (§ 9 EEG). With a full battery and no car, the rest is curtailed, and this day
+    /// prints how much.
     ///
-    /// Set the roof's [`crate::site::PvConfig::para9`] relief to [`CapRelief::ImsysWithControl`] to
-    /// run the same day with the cap lifted, which is the comparison worth
-    /// seeing.
+    /// Set the roof's [`crate::site::PvConfig::para9`] relief to
+    /// [`CapRelief::ImsysWithControl`] to run the same day with the cap lifted.
     #[must_use]
     pub fn summer_capped(config: &HouseholdConfig) -> Self {
         Self {
@@ -744,22 +660,14 @@ impl Scenario {
         Horizon::new(self.start(), usize::try_from(minutes / 15).unwrap_or(0))
     }
 
-    /// The same day, moved forward in whole weeks until § 42c allocation is a
-    /// duty a network operator already has.
+    /// The same day, moved forward in whole years of fifty-two weeks until § 42c
+    /// allocation is a duty of the network operator.
     ///
-    /// **Whole weeks**, so the weekday survives: the load profile is kept by day
-    /// type (workday / Saturday / Sunday-and-holiday), and a January Thursday
-    /// moved to a January Friday would be a different household's day wearing
-    /// the same name. Fifty-two weeks is 364 days, which also leaves the solar
-    /// declination within half a degree of where it was — the comparison stays
-    /// the *same* day in every sense that decides a number.
+    /// § 42c Abs. 4 Nr. 1 obliges a network operator to make sharing possible from
+    /// 1 June 2026; an earlier date would settle an allocation nobody performs.
     ///
-    /// It exists because a § 42c demonstration on a date the rule does not reach
-    /// demonstrates nothing: § 42c Abs. 4 Nr. 1 obliges a network operator to
-    /// make sharing possible from 1 June 2026, and before that a household may
-    /// agree whatever it likes and will not be allocated a kilowatt-hour. Two
-    /// reference days settled one anyway, in January and May 2026, and reported
-    /// the credit.
+    /// **Whole weeks** keep the weekday, because the load profile is kept by day type.
+    /// 364 days also keep the solar declination within half a degree.
     #[must_use]
     pub fn on_a_day_sharing_reaches(mut self) -> Self {
         while !ems_grid::sharing::applies_on(self.date) {
@@ -869,56 +777,24 @@ pub struct DayResult {
     pub para51_hours: usize,
     /// Carbon dioxide behind what this household **imported**, kg.
     ///
-    /// Accumulated a control period at a time against the grid's own intensity
-    /// in that quarter hour, so it is the emissions of the electricity the
-    /// household actually drew rather than the day's average times its total.
-    /// The two differ by exactly the thing a carbon price is for: moving load
-    /// from a dirty hour to a clean one changes the first and leaves the second
-    /// alone.
-    ///
-    /// It is the KPI the objective's carbon term owes the reference day.
-    /// A term that can be priced and whose effect nothing reports is a term that
-    /// could stop being applied without any day noticing.
+    /// Accumulated each control period against the grid's intensity in that quarter
+    /// hour. Moving load from a dirty hour to a clean one therefore changes it, which
+    /// the day's average intensity times its total would not show. It reports the
+    /// effect of the objective's carbon term.
     pub imported_co2_kg: f64,
     /// Production, kWh.
     pub produced_kwh: f64,
-    /// What the plan made at midnight expected the day's **bill** to be, euros.
+    /// What the plan made at midnight expected the day's **bill** to be, euros. `None`
+    /// where no plan was made.
     ///
-    /// The opening plan's horizon is exactly the ninety-six slots of the day, so
-    /// this and [`DayResult::cost`]'s own `billed_eur` are the same question
-    /// asked of a forecast and of a meter. `None` where no plan was made at all.
+    /// The gap to [`DayResult::cost`]'s `billed_eur` is not only forecast error. The
+    /// opening plan did not know the weather or when the car would come; the later
+    /// re-plans see further into the next day; and the arbiter quantises the charge
+    /// point and the tank. `--perfect-foresight` isolates the weather.
     ///
-    /// # What the gap is made of, which is more than the weather
-    ///
-    /// It is tempting to read it as "what forecast error cost", and it is not:
-    /// it is the distance between one plan and the day that happened, and four
-    /// things move it.
-    ///
-    /// The **weather** the opening plan did not know. The **car**, which at
-    /// midnight is not plugged in, so the plan is given only what the box has
-    /// learned about when this household usually comes home. The **ninety-five
-    /// re-plans** after it, each of which sees a horizon running into the next
-    /// day that the opening plan could not — a receding-horizon controller is
-    /// entitled to beat its own opening projection and routinely does. And the
-    /// **arbiter**, which quantises a charge point to six amperes and a tank to
-    /// on or off.
-    ///
-    /// `--perfect-foresight` is what separates the first from the other three:
-    /// on the reference winter day the gap is **+€1,03** honestly and **−€2,46**
-    /// with the weather known in advance, so the weather is not even the largest
-    /// of the four. That is a number worth having precisely because it is not
-    /// the one anybody expects.
-    ///
-    /// # Why the bill and not the whole cost
-    ///
-    /// The plan's ledger and the day's ledger agree about the terms that are on
-    /// an invoice — energy, and what a § 42c community took off it — and
-    /// deliberately do not agree about the two that are not: the day charges what
-    /// it *borrowed from the stores* against its own opening state, and credits
-    /// charge pushed into the car past what the household asked for. Neither is a
-    /// term a plan can predict, because both are statements about where the day
-    /// ended relative to where it began. Comparing the billed halves is a
-    /// comparison; comparing the totals would be an argument about bookkeeping.
+    /// Only the billed terms are compared. The day also accounts for what it borrowed
+    /// from the stores and for charge past the car's target, which a plan cannot
+    /// predict.
     pub opening_plan_bill_eur: Option<f64>,
     /// Kilowatt-hours a § 42c community allocated to this household over the
     /// day, settled from its own meter registers.
@@ -927,17 +803,11 @@ pub struct DayResult {
     /// reads exactly like a mechanism that ran and achieved nothing, so the
     /// report prints the line only where there is one to print.
     pub shared_kwh: f64,
-    /// The same, for the **unmanaged** household of
-    /// [`DayResult::baseline`] — a member of the same community that joined and
-    /// then did nothing about it.
+    /// The same, for the **unmanaged** household of [`DayResult::baseline`]: a member
+    /// of the same community that does not shift any load.
     ///
-    /// It was computed and thrown away: `baseline_cost` settled the allocation
-    /// to get its credit and kept only the euros. That made the value of
-    /// *shifting* into a community window measurable only as a difference of two
-    /// differences — two savings each the difference of two ~30 € days — where
-    /// the quantity itself is right here. On a January day the euro figure comes
-    /// out at three cents either way, which is noise; the kilowatt-hours are the
-    /// mechanism.
+    /// The difference in kilowatt-hours shows the value of *shifting* into a
+    /// community window directly; the difference in euros is within the noise.
     pub baseline_shared_kwh: f64,
     /// Household consumption excluding the controllable devices, kWh.
     pub consumed_kwh: f64,
@@ -950,45 +820,25 @@ pub struct DayResult {
     /// What the same day would have cost with no storage and no shifting,
     /// priced with the same terms.
     pub baseline: CostBreakdown,
-    /// The day's electricity bill computed the way most published comparisons
-    /// compute it: **netted within each quarter hour** before it is priced.
+    /// The day's electricity bill **netted within each quarter hour** before it is
+    /// priced, as many published comparisons compute it.
     ///
-    /// Not a cost term, and deliberately not in [`CostBreakdown`] — that type
-    /// holds what the day *spent*, one entry per term of the objective. This is
-    /// the same spending measured a second way, and the gap between the two is a
-    /// property of the **measurement** rather than of the household.
+    /// Not a cost term, so not in [`CostBreakdown`].
     ///
-    /// # Why it is worth a line on the report
+    /// A two-register meter does not net: a quarter hour that draws 1 kW for seven
+    /// minutes and feeds back 1 kW for seven minutes registers both, at two prices.
+    /// Netting makes it free, and favours a controller whose output fluctuates
+    /// (arXiv:2510.25373).
     ///
-    /// A two-register meter does not net. It integrates the instantaneous flow
-    /// into the import register or the export register as the sign falls, so a
-    /// quarter hour in which the house draws 1 kW for seven minutes and feeds
-    /// back 1 kW for seven minutes registers both — and is billed for both, at
-    /// two different prices. Netting that quarter hour to zero makes it free.
-    ///
-    /// An evaluation that nets at its own scheduling step therefore charges a
-    /// controller less than the meter will, and it does so **unevenly**: a
-    /// controller whose output fluctuates inside the interval is forgiven more
-    /// than one whose output is smooth. arXiv:2510.25373 measures what that is
-    /// worth on residential battery scheduling and puts it at 37 % of the
-    /// reported advantage at a quarter-hour step and 69 % at an hourly one.
-    ///
-    /// `hemsd` never nets: [`DayResult::cost`] is accumulated tick by tick from
-    /// the two directions priced apart. This field is what that decision is
-    /// worth on this day, so the claim is a number rather than an assertion —
-    /// and so that the day it stops being true, the number moves.
+    /// [`DayResult::cost`] never nets; it is accumulated tick by tick with the two
+    /// directions priced apart. This field shows the difference.
     pub energy_eur_netted: f64,
-    /// The **unmanaged** household's bill under the same netting, so the
-    /// artefact can be read where it matters: on the *saving*.
+    /// The **unmanaged** household's bill under the same netting, so the artefact can
+    /// be read on the *saving*.
     ///
-    /// A saving is a difference, and netting does not forgive both households
-    /// equally. It forgives whichever one crosses zero more often inside a
-    /// quarter hour — and that is the one the paper's own mechanism names: a
-    /// thermostat and a plug-in wallbox reverse the connection point far more
-    /// than a plan that smooths it. So a comparison evaluated at its scheduling
-    /// step credits the *baseline* with reversals the meter would charge it for,
-    /// and the managed household's advantage shrinks. Reporting both is what
-    /// turns that from an argument into a figure this day can print.
+    /// Netting forgives whichever household crosses zero more often inside a quarter
+    /// hour. A thermostat and a plug-in wallbox do so far more than a plan, so netting
+    /// credits the *baseline* and shrinks the managed household's advantage.
     pub baseline_energy_eur_netted: f64,
     /// The share of consumption covered without importing.
     pub self_sufficiency: f64,
@@ -1014,17 +864,12 @@ pub struct DayResult {
     /// controller was handed the answer. A report has to say which of the two
     /// it quotes.
     pub foresight_is_perfect: bool,
-    /// How many times a single-speed compressor started.
+    /// How many times a single-speed compressor started. Zero for a modulating unit.
     ///
-    /// Zero for a modulating unit, which has nothing to start. For an on/off
-    /// one it is the cost the planner's minimum runtime exists to bound: a
-    /// compressor is damaged by starting far faster than by running, so a plan
-    /// that looks cheap and cycles forty times is not the cheaper plan.
-    ///
-    /// It is here so that the constraint is observable. The rows that enforce a
-    /// minimum runtime constrain a transition and need a previous slot, and a
-    /// receding horizon executes only the first, which has none — so a runtime
-    /// can be stated in every plan and enforced on no day.
+    /// Starting wears a compressor more than running does, and the planner's minimum
+    /// runtime exists to bound it. The count makes that constraint observable: a
+    /// receding horizon executes only the first slot, so a runtime can be stated in
+    /// every plan and enforced on no day.
     pub compressor_starts: usize,
     /// How long the compressor stayed on against a command to stop, in minutes.
     ///
@@ -1062,14 +907,11 @@ pub struct DayResult {
     /// Kelvin-hours spent outside the comfort band.
     pub discomfort_kelvin_hours: f64,
     /// The lowest netzwirksamer Leistungsbezug the operator may reduce this
-    /// household to, `[A1 4.5]` — in the mode the site is actually in.
+    /// household to, `[A1 4.5]`, in the mode the site is actually in.
     ///
-    /// Under an energy management system `[A1 4.4.b]` it is one number for
-    /// everything behind it and it **grows with the number of controllable
-    /// devices**: `4,2 kW + (n − 1) · GZF(n) · 4,2 kW`. A household with a
-    /// wallbox, a heat pump and a battery is owed 10,5 kW, not 4,2 — the flat
-    /// figure is the *base* of the formula, and reading it as the whole of it is
-    /// the easiest mistake in the Festlegung to make.
+    /// Under an energy management system `[A1 4.4.b]` it is one number for everything
+    /// behind it: `4,2 kW + (n − 1) · GZF(n) · 4,2 kW`. A household with a wallbox, a
+    /// heat pump and a battery is owed 10,5 kW, not 4,2.
     pub minimum_power_kw: f64,
     /// Whether the box's **own** failsafe value sits below that minimum.
     ///
@@ -1093,41 +935,25 @@ pub struct DayResult {
     pub grid_event_respected: bool,
     /// The largest overshoot of a § 14a ceiling, watts. Should be zero.
     pub worst_overshoot_w: f64,
-    /// The largest amount by which the **Einspeiseleistung** crossed the § 9
-    /// EEG / LPP ceiling at the connection point, watts.
+    /// The largest amount by which the **Einspeiseleistung** crossed the § 9 EEG / LPP
+    /// ceiling at the connection point, watts.
     ///
-    /// A statutory limit with nothing asserting it is a statutory limit nobody
-    /// is enforcing. § 14a had `grid_event_respected` from the first day and
-    /// § 9 EEG had only [`DayResult::peak_feed_in_kw`] — a number printed beside
-    /// its ceiling, which a reader has to compare by eye, and which sat *above*
-    /// it for four quarter hours of the `capped` day while the line underneath
-    /// said the limit had been respected throughout.
-    ///
-    /// It is measured against the **instantaneous** ceiling because § 9 Abs. 2
-    /// EEG says Leistung. What it counts is what the connection point did, not
-    /// what the guard commanded: the two differ by the control period, and it is
-    /// the difference this exists to size.
+    /// Measured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG says
+    /// Leistung; [`DayResult::peak_feed_in_kw`] is a quarter-hour mean. It counts what
+    /// the connection point did, not what the guard commanded; the two differ by the
+    /// control period.
     pub worst_feed_in_overshoot_w: f64,
     /// For how long the connection point was above that ceiling, minutes.
     pub feed_in_over_minutes: i64,
-    /// The largest rise in *uncommanded* net export between two control
-    /// periods, watts — the roof going up plus the household's own draw going
-    /// down, neither of which the manager asked for.
+    /// The largest rise in *uncommanded* net export between two control periods,
+    /// watts: the roof going up plus the household's own draw going down.
     ///
-    /// This is what bounds [`DayResult::worst_feed_in_overshoot_w`], and it is
-    /// the reason that number is not zero on a reactive limiter. A guard that
-    /// held the connection point exactly at the ceiling last tick is over it by
-    /// this much on the next one, whatever it does, because the step happened
-    /// between two decisions.
+    /// It bounds [`DayResult::worst_feed_in_overshoot_w`]. A guard that held the
+    /// connection point exactly at the ceiling last tick is over it by this much on
+    /// the next one, because the step happened between two decisions.
     ///
-    /// It is reported rather than reasoned about because the dominant term is
-    /// not what it was assumed to be. The bound this replaced was written as
-    /// "the household's own uncommanded load steps" and hard-coded at a
-    /// kilowatt; measured on the `capped` day, the worst tick has 288 W of
-    /// household draw and the step is almost entirely the **roof** — a cloud
-    /// edge clearing on a 20 kWp array in sixty seconds. The load-step story
-    /// was true for the site it was written on and stopped being true when the
-    /// array grew, which is exactly what a hard-coded bound cannot tell you.
+    /// On the `capped` day the step is almost entirely the **roof**, so it scales with
+    /// the array.
     pub worst_uncommanded_export_step_w: f64,
     /// How long the manager held itself at its failsafe value for want of
     /// contact with an Energy Guard, minutes — the `init` and `failsafe` states
@@ -1164,14 +990,10 @@ pub struct DayResult {
     pub phase_switches: usize,
     /// What the car was **actually** short of its target when it left, kWh.
     ///
-    /// Measured on the car at its departure, not read off a plan. The two are
-    /// different facts and only one of them is a failure: a plan that admits to
-    /// a shortfall at nine in the morning and then makes it up by seven left
-    /// nobody short, and a plan that promised everything and delivered less did.
-    /// Reporting the plan's own confession as the outcome credits the optimiser
-    /// for its pessimism and hides its optimism, which is the wrong way round.
+    /// Measured on the car at its departure, not read off a plan: a plan may admit to
+    /// a shortfall and make it up later, or promise everything and deliver less.
     ///
-    /// It is also what [`CostBreakdown::unserved_eur`] charges the day for.
+    /// [`CostBreakdown::unserved_eur`] charges the day for it.
     pub unmet_charge_kwh: f64,
     /// The largest shortfall any *plan* of the day admitted to, kWh.
     ///
@@ -1241,20 +1063,13 @@ pub struct DayResult {
     /// answers `Learning { days: 0 }` and a warmed one `Healthy`, so the figure
     /// is not structurally constant across the reference days.
     pub roof_health: ems_forecast::Health,
-    /// The largest **quarter-hour average** power that left the connection
-    /// point, kW.
+    /// The largest **quarter-hour average** power that left the connection point, kW.
     ///
-    /// The quantity § 9 EEG limits, in the resolution it limits it at. A
-    /// quarter-hour average and not an instantaneous peak, because the 60 % cap
-    /// is a *settlement* limit read off meter registers rather than a control
-    /// instruction — and a controller that chased the instantaneous value
-    /// would curtail a roof all afternoon to avoid a one-minute transient nobody
-    /// meters.
+    /// A diagnostic read off the meter registers. The quantity § 9 EEG limits is the
+    /// instantaneous one; see [`DayResult::worst_feed_in_overshoot_w`].
     ///
-    /// It is the one number that says whether a cap bound anything at all. A day
-    /// that reports a peak below its own ceiling and a curtailment of zero is a
-    /// day where the Solarspitzengesetz cost nothing — which is a result, not a
-    /// missing feature, and telling the two apart needs this number.
+    /// A peak below the ceiling with no curtailment means the cap cost nothing that
+    /// day.
     pub peak_feed_in_kw: f64,
     /// The § 9 EEG / LPP ceiling in force, kW, where there is one.
     pub feed_in_ceiling_kw: Option<f64>,
@@ -1322,16 +1137,12 @@ pub struct DayResult {
     pub quarter_hours: Vec<MispelQuarterHour>,
     /// What the roof produced in each of them, kWh.
     ///
-    /// Beside the registers rather than inside them, exactly as the box records
-    /// it: `Z2E¼` is the storage system and the charge point's generation and
-    /// not the sun's, and a day report that read one as the other told a
-    /// household running off its own roof that it was self-sufficient to no
-    /// degree at all.
+    /// Kept beside the registers, as the box records it: `Z2E¼` is the storage
+    /// system's and the charge point's generation, not the roof's.
     ///
-    /// **Never serialised**, and not as a convenience: a `Slot` is a struct and
-    /// a JSON object's keys are strings, so writing this map is a runtime error
-    /// rather than a shape somebody dislikes. It exists to pair the registers
-    /// with the roof on the way into the box's own store, and the day's total is
+    /// **Never serialised**: a `Slot` is a struct and a JSON object's keys are
+    /// strings, so writing this map would be a runtime error. It pairs the registers
+    /// with the roof on the way into the box's own store. The day's total is
     /// [`DayResult::produced_kwh`].
     #[serde(skip)]
     pub production_kwh_by_slot: BTreeMap<Slot, Decimal>,
@@ -1490,26 +1301,11 @@ impl ReferenceIds {
     }
 }
 
-/// Run one day and report what happened.
-///
-/// The control loop runs once a minute and the planner every quarter of an hour,
-/// which is the same shape a real box uses — fast enough to track a cloud, slow
-/// enough that a solver is affordable.
-///
-/// # Errors
-/// When the household described by the scenario is not a valid site — a
-/// duplicate asset name, or an asset on a circuit that does not exist — or when
-/// it belongs to a § 42c community on a day the rule does not reach.
-///
-/// # Panics
-/// When a scenario declares a charging session but the simulated charge point
-/// has no vehicle. The two are built together in this function, so that is a
-/// programming error rather than a runtime condition.
 /// One minute of a simulated day, as the running box would have shown it.
 ///
 /// The parts of [`crate::runtime::control::Status`] the household page reads,
-/// filled from the same control stack the day runs — so `hemsd demo` renders a
-/// replay through [`crate::home::live`], the function the box itself uses.
+/// filled from the same control stack the day runs. `hemsd demo` renders a replay
+/// through [`crate::home::live`], the function the box itself uses.
 #[derive(Debug, Clone)]
 pub struct Frame {
     /// What the box would have reported.
@@ -1548,8 +1344,17 @@ pub fn run_recorded(scenario: &Scenario) -> anyhow::Result<(DayResult, Recording
 
 /// Run one simulated day through the whole control stack.
 ///
+/// The control loop runs once per [`CONTROL_PERIOD`] and the planner every quarter
+/// of an hour.
+///
 /// # Errors
-/// Where the household cannot be built or the day cannot be simulated.
+/// When the household described by the scenario is not a valid site (a duplicate
+/// asset name, or an asset on a circuit that does not exist), or when it belongs
+/// to a § 42c community on a day the rule does not reach.
+///
+/// # Panics
+/// When a scenario declares a charging session but the simulated charge point has
+/// no vehicle. The two are built together, so that is a programming error.
 pub fn run(scenario: &Scenario) -> anyhow::Result<DayResult> {
     run_with(scenario, None)
 }
@@ -1703,14 +1508,11 @@ fn run_with(
 
     // ── What the box knows, and what it is about to find out ────────────────
     //
-    // The weather the day *has*, and the three weeks of metering the box has
-    // behind it. Nothing here is the series the simulator is about to run: the
-    // planner gets the geometric roof model corrected by what this roof has
-    // actually been delivering, this household's own load profile, and — until
-    // the cable goes in — a charging session predicted from previous weeks.
-    //
-    // Handing the planner the simulator's own curves instead would make the
-    // forecast unable to be wrong, and every saving a perfect-foresight one.
+    // The weather the day *has*, and the metering the box has behind it. The planner
+    // gets the geometric roof model corrected by what this roof has been delivering,
+    // this household's own load profile, and, until the cable goes in, a charging
+    // session predicted from previous weeks. It never gets the simulator's own
+    // curves, which would make every saving a perfect-foresight one.
     let weather = Weather::new(scenario.weather, scenario.cloudiness, scenario.outdoor_c);
     let learned = crate::forecasting::warm_up(
         scenario.warm_up_days,
@@ -1855,16 +1657,13 @@ fn run_with(
             ceiling_since = ceiling.map(|_| now);
             previous_ceiling = ceiling;
         }
-        // `init` and `failsafe` both hold the device at its own preconfigured
-        // value because contact with the Energy Guard is missing — that is the
-        // manager restraining itself, not a network operator reducing the house,
-        // and the evidence record has to say which of the two happened.
-        // § 9 EEG travels with the site rather than with an event: a system in
-        // the size class keeps the 60 % cap until an intelligent metering system
-        // with a control device is in operation. So it is **not** handed to the
-        // guard here — the guard derives it from the site on every tick, which
-        // is the only way a real box gets it too, and a simulator that fed it in
-        // would be testing a path production does not have.
+        // `init` and `failsafe` both hold the device at its own preconfigured value
+        // because contact with the Energy Guard is missing. That is the manager
+        // restraining itself, not a network operator reducing the house, and the
+        // evidence record has to say which.
+        //
+        // The § 9 EEG cap is **not** handed to the guard here: the guard derives it from
+        // the site on every tick, as on a real box.
         result.feed_in_ceiling_kw =
             ems_grid::para9::site_feed_in_ceiling(site, None, None).map(|(p, _)| p.kw());
         let limits = GridLimits {
@@ -2040,23 +1839,14 @@ fn run_with(
                 }
             }
 
-            // The car. Two regimes, and telling them apart is the difference
-            // between a forecast and an oracle:
+            // The car, in two regimes:
             //
-            // * **before the cable goes in**, the planner gets what the box has
-            //   *learned* — when this car usually comes home, how empty, and
-            //   when it usually leaves — or nothing at all where three weeks of
-            //   history do not support a prediction. It does not get the
-            //   household's actual plans for the evening, which the box has no
-            //   way of knowing.
-            // * **from the moment it is plugged in**, the session is a fact: the
-            //   vehicle reports its charge and the household has said when it
-            //   needs the car.
-            //
-            // Collapsing the first case into the second — the exact arrival,
-            // departure and target handed to every plan from midnight — would
-            // make a scenario built to test a car arriving mid-reduction test a
-            // planner that had already been told.
+            // * **before the cable goes in**, the planner gets what the box has *learned*
+            //   (when this car usually comes home, how empty, and when it leaves), or
+            //   nothing where the history does not support a prediction. It does not get
+            //   the household's actual plans for the evening.
+            // * **from the moment it is plugged in**, the session is a fact: the vehicle
+            //   reports its charge and the household has said when it needs the car.
             if let Some(ev) = scenario.ev
                 && let Some(Asset::Evse(evse_asset)) = site.asset(&ids.evse)
             {
@@ -2098,21 +1888,13 @@ fn run_with(
                         max_charge: vehicle
                             .max_charge
                             .min(evse_asset.max_power(PhaseMode::Three)),
-                        // The minimum in the mode the plan *assumes*, which is
-                        // the wiring's default — deliberately not the mode the
-                        // contactor happens to be in. Taking the current one
-                        // couples the plan to the contactor and the contactor to
-                        // the plan: a plan made in single-phase mode asks for
-                        // single-phase amounts, which keeps it in single-phase
-                        // mode, which keeps the plan small. Taking the *lowest*
-                        // of the two is worse still — it lets the plan dribble
-                        // through hours it did not need to use.
+                        // The minimum in the wiring's default mode, not the mode the contactor happens
+                        // to be in. The current mode would feed back into itself: a plan made in
+                        // single-phase mode asks for single-phase amounts and stays there.
                         //
-                        // Phase switching is not the planner's lever. It is the
-                        // arbiter's, and it earns its keep exactly where the
-                        // guard has cut the charge point below what three
-                        // conductors can start on: a § 14a reduction, a circuit
-                        // limit, or a surplus with no plan behind it.
+                        // Phase switching is the arbiter's lever, for when the guard has cut the charge
+                        // point below what three conductors can start on or there is a surplus with no
+                        // plan behind it.
                         min_charge: evse_asset.min_power(PhaseMode::Three),
                         efficiency: vehicle.efficiency,
                         arrival: (arrival > Slot::containing(now)).then_some(arrival),
@@ -2252,18 +2034,11 @@ fn run_with(
                         }
                         match plan.as_ref().and_then(|p| p.slot_at(now)) {
                             Some(sp) => sp.target(id).is_some_and(|t| t.power > Power::ZERO),
-                            // ── no plan, and the dishes still have to be
-                            // washed ──
+                            // ── no plan, and the dishes still have to be washed ──
                             //
-                            // Waiting for a plan that is not coming is what this
-                            // did for exactly one afternoon, and the offline day
-                            // reported a household that had given up washing up
-                            // and a **negative** saving — because the comparison
-                            // ran the machine and the box did not. A box with no
-                            // planner owes the household the behaviour every
-                            // appliance timer has always had: start it when the
-                            // sun is out, and no later than the last moment that
-                            // still finishes inside the window.
+                            // Without a planner the box behaves like an appliance timer: it starts the
+                            // machine when the sun is out, and no later than the last moment that still
+                            // finishes inside the window.
                             None => {
                                 last_grid.outflow() >= sim.programme.power_at(0)
                                     || now + sim.programme.duration() >= start + until
@@ -2685,25 +2460,15 @@ fn run_with(
                 },
                 mode: ControlMode::Ems,
                 minimum_power: decision.verdict.minimum_power,
-                // Every local generator, the store included. `[A1 2.3]`
-                // measures what the controllable devices draw *from the grid*,
-                // and a battery discharging into the wallbox means kilowatts
-                // that never crossed the connection point. Counting only the
-                // roof over-reports the Nachweis figure, and reports a
-                // reduction as breached on a day when it was respected, because
-                // the guard lends a discharge to the § 14a budget.
+                // Every local generator, the store included. `[A1 2.3]` measures what the
+                // controllable devices draw *from the grid*, so a battery discharging into the
+                // wallbox does not count. Counting only the roof would report a respected
+                // reduction as breached.
                 //
-                // **Which** of the three is a steuerbare Verbrauchseinrichtung
-                // is the classification's answer, not a fixed triple, which
-                // would charge a battery below the 4,2 kW of
-                // `[A1 2.4.1]` — an ordinary load — against a network
-                // operator's ceiling in the evidence record.
-                //
-                // And **every** non-controllable consumer is on the other side,
-                // the tank and the appliance included. Leaving them out
-                // overstates the surplus available to cover the controllable
-                // devices, which understates the netzwirksamer Leistungsbezug —
-                // the one direction a compliance record may never be wrong in.
+                // The classification decides **which** devices are steuerbare
+                // Verbrauchseinrichtungen: a battery below the 4,2 kW of `[A1 2.4.1]` is an
+                // ordinary load. **Every** non-controllable consumer is on the other side;
+                // leaving one out would understate the netzwirksamer Leistungsbezug.
                 netzwirksam: ems_grid::netzwirksamer_leistungsbezug(
                     steuve_consumption,
                     load_now.inflow()
@@ -3071,35 +2836,7 @@ fn run_with(
     Ok(result)
 }
 
-/// What the same day would have cost without an energy manager.
-///
-/// The comparison has to deliver the **same service**, or it is not a comparison
-/// at all: the car still reaches its target and the house is still warm. What
-/// the baseline lacks is the *decisions* — no battery, a wallbox that starts the
-/// moment the car is plugged in, and a heat pump on an ordinary thermostat.
-/// Anything else flatters the optimiser, and a saving figure nobody can
-/// reproduce is worse than no figure at all.
-///
-/// # Same day, same law, same failures
-///
-/// Three things make it a comparison rather than an advertisement.
-///
-/// It faces the **same realisation** — down to the cloud at 12:19. A baseline
-/// run against a different draw prices two different Tuesdays.
-///
-/// It faces the **same law**. A household with no energy manager cannot be
-/// addressed as one `[A1 4.4.b]`, so during a § 14a reduction its Steuerbox
-/// turns each device down on its own `[A1 4.4.a]`, no further than the minimum
-/// of `[A1 4.5.1]`; and its roof is capped by § 9 EEG exactly like the managed
-/// one, throwing away what it cannot export. Ignoring either would measure the
-/// optimiser against a household nobody is allowed to be.
-///
-/// And it pays for the **service it fails to deliver**. A wallbox limited to
-/// 4,2 kW through teatime may not fill a car by seven; a thermostat that starts
-/// the day with a cold tank cannot fill a bath at six. The plan is charged for
-/// exactly that ([`CostBreakdown::unserved_eur`]), so the baseline has to be.
-/// The charge point the unmanaged household has — the same one, three-phase,
-/// because it is the same house.
+/// The unmanaged household's charge point: the same one, three-phase.
 fn unmanaged_wallbox_power(site: &Site) -> Power {
     site.assets
         .iter()
@@ -3152,14 +2889,8 @@ fn unmanaged_appliance(
 /// An unmanaged wallbox: it starts as soon as the car is plugged in and runs flat
 /// out until the car is full.
 ///
-/// Which means it cannot start *before* the cable goes in either. A baseline that
-/// charged a car that was not there would buy the cheap hours of the night the
-/// optimiser is being judged on finding.
-///
-/// It also pays for the car it leaves short at the departure, at the same price
-/// the plan is charged — a car plugged in an hour before it leaves is short
-/// whatever anybody does, and charging only one side for that would be the same
-/// asymmetry pointing the other way.
+/// It pays for the car it leaves short at the departure, at the same price the
+/// plan is charged.
 #[allow(clippy::too_many_arguments)]
 fn unmanaged_wallbox(
     scenario: &Scenario,
@@ -3215,17 +2946,12 @@ fn unmanaged_heat_pump(
     let low = house.heat_pump.comfort_min_c;
     let high = house.heat_pump.comfort_max_c;
 
-    // **The same hardware, on its own thermostat.** A household that has bought a
-    // reversible unit does not sit in a hot house all July because nobody
-    // optimised for it — it sets a cooling set point and the unit runs. Leaving
-    // that out would credit the planner with the *cooling function* rather than
-    // with deciding when to use it, which is the batteryless baseline's mistake exactly: the
-    // comparison household must own what this one owns.
+    // **The same hardware, on its own thermostat.** The unmanaged household owns the
+    // same reversible unit and cools with it. Leaving that out would credit the
+    // planner with the *cooling function* and not with its timing.
     //
-    // The set point is the top of the band, with the same half-kelvin hysteresis
-    // the heating side uses, and no anticipation of anything: a thermostat cools
-    // when the room is already too warm, where a plan cools into the hours the
-    // roof is paying for. That difference is the whole of what is being measured.
+    // The set point is the top of the band, with the half-kelvin hysteresis the
+    // heating side uses and no anticipation.
     if let Some(cooling) = house.heat_pump.cooling_electrical
         && building.indoor_c() > high
     {
@@ -3328,17 +3054,13 @@ impl CommunityMeter {
 
 /// What a § 42c community allocated one member over a day, and what it saved.
 ///
-/// Settled from the day's own quarter-hour meter registers through the same
-/// arithmetic a Nachweis would use — `ems_grid::sharing`, which is `metering`'s
-/// allocation with the § 42c cascade on top — rather than from the plan's idea
-/// of it. The plan is a forecast; this is what happened, and the difference
-/// between them is a seam worth being able to see.
+/// Settled from the day's own quarter-hour meter registers through the arithmetic
+/// a Nachweis would use (`ems_grid::sharing`), not from the plan.
 ///
 /// The other two members are ordinary households of the same size drawing the
-/// day's own load profile, and they matter: under a dynamic Aufteilungsschlüssel
-/// what a neighbour cannot use is re-offered (§ 42c Abs. 3 Nr. 2), so a
-/// community whose other members were assumed to consume nothing would hand this
-/// household the whole roof and overstate the benefit threefold.
+/// day's load profile. Under a dynamic Aufteilungsschlüssel what a neighbour
+/// cannot use is re-offered (§ 42c Abs. 3 Nr. 2), so neighbours who consumed
+/// nothing would overstate the benefit.
 ///
 /// Returns the kilowatt-hours allocated and the credit they earned, which is
 /// **negative** because it comes off a bill.
@@ -3425,6 +3147,19 @@ fn inventory(
     }
 }
 
+/// What the same day would have cost without an energy manager.
+///
+/// The unmanaged household owns the same hardware, including the battery on its
+/// inverter's self-consumption controller, and lacks only the *decisions*. It
+/// faces:
+///
+/// * the **same realisation** of the weather and the load;
+/// * the **same law**: during a § 14a reduction its Steuerbox turns each device
+///   down on its own `[A1 4.4.a]`, because it cannot be addressed as one
+///   `[A1 4.4.b]`, no further than the minimum of `[A1 4.5.1]`; § 9 EEG caps its
+///   roof;
+/// * the **same charge for service it fails to deliver**
+///   ([`CostBreakdown::unserved_eur`]).
 #[allow(clippy::too_many_lines)]
 fn baseline_cost(
     scenario: &Scenario,
@@ -3477,15 +3212,8 @@ fn baseline_cost(
     };
     let mut thermostat_on = false;
     let mut cost = CostBreakdown::default();
-    // **The same tank the managed household has**, read off the same asset.
-    //
-    // It was a tank of its own: `litres × c × 15 K`, on `TankSim::new`'s default
-    // coefficient of 3,0 and default standing loss of 45 W. For the reference
-    // household every one of those happens to equal the configured value — the
-    // span really is 60 − 45 — which is what kept it invisible: when the literal
-    // equals the configuration, no test can tell one from the other. For any
-    // *other* household it is a different appliance, and the difference between
-    // two tanks was being reported as a saving.
+    // **The same tank the managed household has**, read off the same asset, so a
+    // difference between two tanks is never reported as a saving.
     let (mut tank, thermostat_set, tank_deadline) = match site.assets.iter().find_map(|a| match a {
         Asset::Dhw(tank) => Some(tank),
         _ => None,
@@ -3532,16 +3260,10 @@ fn baseline_cost(
     // network operator.
     let mut community = CommunityMeter::for_scenario(scenario);
     // **The same pack the managed household has, on the controller it shipped
-    // with.** Built from the same figures and started at the same charge, so the
-    // only difference between the two households is who decides when it moves.
-    //
-    // Without a battery here, the saving would measure owning a store rather
-    // than managing one. Nobody removes a battery to go back to an unmanaged
-    // house, so the counterfactual that answers
-    // controller — and maximising self-consumption is what every hybrid inverter
-    // in this market does out of the box. It is also the baseline the MPC
-    // literature reports against, so a figure measured this way is comparable
-    // with a published one and a figure measured against an idle store is not.
+    // with.** Same figures, same opening charge; only who decides when it moves
+    // differs. Without a battery here the saving would measure owning a store, not
+    // managing one. Maximising self-consumption is what a hybrid inverter does out
+    // of the box.
     let mut baseline_battery = BatterySim::new(house.battery.kwh, house.battery.power);
     baseline_battery.stored = house.battery.kwh * house.battery.reserve_soc.fraction().max(0.30);
     let heat_worth = electricity_per_heat(
@@ -3604,18 +3326,12 @@ fn baseline_cost(
             step,
         );
 
-        // An unmanaged tank reheats whenever it is below **its own set point**
-        // and stops there. It never uses the store as a store, which is the whole
-        // of the difference being measured — and it is not immune to a cold
-        // shower either: it starts each morning where the evening left it.
+        // An unmanaged tank reheats whenever it is below **its own set point** and stops
+        // there; it never uses the store as a store. It starts each morning where the
+        // evening left it, so it can run cold too.
         //
-        // The set point rather than the brim, and the distinction is the
-        // household's money: `t_max_c` is the highest *safe* temperature, a
-        // safety bound the installer sets so nobody is scalded, and heating to it
-        // all day is not what an unmanaged household does. This commanded the
-        // heater unconditionally, so the baseline held its water at 60 °C where
-        // the household asks for 55 — and every kilowatt-hour of the difference
-        // was credited to the manager.
+        // The set point, not `t_max_c`: that is the highest *safe* temperature, a scald
+        // bound the installer sets, and heating to it would inflate the saving.
         let set = tank_deadline
             .filter(|(by, _)| now < *by)
             .map_or(thermostat_set, |(_, target)| thermostat_set.max(target));
@@ -3644,19 +3360,12 @@ fn baseline_cost(
             // A surplus: soak it up.
             demand.outflow().min(baseline_battery.max_charge)
         } else {
-            // A deficit: cover it, but never below the household's own backup
-            // reserve.
+            // A deficit: cover it, but never below the household's own backup reserve.
             //
-            // **No § 14a ceiling here, and that is the rule rather than an
-            // omission.** What a reduction bounds is the *netzwirksamer
-            // Leistungsbezug* — what the household draws through the connection
-            // point — and a discharging battery draws nothing; it is the thing
-            // that makes the draw smaller. Capping it would have handicapped the
-            // baseline in exactly the hour the comparison is about, which is the
-            // flattering direction. The charging side needs no ceiling either,
-            // for a reason particular to this controller: it only ever charges
-            // from surplus, so it never draws through the connection point at
-            // all.
+            // **No § 14a ceiling here.** A reduction bounds the *netzwirksamer
+            // Leistungsbezug*, what the household draws through the connection point, and a
+            // discharging battery lowers that. The charging side needs none either, because
+            // this controller only charges from surplus.
             let spare = (baseline_battery.stored - baseline_battery_floor).max(Energy::ZERO);
             let by_charge = Power::new(
                 spare.get() / hours.max(1e-9) * baseline_battery.discharge_efficiency_at(demand),

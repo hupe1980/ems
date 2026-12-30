@@ -142,6 +142,10 @@ q = "Wie nutzt das Haushalts-Gateway eine Steuerbox?"
 a = "Die Steuerbox überträgt die Grenze des Netzbetreibers über EEBUS. Das Haushalts-Gateway setzt sie über alle steuerbaren Geräte durch und protokolliert das Ereignis."
 
 [[extra.faq]]
+q = "Was passiert, wenn die Steuerbox verstummt?"
+a = "Nach zwei Minuten ohne Heartbeat begrenzt das Haushalts-Gateway die steuerbaren Geräte auf einen gespeicherten Failsafe-Wert. Es hält ihn, bis die Steuerbox zurück ist und ihre Grenze sendet, oder bis die Failsafe-Dauer von 2 bis 24 Stunden abgelaufen ist."
+
+[[extra.faq]]
 q = "Wie teste ich einen Energiemanager mit ems?"
 a = "Installiere emstest mit pip install emstest. Es simuliert einen Haushalt (PV-Wechselrichter, Speicher und Netzzähler über SunSpec Modbus TCP) und eine § 14a-Steuerbox, die Grenzen über EEBUS LPC sendet. Mit pytest prüfst du dann, was ein HEMS damit macht, ob das Gateway von ems oder ein anderes."
 

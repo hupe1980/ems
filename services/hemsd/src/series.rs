@@ -1,52 +1,29 @@
 //! The box's own measurement series: days of seconds, years of quarter hours.
 //!
-//! The guard runs once a control period against what the meters say. `[A1 7.2]`
-//! asks the box to keep the minute-resolution trace during a § 14a reduction and
-//! nothing more, which leaves the commonest question a household or an installer
-//! has — "what was the battery doing at half past two" — unanswerable on the box
-//! that watched it. This is where those readings go.
+//! `[A1 7.2]` asks for a trace during a § 14a reduction only. This keeps the
+//! readings of every other moment.
 //!
-//! # Two tiers, and the reader is told which
+//! # Two tiers
 //!
-//! Seconds are a *diagnostic* window measured in days; a store's worth of them
-//! is rolled into quarter-hour summaries kept for three years, which is what makes
-//! "this January against last January" a question the box answers without a
-//! fleet behind it. [`Series::window`] picks the tier and **says which one
-//! answered**: a year at one second is 31 million readings nobody asked for, and
-//! a caller handed quarter-hourly means without being told would label them
-//! one-second data.
+//! Seconds are a *diagnostic* window measured in days. They are rolled into
+//! quarter-hour summaries kept for three years. [`Series::window`] picks the tier
+//! and **says which one answered**.
 //!
-//! # What goes here, and what must not
+//! # The series, never the settlement
 //!
-//! **The series, never the settlement.** What lives here is measured power — an
-//! `f64` before it arrived, and diagnostic rather than statutory. The
-//! quarter-hour registers, the § 14a evidence and the box's identity stay in
-//! `redb` ([`crate::store`]).
+//! What lives here is measured power, an `f64`. The quarter-hour registers, the
+//! § 14a evidence and the box's identity stay in [`crate::store`], where a
+//! register and its outbox marker share one transaction
+//! ([`crate::store::Store::put_quarter_hours`]).
 //!
-//! The reason is a **transaction** rather than a type. A register and the outbox
-//! marker saying the fleet still owes it are written in one `redb` write
-//! ([`crate::store::Store::put_quarter_hours`]); two stores have no shared
-//! transaction, so splitting them would make a settlement that was stored and
-//! never forwarded — or forwarded and never stored — something a power cut can
-//! produce.
-//!
-//! That split is also what makes the durability trade acceptable.
 //! `ChronixConfig::small` coalesces its WAL fsync to every five seconds, so a
-//! power cut can cost five seconds of the trace. Five seconds of a diagnostic
-//! series is a different loss from five seconds of a legal record, and the
-//! record is not here.
+//! power cut can cost five seconds of the trace.
 //!
 //! # One measurement, one tag
 //!
-//! `power_observations{point=…}` with a single `watts` field. A tag per *point of
-//! measurement* rather than a field per asset, because a household adds and
-//! removes assets and a schema that grew a column for each would make the series
-//! of a site that changed unreadable against the series of one that did not.
-//! Cardinality is bounded by the number of assets a house has.
-//!
-//! The sign is `ems-core`'s throughout: **positive is drawn**, negative is fed
-//! back. A series that flipped the convention per point would be a series
-//! nobody can sum.
+//! `power_observations{point=…}` with a single `watts` field, so a site can add
+//! and remove assets without a schema change. **Positive is drawn**, negative is
+//! fed back.
 
 pub mod import;
 
@@ -195,21 +172,17 @@ pub struct Series {
 }
 
 impl Series {
-    /// Open — or create — the series at `path`, keeping `keep_days` of it.
+    /// Open, or create, the series at `path`, keeping `keep_days` of it.
     ///
     /// [`ChronixConfig::small`] is the gateway profile: a memory budget of about
-    /// 48 MB, a single compaction worker, and a WAL sized for flash. Retention
-    /// is enforced by the store's own maintenance thread, so there is no sweep
-    /// for this daemon to schedule and forget.
+    /// 48 MB, one compaction worker and a WAL sized for flash. The store's own
+    /// maintenance thread enforces retention.
     ///
-    /// Queries run **serially**, on the calling thread. A read that fanned out
-    /// over a pool sized to the core count would do so inside the process that
-    /// owes the sixty-second § 14a heartbeat, and a gateway has two to four
-    /// cores. The preset already says so; it is set here as well, so the
-    /// property is this daemon's statement rather than a default it inherits.
+    /// Queries run **serially**, on the calling thread, so a read cannot take every
+    /// core from the process that owes the sixty-second § 14a heartbeat.
     ///
-    /// A directory an earlier hemsd wrote is moved aside and the series starts
-    /// empty; [`import::run`] then fills in what was kept.
+    /// A directory an earlier hemsd wrote is moved aside and the series starts empty;
+    /// [`import::run`] then fills in what was kept.
     ///
     /// # Errors
     /// [`SeriesError::InUse`] where another process has the directory, and
@@ -242,23 +215,18 @@ impl Series {
         Ok(series)
     }
 
-    /// Register the quarter-hour tier, so a household keeps three years of its
-    /// own history on a box that keeps days of seconds.
+    /// Register the quarter-hour tier, so a household keeps three years of its own
+    /// history on a box that keeps days of seconds.
     ///
-    /// **Fifteen minutes, read against Europe/Berlin.** Everything this
-    /// workspace settles is a `Slot` — a quarter hour of the Berlin day — and a
-    /// bucket that did not line up with one would produce a history nobody could
-    /// put beside a register. At this width the zone changes nothing, because
-    /// Berlin's standard offset is a whole number of hours; it is stated so that
-    /// the alignment is a decision rather than a coincidence, and so a coarser
-    /// tier declared here later inherits the right calendar.
+    /// **Fifteen minutes, read against Europe/Berlin**, so a bucket is a `Slot` and
+    /// lines up with a register. At this width the zone changes nothing; it is stated
+    /// so that a coarser tier would get the right calendar.
     ///
     /// The mean weights each observed power equally. The extrema preserve short
     /// excursions and the count reports how many observations support the mean.
     ///
-    /// Materialising is the store's own — compaction runs it, and retention will
-    /// not drop raw data a tier has not yet aggregated — so there is no sweep for
-    /// this daemon to schedule and forget.
+    /// The store materialises it during compaction, and retention does not drop raw
+    /// data a tier has not yet aggregated.
     fn declare_quarter_hours(&self) -> Result<(), SeriesError> {
         let wanted = chronix::RollupBuilder::new()
             .name(ROLLUP)
@@ -346,21 +314,14 @@ impl Series {
         })
     }
 
-    /// Every reading for one point of measurement in `[from, to)`, in order,
-    /// and **which tier answered**.
+    /// Every reading for one point of measurement in `[from, to)`, in order, and
+    /// **which tier answered**.
     ///
-    /// **Half-open**, like every other window in this workspace — a `Slot`,
-    /// `histd`'s register window, a Nachweis. `chronix`'s own `TimeRange` is
-    /// inclusive at *both* ends, so the conversion happens here, once, rather
-    /// than at each caller: two windows laid end to end must not both contain
-    /// the instant they meet at, and a reader who used this beside
-    /// `Store::quarter_hours_between` would otherwise get a different rule from
-    /// each.
+    /// **Half-open**, like every other window in this workspace. `chronix`'s own
+    /// `TimeRange` is inclusive at *both* ends, so the conversion happens here, once.
     ///
-    /// Returning the resolution rather than silently changing it is the point. A
-    /// caller that asked for a year and got 35 040 readings has not been given
-    /// second-by-second data, and a reader who was not told would draw a chart
-    /// claiming it was.
+    /// The resolution is returned so that a caller does not present quarter-hour
+    /// means as second-by-second data.
     ///
     /// # Errors
     /// [`SeriesError::Store`] where the read fails.
@@ -400,22 +361,15 @@ impl Series {
         })
     }
 
-    /// Which tier answers a window.
+    /// Which tier answers a window. Either of two reasons is enough to coarsen.
     ///
-    /// Two reasons to coarsen, and either is enough.
+    /// **The data is gone.** Past the raw horizon only the quarter-hour tier remains.
+    /// The horizon is approached with a margin, because the store sweeps on its own
+    /// schedule and may already have dropped the last hours.
     ///
-    /// **The data is gone.** Past the raw horizon the quarter-hour tier is the
-    /// only place the household's history still exists. The horizon is
-    /// approached rather than exact — the store sweeps on its own schedule, so a
-    /// read landing on it may find the last hours already dropped, and answering
-    /// from a tier being swept underneath the reader is how a chart acquires a
-    /// hole.
-    ///
-    /// **The answer would be unusable.** A year at one second is 31 million
-    /// readings: a box with a 48 MB budget cannot assemble it, and nothing that
-    /// asked for a year wanted it. [`SECONDS_WINDOW`] is where a question stops
-    /// being "what was the battery doing at half past two" and starts being a
-    /// history — a day, with enough slack for a 25-hour one.
+    /// **The answer would be unusable.** A year at one second is 31 million readings,
+    /// too many for a box with a 48 MB budget. [`SECONDS_WINDOW`] is the limit: a day,
+    /// with enough slack for a 25-hour one.
     fn resolution_for(&self, from: OffsetDateTime, to: OffsetDateTime) -> Resolution {
         let age = OffsetDateTime::now_utc() - from;
         if to - from <= SECONDS_WINDOW && age < self.raw_keeps - time::Duration::hours(1) {
@@ -525,16 +479,11 @@ impl Series {
 
 /// Turn one Arrow batch into readings.
 ///
-/// The time column is `_time`, which is the store's own name for it everywhere —
-/// a field called `timestamp` would be a second column with the same meaning.
-///
-/// It is read as the **`Int64`** it is stored as, and not through
-/// `chronix_query::extract_f64`, which is the obvious call and is wrong here:
-/// nanoseconds since the epoch is about 1,8 × 10¹⁸ in 2026, which needs 61 bits,
-/// and an `f64` mantissa carries 53. Every instant would come back rounded to
-/// the nearest 256 ns. Nothing in this workspace would notice at a one-second
-/// cadence, which is exactly why it is worth saying: the *value* column is a
-/// genuine `f64` and goes through the helper, and the time column never can.
+/// The time column is `_time`, the store's own name for it. It is read as the
+/// **`Int64`** it is stored as, not through `chronix_query::extract_f64`:
+/// nanoseconds since the epoch need 61 bits and an `f64` mantissa carries 53, so
+/// every instant would be rounded to the nearest 256 ns. The *value* column is a
+/// genuine `f64`.
 fn readings(batch: &RecordBatch, field: &str) -> Vec<Reading> {
     use chronix::arrow::array::{Array as _, Int64Array};
     let Some(times) = batch
@@ -750,15 +699,12 @@ mod tests {
 
     #[test]
     fn a_long_window_is_answered_at_quarter_hours_and_says_so() {
-        // Thirty hours of a household, written forwards — the store's live path
-        // accepts a write only within a couple of shards of the newest one, so a
-        // test that started at the end and worked backwards would be writing
-        // into a window that had closed.
+        // Thirty hours of a household, written forwards, because the store's live path
+        // accepts a write only within a couple of shards of the newest one.
         //
-        // What this pins is the whole tier: that the rollup was declared, that
-        // the store aggregates it, that the view answers above the watermark as
-        // well as below it, and that a quarter hour comes back as the *mean* of
-        // what was in it rather than a sum or a sample.
+        // This checks the whole tier: the rollup is declared, the store aggregates it,
+        // the view answers above the watermark as well as below it, and a quarter hour
+        // comes back as the *mean* of what was in it.
         let now = recently();
         let dir = Dir::new("tier-quarters");
         let series = Series::open(&dir.0, 7).expect("a series");

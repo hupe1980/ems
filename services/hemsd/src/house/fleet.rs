@@ -1,21 +1,18 @@
 //! The house's own day, served as the fleet serves it: prices as `tariffd`
 //! answers them and a sky as `forecastd` does.
 //!
-//! Without them the box that manages the house has nothing to plan against and
-//! says so — *cannot forecast its own roof and will not plan* — so the real
-//! product in one command would be the product without its planner. The house
-//! knows its day: the reference day's 96 day-ahead prices and the weather the
+//! Without prices and weather the box that manages the house cannot plan. The
+//! house serves the reference day's 96 day-ahead prices and the weather the
 //! simulator draws its sky from.
 //!
 //! The box lives on the wall clock and the house on its reference day, so every
 //! slot the box asks about is mapped to the same moment of the house's day
-//! (`Clock::scenario_at`); a horizon that runs past midnight wraps onto the
-//! same day again, which is what a reference day is.
+//! (`Clock::scenario_at`). A horizon that runs past midnight wraps onto the same
+//! day.
 //!
-//! The sky is a **forecast**, not the answer: the clear-sky irradiance with the
-//! day's expected cloud and the diurnal temperature, never the realisation the
-//! house's roof then produces. A house that told its box the weather would be
-//! the oracle the evaluation was built to refuse.
+//! The sky is a **forecast**: the clear-sky irradiance with the day's expected
+//! cloud and the diurnal temperature, never the realisation the house's roof then
+//! produces.
 
 use std::net::SocketAddr;
 

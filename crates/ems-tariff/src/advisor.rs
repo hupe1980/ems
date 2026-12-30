@@ -52,30 +52,15 @@ pub struct Comparison {
 
 /// Price a measured consumption series under several candidates.
 ///
-/// `consumption` is what the household actually drew, quarter hour by quarter
-/// hour. The first candidate is the reference the others are compared against —
-/// normally what the household is on today.
+/// `consumption` is what the household drew, per quarter hour. The first
+/// candidate is the reference, normally the household's current tariff. Every
+/// candidate prices the *same* consumption, so for Modul 3 the result leaves out
+/// what load shifting would save.
 ///
-/// The comparison prices the *same* consumption under every candidate. That is
-/// the honest comparison for Modul 1 and 2, which do not change behaviour. For
-/// Modul 3 it is deliberately conservative: it shows what the household would
-/// pay *without* shifting anything, so the number is a floor and any load
-/// shifting only improves it.
-///
-/// # `consumption` has to be a **year**, or only the energy halves mean anything
-///
-/// [`Comparison::fixed_eur`] is a Modul 1 lump sum and a Modul 2 metering
-/// charge, and both are annual by nature — there is no such thing as a
-/// quarter-hour's share of a measuring point. So [`Comparison::total_eur`] and
-/// the [`Comparison::delta_eur`] derived from it add a whole year of fixed
-/// charges to however much energy was passed in, and on a series shorter than a
-/// year the fixed halves dominate a number that reads like a saving.
-///
-/// A caller with less than a year has two honest options and this crate offers
-/// both: compare [`Comparison::energy_cost_eur`] alone, which is what the day
-/// report does, or use [`modul2_break_even_kwh`], which is a threshold in
-/// kilowatt-hours a year and is a statement a household can check against its
-/// own bill rather than a projection from one Thursday.
+/// `consumption` has to cover a **year**: [`Comparison::fixed_eur`] is annual and
+/// enters [`Comparison::total_eur`] and [`Comparison::delta_eur`] whole. With a
+/// shorter series, compare [`Comparison::energy_cost_eur`] alone or use
+/// [`modul2_break_even_kwh`].
 #[must_use]
 pub fn compare_moduls(
     consumption: &BTreeMap<Slot, Energy>,

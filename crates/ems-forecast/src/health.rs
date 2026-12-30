@@ -1,100 +1,22 @@
 //! Whether the roof is still the roof it was.
 //!
-//! [`crate::residual::ResidualModel`] makes the forecast accurate by learning
-//! what this array actually delivers against what its geometry says. That is the
-//! right thing for a *planner* and the wrong thing for a *household*, and the
-//! difference is the reason this module exists.
+//! [`crate::residual::ResidualModel`] follows the roof, so it silently absorbs a
+//! failed string or a growing tree. This monitor watches the same ratio on a
+//! slower clock and reports when it drops.
 //!
-//! # The corrector is built to absorb exactly what a household wants told
+//! The ratio is the **performance ratio** of IEC 61724-1, with one difference: the
+//! denominator is the *forecast's* plane-of-array irradiance, not a pyranometer's.
+//! It therefore carries the weather model's error, a persistent forecast bias can
+//! raise a false alarm, and the figure is not comparable with a monitoring
+//! product's PR.
 //!
-//! The corrector's own documentation names what it follows: α = 0,03 is about a
-//! fortnight of observations, "long enough for the weather to average out and
-//! short enough to follow a season, **a cleaning or a new shading obstacle**".
-//! So when a string fails, a tree grows, snow lies for a week or the array is
-//! never cleaned again, the corrector does its job — it learns the lower
-//! output, the forecast stays accurate, the planner keeps planning well — and
-//! **nobody is ever told the roof got worse**. The yield is gone and the only
-//! artefact is a number that drifted.
+//! Three running estimates: `baseline` (a season), `recent` (a week) and `spread`,
+//! the mean absolute deviation from the baseline. [`Health::Degraded`] needs the
+//! day's ratio more than [`SIGMAS`] spreads below `baseline` on
+//! [`PERSISTENCE_DAYS`] consecutive days; one recovered day resets the count.
 //!
-//! That is not a defect in the corrector. It is a second question the same
-//! measurements answer, and it needs the opposite time constant: the corrector's
-//! job is to *follow* the roof, and this one's is to *notice it moving*.
-//!
-//! # What it measures
-//!
-//! The **performance ratio** in the sense of IEC 61724-1 — delivered energy over
-//! the energy the plane-of-array irradiance and the nameplate say was available.
-//! A residential array between 0,75 and 0,85 is ordinary; below about 0,70 the
-//! losses are large enough to look for.
-//!
-//! hems gets it for nothing: the corrector already forms `actual / modelled`
-//! every time a slot is scored, and `modelled` is a physical model rather than a
-//! fitted one, so the denominator does not drift with the roof. What the monitor
-//! adds is a **reference**: 0,90 could be an ordinary German roof in its third
-//! year or one string of three stopped, and the ratio alone cannot say which.
-//!
-//! # The denominator is a forecast, not a measurement
-//!
-//! IEC 61724-1 puts **measured** in-plane irradiance under the ratio, from a
-//! pyranometer in the array's own plane. This box has none, and divides by the
-//! plane-of-array figure the *forecast* used — so the ratio carries the weather
-//! model's error as well as the roof's condition, and one meter cannot separate
-//! them.
-//!
-//! Day-to-day noise is absorbed, because it is most of what `spread` measures. A
-//! **persistent** bias is not: a fortnight of a model promising more sun than
-//! arrives reads like an array that has stopped delivering, and this module
-//! reports it as one. A false alarm rather than a missed fault, which is the
-//! safe way round for something whose only action is to send somebody to look —
-//! but it is why this figure must not be set beside a commercial monitoring
-//! product's PR as though they were the same measurement. Separating the two
-//! needs a neighbouring array, which is a **fleet** question.
-//!
-//! # How it tells a fault from weather
-//!
-//! Two time constants over the same daily figure, which is the standard
-//! two-EWMA construction and is the cheapest thing that works:
-//!
-//! * **`baseline`** — a season. What this roof has earned over months, which is
-//!   slow enough that a fault cannot become the new normal before it is
-//!   reported.
-//! * **`recent`** — a week. What it is delivering now.
-//! * **`spread`** — the mean absolute day-to-day deviation from the baseline,
-//!   learned on the same slow clock, so the threshold is *this roof's* own
-//!   variability rather than a constant. A roof under broken cloud on a coast
-//!   earns a wider one than a roof under a settled continental sky, and neither
-//!   is told it is faulty for being itself.
-//!
-//! A verdict of [`Health::Degraded`] needs the day's own ratio to sit more than
-//! [`SIGMAS`] spreads below `baseline` on [`PERSISTENCE_DAYS`] consecutive days
-//! — the ordinary control-chart rule. One bad day is weather; three in a row is
-//! something to go and look at.
-//!
-//! It reports **underperformance**, not a diagnosis. Snow, fog, leaves,
-//! soiling, a new shadow and a failed string are indistinguishable from one
-//! array's own meter, and pretending otherwise would be inventing a confidence
-//! the measurement does not carry. What the household is told is how far down
-//! the roof is and for how long, which is what sends somebody to look — and the
-//! counter resets the day it recovers, so a spell of weather closes itself.
-//!
-//! Over a whole season the baseline does eventually follow — and that is
-//! correct. A roof shaded by a tree that is not coming down really has a new
-//! normal; the point is that the household was told once, while it was still
-//! news.
-//!
-//! # Why this is not `chronix`'s anomaly detector
-//!
-//! The box stores its measurements in `chronix`, which ships a detector suite.
-//! It is not the right tool here and the reason is the **signal** rather than
-//! the algorithm: what has to be watched is `actual / modelled`, a ratio of a
-//! measurement to a physical model evaluated per slot, and the model is not a
-//! series in the store. Detecting on the raw production series instead would
-//! flag every cloudy day, because a series that is *supposed* to vary by an
-//! order of magnitude with the sky carries no anomaly signal of its own.
-//!
-//! The ratio also arrives already scaled: the corrector maintains a calibrated
-//! dispersion per hour-of-day bucket, so the question "is this far?" has an
-//! answer here that a generic z-score on a stored column cannot reach.
+//! It reports **underperformance**, not a diagnosis. Over a season the baseline
+//! follows a lasting change.
 
 /// How many spreads below its own baseline a roof has to sit.
 ///
@@ -307,15 +229,10 @@ impl PlantHealth {
     /// of the baseline.
     ///
     /// An exponentially weighted mean started at zero estimates
-    /// `μ·(1 − (1−α)ⁿ)` rather than `μ`, and at α = 1/90 that factor is **0,28
-    /// after twenty-nine updates** — exactly where [`SETTLED_DAYS`] lets this
-    /// monitor speak. Uncorrected, "three spreads below" is 0,83 spreads in
-    /// month two and three in month twelve: a test whose sensitivity moves by a
-    /// factor of three and a half while nobody touches it. A false alarm in
-    /// month two teaches a household to ignore the true one in month eleven,
-    /// which is what [`SIGMAS`] exists to avoid.
-    ///
-    /// Divide by the weight actually accumulated. One `powi` a day.
+    /// `μ·(1 − (1−α)ⁿ)` rather than `μ`. At α = 1/90 that factor is 0,28 after
+    /// twenty-nine updates, when [`SETTLED_DAYS`] lets this monitor speak.
+    /// Dividing by the accumulated weight keeps the test equally sensitive in
+    /// month two and month twelve.
     fn floor_spread(&self) -> f64 {
         let updates = self.days.saturating_sub(1);
         let accumulated =

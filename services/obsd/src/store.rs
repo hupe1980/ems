@@ -115,24 +115,15 @@ impl Store {
     /// The days from `since` onwards for the households one caller may see, and
     /// when each of them last reported.
     ///
-    /// The whole window in **one** query. A summary is an aggregate over every
-    /// household in scope, so a query per site would be a round trip per
-    /// household on a route an operator refreshes.
+    /// The whole window in **one** query rather than one per site.
     ///
-    /// # The scope is a predicate, not a filter
+    /// `scope` reaches the `WHERE` clause, so a tenant's request never reads
+    /// another tenant's day reports. [`SiteScope::Every`] is the only scope that
+    /// reads everything.
     ///
-    /// `scope` reaches the `WHERE` clause. A tenant-scoped summary that read
-    /// every household's rows and discarded most of them afterwards would be
-    /// doing precisely what a site scope forbids — computing an aggregate over the whole
-    /// fleet and narrowing at the end — and on a shared deployment it would pull
-    /// one tenant's day reports through another tenant's request to do it.
-    /// [`SiteScope::Every`] is the only scope that reads everything, and it is a
-    /// named variant somebody had to configure.
-    ///
-    /// `last_report` is the newest `reported_at` the site has, which is what
-    /// "has this box gone quiet" is answered from — and it is deliberately not
-    /// the newest *day*: a box forwarding a backlog after a week offline reports
-    /// old days at a recent instant, and it is not quiet.
+    /// `last_report` is the newest `reported_at` the site has, not the newest
+    /// *day*: a box forwarding a backlog after a week offline reports old days
+    /// at a recent instant, and it is not quiet.
     ///
     /// # Errors
     /// [`StoreError::Sql`], [`StoreError::Pool`] or [`StoreError::NotReadable`].
@@ -148,17 +139,11 @@ impl Store {
         let client = self.db.get().await?;
         // **Two statements, and the scope is never an optional bound**.
         //
-        // Written as one with `($2::text[] IS NULL OR site = ANY($2))`, the
-        // tenant predicate leaves the `Index Cond` for a `Filter` the moment
-        // PostgreSQL switches the cached statement to a generic plan — and the
-        // query then reads every *other* tenant's window to answer about one.
-        // That is the tenant boundary, so it is an authorisation failure and
-        // not only a slow one. `force_custom_plan` prevents it and is set, but a
-        // tenant boundary resting on a session setting configured in another
-        // crate is one assertion away from not holding. There is no sentinel for
-        // "every site" the way there is for an unbounded instant, so this
-        // is the two queries the one statement stood in for.
-        // `tests/query_plans.rs` holds both.
+        // As one statement with `($2::text[] IS NULL OR site = ANY($2))`, a
+        // generic plan moves the tenant predicate from the `Index Cond` to a
+        // `Filter` and reads every *other* tenant's window. `force_custom_plan`
+        // prevents that and is set, but the tenant boundary must not rest on a
+        // session setting. `tests/query_plans.rs` holds both.
         let named = scope.named().map(|s| {
             s.into_iter()
                 .map(std::borrow::ToOwned::to_owned)
@@ -224,12 +209,9 @@ impl Store {
 
 /// The first day a summary is computed over, and the first the sweep keeps.
 ///
-/// One function because there were three copies of it — the REST surface, the
-/// MCP surface and the retention loop — and a summary computed over a wider
-/// window than the sweep deletes outside would report a figure resting on days
-/// that are about to vanish. `keep_days` is a `usize` from configuration and a
-/// day count is an `i64`, so the conversion is saturating rather than a cast: a
-/// nonsense value in a file must not wrap a date into the past.
+/// The REST surface, the MCP surface and the retention loop share it, so no
+/// summary rests on days about to be deleted. The conversion saturates, so a
+/// nonsense `keep_days` cannot wrap a date.
 #[must_use]
 pub fn window_start(keep_days: usize, today: Date) -> Date {
     let days = i64::try_from(keep_days.max(1)).unwrap_or(i64::MAX);

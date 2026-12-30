@@ -519,14 +519,8 @@ async fn a_site_that_declared_nothing_is_refused_rather_than_guessed_at() {
     );
 }
 
-/// Exclusivity settles nothing and is **checked** rather than taken on trust.
-///
-/// A store that is never charged from the grid has no grey energy to separate,
-/// so there is nothing to settle — but "nothing to settle" is not the same as
-/// "nothing to say". The claim is a statement about the registers, `(1)¼ =
-/// MIN[Z1NB¼ ; Z2V¼]` is what measures it, and the registers are right there.
-/// Returning the declaration alone made the one option whose Nachweis is a
-/// promise the one option nothing verified.
+/// Exclusivity settles nothing and is **checked** against the registers:
+/// `(1)¼ = MIN[Z1NB¼ ; Z2V¼]` must be zero in every quarter hour.
 #[tokio::test]
 async fn exclusivity_settles_nothing_and_proves_it_from_the_registers() {
     let fixture = ems_service::testdb::Postgres::start(histd::store::MIGRATIONS).await;

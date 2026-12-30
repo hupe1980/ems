@@ -1,21 +1,12 @@
-//! Asking, failing, backing off, and knowing whether the answer was any use.
+//! The fetch schedule: asking, failing and backing off.
 //!
-//! # The backoff is per source, and it is capped
+//! The backoff is per source, so one failing source leaves the others on their
+//! schedule. It is capped.
 //!
-//! One source being down is not every source being down, so a failure slows
-//! *that* source and leaves the others on their schedule. And the growth is
-//! bounded: a fleet of gateway boxes retrying a failed public API every fifteen
-//! seconds is a denial of service against somebody who is giving the data away,
-//! and the cap is what makes the fleet a good citizen rather than the operator's
-//! goodwill.
-//!
-//! # A successful fetch that taught the cache nothing is not a success
-//!
-//! The interesting failure is the quiet one: a source that answers `200` with
-//! yesterday's curve, for ever. The request succeeded, the parse succeeded, and
-//! the box has learned nothing since Tuesday. [`PollOutcome`] separates the two,
-//! and the readiness probe is computed from what the cache *covers* rather than
-//! from when the last request returned.
+//! A source can answer `200` with yesterday's curve for ever. [`PollOutcome`]
+//! therefore separates an answer that taught the cache something from a stale
+//! one, and readiness is computed from what the cache *covers* rather than from
+//! when the last request returned.
 
 use std::collections::BTreeMap;
 

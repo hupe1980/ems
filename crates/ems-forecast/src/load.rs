@@ -1,25 +1,17 @@
 //! Household load: what the house does that nobody controls.
 //!
-//! The base load of a household is strongly periodic, and the residual around
-//! that periodicity is what a forecast has to quantify. On single households,
-//! simple seasonal models with empirical quantiles stay competitive with much
-//! larger ones (arXiv:2512.00856), and they run on a gateway box in
-//! milliseconds.
+//! The forecast averages the quantiles of two views of the metered days. One takes
+//! every day of the last four weeks, the other only days of the same type
+//! (workday, Saturday or Sunday) from eight weeks. Each pools neighbouring quarter
+//! hours. The average beat both views on 30 of 32 measured homes in 2019 and 30 of
+//! 31 in 2020 (WPuQ, doi:10.5281/zenodo.5642902). On single households, simple
+//! seasonal models with empirical quantiles stay competitive with much larger ones
+//! (arXiv:2512.00856).
 //!
-//! The forecast averages two views of the last weeks. One takes every day of
-//! the last four weeks, which has many samples and follows the season. The other
-//! takes only days of the same type, workday, Saturday or Sunday, from eight
-//! weeks, which knows that a Sunday lunch is not a Tuesday's. Each pools the
-//! neighbouring quarter hours, because a kettle at 07:15 one day is a kettle at
-//! 07:30 the next. Averaging quantiles of two such views beat both of them, and
-//! the four-week view alone, on 30 of 32 measured homes in 2019 and 30 of 31 in
-//! 2020 (WPuQ, doi:10.5281/zenodo.5642902).
-//!
-//! Neither view follows a household whose level jumps: the family is back from
-//! a holiday, or a dryer runs for weeks in a new cellar. So the profile keeps
-//! score. Each finished day is forecast from the days before it, by the profile
-//! and by the last four days alone, and the plan gets the one that was better
-//! over the last two weeks ([`LoadProfile::basis`]).
+//! Neither view follows a household whose level jumps. So each finished day is
+//! also forecast from the days before it, by the profile and by the last four days
+//! alone, and the plan gets the one that was better over the last two weeks
+//! ([`LoadProfile::basis`]).
 
 use std::collections::VecDeque;
 
@@ -493,17 +485,10 @@ mod tests {
 
     /// A quarter hour with no history is never forecast as an **empty house**.
     ///
-    /// The defect this pins, and it was a whole day wide. A box gates on the
-    /// support of the horizon's *first* slot, so a Friday-evening re-plan over
-    /// a two-day horizon reached a Saturday whose cells were all empty and was
-    /// handed `p10 = p50 = p90 = 0` for every one of them — a household that
-    /// uses nothing all weekend, stated with certainty. A plan given that defers
-    /// every flexible kilowatt-hour into hours it believes are free and
-    /// overstates the § 14a surplus by the whole of the load it did not expect.
-    ///
-    /// It is the same confident lie `ems_optimizer::SolveError::ForecastTooShort`
-    /// refuses one slot at a time, arriving through a forecast that was long
-    /// enough.
+    /// A box gates on the support of the horizon's *first* slot only, so a
+    /// Friday-evening re-plan can reach a Saturday whose cells are all empty. A
+    /// zero band there would tell the plan, with certainty, that the household
+    /// uses nothing all weekend.
     #[test]
     fn a_day_type_the_household_has_never_had_is_not_forecast_as_an_empty_house() {
         let mut profile = LoadProfile::new(Bundesland::Be);

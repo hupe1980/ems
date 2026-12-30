@@ -1,21 +1,12 @@
 //! The scoped read uses the primary key, and keeps using it.
 //!
-//! # Why this daemon needs a plan test and not only `histd`
+//! Here the index is a **tenant boundary**. A plan that moves the scope out of
+//! the `Index Cond` and into a `Filter` still returns the right rows, but reads
+//! every other tenant's day reports to do it.
 //!
-//! In `histd` a query that stops using its index is a settlement export getting
-//! slow. Here it is a **tenant boundary**. A scoped summary must be an
-//! aggregate over the households in scope rather than over the whole fleet
-//! narrowed afterwards, and the place that rule is actually enforced is the
-//! `WHERE` clause of one statement. A plan that moves the scope out of the
-//! `Index Cond` and into a `Filter` still returns exactly the right rows — and
-//! reads every other tenant's day reports to do it.
-//!
-//! That is not hypothetical. The query was written with the scope as an optional
-//! bound, `AND ($2::text[] IS NULL OR site = ANY($2))`, which plans perfectly
-//! while the planner can see the array. `tokio-postgres` prepares and caches
-//! statements, and PostgreSQL switches a cached statement to a **generic** plan
-//! after five executions — one with no parameter values, which cannot fold the
-//! `IS NULL` away. Measured on a loaded table, the same SQL gave:
+//! An optional bound, `AND ($2::text[] IS NULL OR site = ANY($2))`, does that
+//! once PostgreSQL switches a cached statement to a **generic** plan, after five
+//! executions:
 //!
 //! ```text
 //! custom:  Index Cond: ((site = ANY ('{site-3}')) AND (day >= …))
@@ -23,11 +14,9 @@
 //!          Filter:     (($2 IS NULL) OR (site = ANY ($2)))
 //! ```
 //!
-//! `force_custom_plan` on every pooled connection prevents that, and is set. The
-//! store does not rely on it for this: the scope is two statements rather than
-//! one optional bound, because a tenant boundary that holds only by virtue of a
-//! session setting configured in another crate is one assertion away from not
-//! holding. Both are asserted below — the plans, and the setting.
+//! `force_custom_plan` on every pooled connection prevents that. The store does
+//! not rely on it: the scope is two statements. The tests assert the plans and
+//! the setting.
 
 use ems_service::testdb::Postgres;
 
@@ -135,13 +124,11 @@ async fn the_unscoped_summary_uses_the_day_index() {
 #[tokio::test]
 async fn the_retention_sweep_does_not_read_the_whole_table() {
     // The daily sweep deletes one day out of the window. The primary key leads
-    // with `site`, so it cannot answer `day < $1`, and without `site_day_by_day`
-    // this is a sequential scan of the fleet's whole record to remove a fraction
-    // of a per cent of it.
+    // with `site`, so it cannot answer `day < $1`; without `site_day_by_day` this
+    // is a sequential scan of the fleet's whole record.
     //
-    // The cutoff matters to what this proves: asking to delete most of the table
-    // correctly plans as a sequential scan, and a test written that way would
-    // fail for the right reason and the wrong cause.
+    // The cutoff matters: a delete of most of the table correctly plans as a
+    // sequential scan.
     let fixture = loaded().await;
     let client = fixture.db.get().await.expect("a connection");
     let rows = client

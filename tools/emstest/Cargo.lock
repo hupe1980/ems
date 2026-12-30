@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "ems-core"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "metering",
  "serde",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "ems-drv"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "ems-core",
  "modbus-kit",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "ems-sim"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "ems-core",
  "time",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "emstest-native"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "eebus",
  "ems-core",

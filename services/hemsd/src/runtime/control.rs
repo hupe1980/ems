@@ -1,31 +1,23 @@
 //! Guard and arbiter, once a control period, against a real clock.
 //!
-//! The simulated day runs this same pair a minute at a time in virtual time.
-//! What changes here is only where the numbers come from — the drivers rather
-//! than a scenario — and the fact that the loop can fall behind, which is the
-//! one failure a simulated day cannot have.
+//! The simulated day runs the same pair in virtual time. Here the numbers come
+//! from the drivers, and the loop can fall behind.
 //!
-//! # The order is the guard's, and nothing here may reorder it
+//! # The order must not change
 //!
 //! 1. Everything the drivers have said is drained into `SiteState` and
 //!    `GridLimits`: what the house is doing, and what the network operator is
 //!    asking for.
-//! 2. The arbiter decides, which internally runs the guard first and narrows
-//!    every desire into what the grid, the fuses and the hardware leave open.
+//! 2. The arbiter decides. It runs the guard first and narrows every desire into
+//!    what the grid, the fuses and the hardware leave open.
 //! 3. The setpoints go back to the drivers.
 //!
-//! Step 2 is `ems-realtime`'s and takes time as a parameter, so the property
-//! that no input can make it exceed a grid limit is a unit test rather than a
-//! hope about this file. What this file adds is the clock and the sockets.
+//! # Falling behind is counted
 //!
-//! # Falling behind is a measurement, not a panic
-//!
-//! A control period is a promise the guard's arithmetic depends on: "stop
-//! discharging once the reserve is reached" is turned into a bound on *power*
-//! by assuming the value will be held for one period. A loop that took two
-//! periods over a tick would break that assumption silently. So the tick is
-//! scheduled on an interval that **skips** rather than bursts, and the overruns
-//! are counted — [`Status::overruns`] is the number, and it belongs on a screen.
+//! The guard turns "stop discharging once the reserve is reached" into a bound on
+//! *power* by assuming a value is held for one period, so a late tick breaks its
+//! arithmetic. The interval therefore **skips** rather than bursts, and
+//! [`Status::overruns`] counts the overruns.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -88,19 +80,15 @@ pub struct Status {
     pub silent: Vec<AssetId>,
     /// Devices whose available power is a nameplate rather than a reading.
     pub assumed_available: Vec<AssetId>,
-    /// Controllable devices whose **consumption** the guard had to assume,
-    /// because nothing measured them.
+    /// Controllable devices whose **consumption** the guard had to assume, because
+    /// nothing measured them.
     ///
-    /// P5's other half. The guard cannot refuse: a missing measurement still has
-    /// to produce a number, so a silent controllable device is taken to be
-    /// drawing its nameplate power — the safe answer and an expensive one. Every
-    /// watt assumed here is § 14a budget spent on a device that may be doing
-    /// nothing, and the household's car charges more slowly for it.
+    /// A silent controllable device is taken to be drawing its nameplate power. That
+    /// is safe and expensive: every watt assumed here is § 14a budget spent on a
+    /// device that may be doing nothing.
     ///
-    /// Distinct from `assumed_available`, which is the *generation* side and
-    /// comes from the drivers — an inverter that cannot say what it could
-    /// produce. Two faults with two remedies, so reporting one of them is
-    /// reporting neither.
+    /// `assumed_available` is the *generation* counterpart: an inverter that cannot
+    /// say what it could produce.
     pub assumed_nominal: Vec<AssetId>,
     /// Devices that answered their last setpoint and did not act on it, with
     /// what they said about it.
@@ -147,18 +135,12 @@ pub struct Status {
     pub overruns: u64,
     /// How exposed this household is to § 14a control, from its own record.
     ///
-    /// `None` until the box has looked. It is the household's own question —
-    /// *how often does my operator actually reduce me, and when* — and the box
-    /// is the only thing that can answer it: `[A1 8.4]`'s publication is a
-    /// monthly aggregate per Netzbereich with no timestamps in it, so the only
-    /// window-shaped record of what happened to **this** connection is the
-    /// `[A1 7.2]` evidence the box keeps for two years anyway.
+    /// `None` until the box has looked. The source is the `[A1 7.2]` evidence the box
+    /// keeps for two years; `[A1 8.4]`'s publication is a monthly aggregate per
+    /// Netzbereich with no timestamps.
     ///
-    /// It is reported and **not planned against**, and that is a measurement
-    /// rather than a reservation: planning around it was built, measured on four
-    /// scenarios and removed, because a § 14a reduction lands in the evening
-    /// peak — which is exactly where a dynamic tariff has already told the plan
-    /// not to be.
+    /// It is reported and **not planned against**: a reduction lands in the evening
+    /// peak, which a dynamic tariff already makes the plan avoid.
     pub exposure: Option<Exposure>,
     /// What a connected Customer Energy Manager is doing, where one is
     /// connected. Empty on a box with no S2 surface.
@@ -586,18 +568,13 @@ async fn tell_the_manager(
 
 /// Say whether the box is managing the house, in the two ways it can fail to.
 ///
-/// Liveness is the loop; readiness is whether the house is actually being
-/// measured and actually obeying. A box whose every driver is silent is running
-/// perfectly and managing nothing, and a probe that could not tell those apart
-/// is a probe nobody should route on.
+/// Liveness is the loop; readiness is whether the house is being measured and is
+/// obeying.
 ///
-/// They are **two** checks because they are two faults with two remedies. A
-/// silent device is not being heard from and that is a network problem; a
-/// disobedient one is answering its socket perfectly well and not doing what it
-/// is told, which is a device that has to be commanded some other way. Reporting
-/// the second as the first sends an installer to the wrong end of the house.
-/// Nor does the second flap: a device that stops answering goes stale and is
-/// counted as silent instead.
+/// These are **two** checks because the remedies differ. A silent device is a
+/// network problem. A disobedient one answers its socket and does not do what it
+/// is told, so it has to be commanded some other way. A device that stops
+/// answering goes stale and is counted as silent only.
 fn report_health(health: &Health, screen: &Status, silent: usize, now: OffsetDateTime) {
     if silent == 0 {
         health.good("drivers", now);
@@ -622,16 +599,12 @@ fn report_health(health: &Health, screen: &Status, silent: usize, now: OffsetDat
 
 /// Observe one tick for the § 14a evidence record, and keep whatever it closed.
 ///
-/// The netzwirksamer Leistungsbezug it records is the **guard's own** figure.
-/// That is not a convenience: `[A1 2.3]` measures what the controllable devices
-/// draw *from the grid*, so a battery discharging into the wallbox is kilowatts
-/// that never crossed the connection point — and a second derivation of that
-/// quantity for the Nachweis would be a second chance to report a reduction as
-/// breached on a day it was respected.
+/// The netzwirksamer Leistungsbezug recorded is the **guard's own** figure:
+/// `[A1 2.3]` measures what the controllable devices draw *from the grid*, so a
+/// battery discharging into the wallbox does not count. A second derivation could
+/// report a respected reduction as breached.
 ///
-/// A closed record is written straight through. It is a handful of rows a few
-/// times a day, and holding it in memory until some later flush is how the one
-/// document a network operator asks for is lost to a power cut.
+/// A closed record is written straight through, so a power cut cannot lose it.
 async fn record(
     managed: &Managed,
     carried: &mut Carried,
@@ -822,15 +795,12 @@ fn meter_the_house(managed: &Managed, carried: &mut Carried, observed: &Observed
 
 /// Queue the day's report where a Berlin calendar day has just ended.
 ///
-/// Called on the quarter-hour boundary and does nothing on the other ninety-five
-/// of them. The day is built from the rows this loop already wrote rather than
-/// from a counter, so a box that restarted at half past eleven still reports the
-/// whole day — see [`crate::runtime::day`].
+/// Called on every quarter-hour boundary. The day is built from the rows this
+/// loop already wrote, so a box that restarted during the day still reports all
+/// of it; see [`crate::runtime::day`].
 ///
-/// A failure is logged and not fatal. What is at stake is a fleet dashboard; the
-/// household's own `[A1 7.3]` record is already written, and a box that stopped
-/// controlling a house because a report could not be queued would have the
-/// priorities exactly backwards.
+/// A failure is logged and not fatal: only a fleet dashboard is at stake, and the
+/// household's own `[A1 7.3]` record is already written.
 async fn close_the_day(
     managed: &Managed,
     learned: &Arc<Mutex<crate::runtime::planner::Learned>>,
@@ -1058,16 +1028,13 @@ async fn register(
         grid_feed_in: kwh(carried.grid_feed_wh),
         device_consumption: kwh(carried.device_draw_wh),
         device_generation: kwh(carried.device_feed_wh),
-        // `Z3V¼`/`Z3E¼` — the storage system on its own, and the pair Basisfall
-        // A4 cannot be settled without (`[MiSpeL A1 3.2.4]`). Written whenever
-        // the box has actually read the battery's meter this quarter hour, and
-        // `None` otherwise: a household on A4 whose store went unmeasured owes
-        // its network operator a refusal rather than a zero, because a zero here
-        // is a settlement claiming the battery stood still.
+        // `Z3V¼`/`Z3E¼`: the storage system on its own, the pair Basisfall A4 cannot be
+        // settled without (`[MiSpeL A1 3.2.4]`). `None` unless the box read the
+        // battery's meter this quarter hour, because a zero would claim in a settlement
+        // that the battery stood still.
         //
-        // A site with no battery at all reports `None` for the same reason, and
-        // that is the case where `ems_grid::mispel` refuses A4 — correctly, as
-        // A4 is *defined* by a separately metered store.
+        // A site with no battery reports `None` too, and `ems_grid::mispel` then refuses
+        // A4, which is *defined* by a separately metered store.
         storage_consumption: (!carried.storage_seen.is_zero())
             .then(|| kwh(carried.storage_draw_wh)),
         storage_generation: (!carried.storage_seen.is_zero()).then(|| kwh(carried.storage_feed_wh)),
@@ -1099,21 +1066,16 @@ async fn register(
 
 /// Hand a completed quarter hour to the models that learn from it.
 ///
-/// Two lessons, and each is only teachable here — on the boundary, because that
-/// is the only moment at which a quarter hour is *over*. A sample taken part-way
-/// through one teaches a mean of a fraction of a slot, which is the same mistake
-/// as reading a meter register mid-interval.
+/// Called on the boundary, because a sample taken part-way through a slot teaches
+/// the mean of a fraction of it.
 ///
-/// The **roof**: what the geometric model said this slot should have made,
-/// against what the inverter actually delivered. That ratio is the whole of
-/// `ems_forecast::residual` — a tree shading the east string, a datasheet that
-/// was optimistic, dust on the glass — and it is what turns a *model* into a
-/// forecast of **this** roof.
+/// The **building** learns from its temperatures and heat; see
+/// [`teach_the_house`]. The **roof** learns the ratio of what the inverter
+/// delivered to what the geometric model said (`ems_forecast::residual`). The
+/// **household** learns the mean power of its uninstrumented load, by day type
+/// and quarter hour.
 ///
-/// The **household**: the mean power of its own uninstrumented load, by day type
-/// and quarter hour. A Tuesday teaches Tuesdays.
-///
-/// A slot the box saw none of teaches nothing rather than teaching a zero.
+/// A slot the box saw none of teaches nothing rather than a zero.
 async fn teach(
     managed: &Managed,
     learned: &Arc<Mutex<crate::runtime::planner::Learned>>,
@@ -1218,15 +1180,12 @@ fn relinked(events: &[(AssetId, ems_drv::DriverEvent)]) -> BTreeSet<AssetId> {
 
 /// Send what the arbiter decided to the drivers that speak for each asset.
 ///
-/// A command that fails is loud, because a command nobody sends and nobody
-/// reports is how a device quietly stops being managed — and under a § 14a
-/// reduction it is how a household quietly stops complying.
+/// A command that fails is logged loudly: under a § 14a reduction it means the
+/// household may stop complying.
 ///
-/// With one exception, and it is the difference between a fault and a fact.
-/// `NoDriver` says this asset has no driver, which is equally true on every
-/// tick; it is named once at start-up and counted on the status surface, so a
-/// partially commissioned box does not write one line per asset per second and
-/// bury the real fault inside it.
+/// `NoDriver` is the exception. It is equally true on every tick, so it is named
+/// once at start-up and counted on the status surface instead of being logged
+/// here.
 async fn deliver(
     registry: &Shared,
     setpoints: &[ems_core::prelude::Setpoint],
@@ -1297,14 +1256,12 @@ async fn keep_the_failsafe(
 
 /// How cold it was outside over the quarter hour just finished.
 ///
-/// The appliance's own sensor first, and the forecast only where there is none.
-/// A forecast is for a grid square; the sensor is on the wall of *this*
-/// building, in its own shade and its own wind, and the difference is several
-/// degrees on the days it matters — which the fit would otherwise attribute to
-/// the fabric, because heat loss is what the two are told apart by.
+/// The appliance's own sensor first, and the forecast only where there is none. A
+/// forecast is for a grid square, and the building fit would attribute its error
+/// to the fabric.
 ///
-/// `None` where neither exists, and the caller then teaches nothing: a sample
-/// with no outdoor temperature is one whose heat loss is unattributable.
+/// `None` where neither exists; the caller then teaches nothing, because the heat
+/// loss of such a sample cannot be attributed.
 async fn outdoor_over(managed: &Managed, carried: &Carried) -> Option<f64> {
     if !carried.outdoor_seen.is_zero() {
         return Some(carried.outdoor_c_sum / carried.outdoor_seen.as_secs_f64());
@@ -1319,16 +1276,13 @@ async fn outdoor_over(managed: &Managed, carried: &Carried) -> Option<f64> {
 
 /// One quarter hour of the building, where the box can see one.
 ///
-/// Three things that arrive together or not at all: how warm it was inside, how
-/// warm outside, and how much heat went in. A household with no room sensor has
-/// none of them and teaches nothing — which leaves the planner on the documented
-/// prior, and is the right answer rather than a gap.
+/// It needs the indoor temperature, the outdoor temperature and the heat that
+/// went in. A household with no room sensor teaches nothing, and the planner
+/// stays on the documented prior.
 ///
-/// The heat is **thermal**: the meter reads electrical watts and the house
-/// receives them multiplied by the coefficient of performance, so a record fed
-/// the meter reading would identify a building three times as leaky as the real
-/// one. The coefficient is taken at the slot's own outdoor temperature, from the
-/// series the plan was made against.
+/// The heat is **thermal**: the metered electrical power times the coefficient of
+/// performance at the slot's own outdoor temperature. The bare meter reading
+/// would identify a building about three times as leaky as the real one.
 async fn teach_the_house(
     managed: &Managed,
     learned: &Arc<Mutex<crate::runtime::planner::Learned>>,
@@ -1485,19 +1439,15 @@ struct Carried {
     grid_feed_wh: f64,
     device_draw_wh: f64,
     device_feed_wh: f64,
-    /// `Z3V¼` and `Z3E¼` — the **storage system alone**, which is the pair
-    /// Basisfall A4 is defined by (`[MiSpeL A1 3.2.4]`).
+    /// `Z3V¼` and `Z3E¼`: the **storage system alone**, the pair Basisfall A4 is
+    /// defined by (`[MiSpeL A1 3.2.4]`).
     ///
-    /// A separate accumulator rather than a subtraction at the slot boundary:
-    /// `Z2 − Z3` is only the charge point where both were measured in the same
-    /// ticks, and a battery whose meter went quiet for a minute would otherwise
-    /// hand the settlement a charge point that briefly ran backwards.
+    /// Accumulated separately because `Z2 − Z3` is the charge point only where both
+    /// were measured in the same ticks.
     ///
-    /// `storage_seen` is the denominator that decides whether they are
-    /// reported at all. Zero is a box with no battery meter — which is a
-    /// different fact from a battery that stood still, and the difference is
-    /// exactly what A4 turns on (the roof's argument, applied to the register
-    /// the Festlegung asks for).
+    /// `storage_seen` decides whether they are reported at all. Zero means the
+    /// battery's meter was not read, which A4 must not confuse with a battery that
+    /// stood still.
     storage_draw_wh: f64,
     storage_feed_wh: f64,
     storage_seen: Duration,
@@ -1611,15 +1561,12 @@ impl Carried {
 
 /// Record how far the connection point went over its § 9 EEG ceiling.
 ///
-/// The guard derives that ceiling from the site on every tick — § 9 Abs. 2
-/// applies to the plant by force of law rather than arriving on a wire — so this
-/// asks it the same question and compares the answer with what the meter
-/// actually saw.
+/// The guard derives that ceiling from the site on every tick, because § 9 Abs. 2
+/// applies by force of law and does not arrive on a wire. This asks the same
+/// function and compares the answer with what the meter saw.
 ///
-/// § 14a is kept as *events*, because an instruction has a beginning and an end
-/// and `[A1 7.2]` asks for a record of it. § 9 Abs. 2 has no event to open, so
-/// there was nothing for a day report to be built from and the fleet's answer
-/// about one of the two statutory limits on this connection point was silence.
+/// A § 14a instruction is kept as an *event*, as `[A1 7.2]` asks. § 9 Abs. 2 has
+/// no event to open, so the overshoot is accumulated for the day report.
 fn watch_feed_in(managed: &Managed, carried: &mut Carried, observed: &Observed) {
     let Some(grid) = observed.state.grid.and_then(|m| m.power) else {
         return;

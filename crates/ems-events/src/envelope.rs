@@ -1,8 +1,6 @@
 //! The envelope every EMS event travels in: CloudEvents 1.0, structured mode,
 //! with the stack's required attributes. Feature `envelope`.
 //!
-//! A receiver builds against the same code the senders use:
-//!
 //! ```
 //! use ems_events::{SITE_DAY_REPORTED, envelope::Event};
 //! use time::macros::datetime;
@@ -21,36 +19,19 @@
 //! # Ok::<(), ems_events::envelope::EnvelopeError>(())
 //! ```
 //!
-//! # Why an envelope at all, when the body would do
+//! In structured mode the whole event is one JSON document, so the bytes that
+//! are signed are the bytes that are stored.
 //!
-//! A body works while there is one message on one link. With two, a receiver has
-//! to answer three questions the body cannot: *what is this*, *who sent it*, and
-//! *have I already seen it*. CloudEvents answers them once for every link.
+//! [`Event::new`] takes a [`Catalogued`] type: an [`EventType`] or a
+//! [`RoleEvent`]. The type sets `dataschema` (CE-3), `dataclassification`, and
+//! for personal data `dataregulation` and `datacategory` (CE-6). The caller
+//! passes the `partitionkey` (CE-5), and `time` is written in UTC (CE-12).
 //!
-//! **Structured** mode rather than binary: the whole event is one JSON document,
-//! so the thing that is signed is the thing that is stored, and a body that has
-//! been through a proxy that rewrote a header is still verifiable.
+//! [`Event::parse`] refuses invalid CloudEvents, an unknown or wrong type, a
+//! missing stack attribute, an undefined extension value (CE-6), a schema other
+//! than the catalogue's, and data of the wrong shape.
 //!
-//! # What the sender cannot forget
-//!
-//! [`Event::new`] takes a [`Catalogued`] type: an [`EventType`], which only the
-//! catalogue can make, or a [`RoleEvent`] a service declares for a stack role
-//! contract. A type from neither does not compile. From that type it sets `dataschema`
-//! (CE-3), `dataclassification`, and for personal data `dataregulation` and
-//! `datacategory` (CE-6); the caller adds the `partitionkey` (CE-5), and `time`
-//! is written in UTC (CE-12). No handler sets any of them by hand.
-//!
-//! # What a receiver refuses
-//!
-//! [`Event::parse`] refuses bytes that are not one valid CloudEvents 1.0 event,
-//! an uncatalogued type, the wrong type, a missing stack attribute, an extension
-//! value the extension does not define (CE-6 requires the refusal), a schema
-//! other than the catalogue's, and data of the wrong shape. The CloudEvents
-//! rules are [`cloudevents_kit`]'s.
-//!
-//! # Sans-I/O
-//!
-//! Nothing here reads a clock or mints an identifier: an emitter passes both in.
+//! Nothing here reads a clock or mints an identifier: the emitter passes both in.
 
 use crate::{Classification, EventType, GDPR, PersonalData};
 use cloudevents_kit::{Classifications, Data, Event as CloudEvent, Profile, Refusal, json};

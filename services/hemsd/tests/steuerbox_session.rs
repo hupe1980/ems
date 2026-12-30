@@ -440,17 +440,10 @@ async fn a_certificate_that_states_the_steuerboxs_ski_over_another_key_is_refuse
 
 #[tokio::test]
 async fn a_steuerbox_approved_while_it_waits_gets_through_without_a_restart() {
-    // The § 14a commissioning failure field reports call the most common one
-    // there is, closed from this side. An unapproved peer completes TLS — which
-    // *proves* its SKI rather than taking its word — and is held in the SHIP
-    // pending state; an approval added while it waits lets that same handshake
-    // through. So an installer standing in a cellar reads the SKI off the
-    // Steuerbox and approves it, and the session that was already waiting
-    // completes.
-    //
-    // The alternative it replaces is the reason this matters: a static list in a
-    // TOML file, edited and then restarted — and a box that restarts loses its
-    // § 14a session, its plan and its place in the control period.
+    // An unapproved peer completes TLS, which *proves* its SKI, and is held in the
+    // SHIP pending state. An approval added while it waits lets that same handshake
+    // through, so an installer can read the SKI off the Steuerbox and approve it
+    // without restarting the box.
     let (registry, driver, asset, _household) = household();
     let settings = hemsd::runtime::ship::ShipSettings {
         ship_id: "hems_pairing-test".into(),
@@ -578,15 +571,12 @@ async fn a_mistyped_ski_is_refused_rather_than_stored() {
 #[tokio::test]
 async fn a_failsafe_the_operator_writes_survives_the_next_power_cut() {
     // `[LPC-021]` makes the failsafe the operator's to change, and §2.15 of the
-    // implementation guide makes accepting the change mandatory — because a
-    // device stuck on a factory default cannot protect anything. What that
-    // implies, and what this asserts, is that the new value has to outlive the
-    // process: the failsafe is precisely what restrains the household when there
-    // is *no* session, and a box that came back from a power cut on its own
-    // configuration file would have quietly undone the operator's write.
+    // implementation guide makes accepting the change mandatory. The new value has to
+    // outlive the process, because the failsafe restrains the household exactly when
+    // there is *no* session.
     //
-    // That is `ATC_LPC_COM_PT_CSInit_003` on the certification list: the
-    // driver's `CsEvent` has to reach something that can write the value down.
+    // This is `ATC_LPC_COM_PT_CSInit_003`: the driver's `CsEvent` has to reach
+    // something that can write the value down.
     let (registry, driver, asset, _household) = household();
     let store = hemsd::store::Store::in_memory().expect("a store");
 

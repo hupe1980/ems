@@ -12,6 +12,8 @@ The following site routes start with `/v1/sites/{site}` and require a bearer cre
 | `GET /mispel` | Settle the declared option for a year or, for the Abgrenzungsoption, a year and month. |
 | `POST /erasure` | Erase the household's record on its controller's decision. Operators only. |
 
+`/mcp` answers an agent from the same store when `[mcp]` is enabled. It does not serve the Data Act export or the MiSpeL settlement.
+
 Time windows include `from` and exclude `to`. Every HTTP settlement returns its effective RFC 3339 `as_of` cutoff. Save it with the result and pass it back to select the same register versions. An omitted or future cutoff uses the historian’s current time. For a financial comparison, use the same site declaration and rule set. Missing prices preserve measured energy. Settlement returns HTTP 422 and the affected slot if an exported interval needs an unavailable price.
 
 ### Submit or correct a register
@@ -60,3 +62,7 @@ Each `[[erasure.subscribers]]` receives the notice as a signed CloudEvent `de.em
 ### Operator meter day
 
 The operator desk reads `GET /v1/desk/energy?site=SITE&day=YYYY-MM-DD&days=30` through the OIDC ingress. The window ends on the supplied Berlin date and spans 1–90 calendar days (default 1). Each recorded, closed quarter carries exact decimal kWh for import and export. Use the returned UTC bounds and closure timestamp to distinguish missing quarters from open ones. A corrected register replaces its earlier value. The credential needs both fleet access and read access to that site.
+
+## Licence
+
+MIT OR Apache-2.0

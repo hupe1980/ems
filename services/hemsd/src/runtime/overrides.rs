@@ -1,29 +1,13 @@
-//! What the household itself asks for.
+//! What the household itself asks for: boost the car, pause the heat pump, away
+//! until Sunday.
 //!
-//! "Charge the car now, I do not care what it costs." "Leave the heat pump
-//! alone this evening." "We are away until Sunday." A plan that cannot be
-//! overruled by the person paying for the electricity is a plan they will
-//! eventually pull the fuse on.
+//! An override is a **desire**, not a setpoint. `ems_realtime::Arbiter` reads it
+//! first and then narrows it into what the grid, the fuses and the hardware leave
+//! open, so `[BK6-22-300 A1 4.6 S. 3]` still holds: *boost* during a § 14a
+//! reduction gets only as much as the reduction allows.
 //!
-//! # It goes through the arbiter, and therefore through the guard
-//!
-//! An override is a **desire**, not a setpoint. `ems_realtime::Arbiter` reads
-//! it first and then narrows it into whatever the grid, the fuses and the
-//! hardware leave open — so `[BK6-22-300 A1 4.6 S. 3]` still holds, and a
-//! household in the middle of a § 14a reduction that presses *boost* gets as
-//! much as the reduction allows and not a watt more.
-//!
-//! An endpoint that set a value on a driver would go round the guard; one that
-//! sets an override cannot, because the only thing it changes is what the
-//! arbiter *wants*.
-//!
-//! # They expire
-//!
-//! An override with no end is a household that boosted its car in March and
-//! wonders in July why its bill is what it is. Every one carries an expiry, the
-//! default is generous rather than clever, and the arbiter simply stops seeing
-//! it — which returns the asset to the plan without anything having to be
-//! cancelled.
+//! Every override carries an expiry. After it the arbiter stops seeing the
+//! override and the asset returns to the plan, with nothing to cancel.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

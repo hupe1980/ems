@@ -1,28 +1,16 @@
 //! What one site's day came to, in the form a fleet reads it.
 //!
-//! # Why the report is a type and not a JSON blob
+//! The box and the fleet services share this one type, so a renamed field cannot
+//! be read as a default value. It is deliberately **narrow**: it carries only the
+//! numbers a fleet has a question about, which keeps the fleet services
+//! deployable independently of the edge daemon.
 //!
-//! A box tells the fleet how its day went, and the fleet aggregates. Both halves
-//! have to agree about what "the day cost" means, and the way that agreement
-//! usually fails is silent: the box renames a field, the fleet's parser fills in
-//! a default, and a dashboard reports a saving of zero for six weeks before
-//! anybody asks.
-//!
-//! So the report is one type, in the domain crate both sides already depend on,
-//! and it is deliberately **narrow**. A fleet service coupled to every field of
-//! an edge daemon's internal record is a fleet service that cannot be deployed
-//! independently of it; what crosses the wire is the dozen numbers a fleet has a
-//! question about.
-//!
-//! # The three that must be zero
+//! # Findings, not statistics
 //!
 //! [`DayKpis::respected_the_grid`], [`DayKpis::minutes_without_a_plan`],
 //! [`DayKpis::worst_overshoot_w`] and [`DayKpis::worst_feed_in_overshoot_w`]
-//! are not statistics. A fleet operator asking
-//! "how are my ten thousand households" is not asking for an average of those —
-//! **any** breach of a network operator's instruction is a finding, and an
-//! average is how one becomes invisible among nine thousand nine hundred and
-//! ninety-nine.
+//! are never averaged across sites: **any** breach of a network operator's
+//! instruction is a finding, and an average would hide it.
 
 use time::Date;
 
@@ -53,17 +41,12 @@ pub struct ForecastScores {
 
 /// What a day cost, and what it would have cost with no energy manager.
 ///
-/// **Both or neither.** A cost with no baseline is a number with nothing to
-/// compare it against, and a baseline is only comparable to a cost the same
-/// model produced. Keeping them together makes the third state — a cost that
-/// looks complete beside a missing counterfactual — unrepresentable.
+/// **Both or neither**: a cost is only comparable to a baseline the same model
+/// produced.
 ///
 /// Only a **simulator** has these. All but one of `CostBreakdown`'s terms are
-/// modelled rather than metered — battery wear, curtailment, discomfort, energy
-/// borrowed from the stores, charge delivered past what was asked for — and the
-/// baseline is a counterfactual that has to be re-run. A box on a wall meters
-/// its energies and its compliance and reports those; it does not publish a
-/// figure about its own product that no meter saw.
+/// modelled rather than metered, and the baseline is a counterfactual that has to
+/// be re-run. A box on a wall reports its metered energies and its compliance.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -79,18 +62,12 @@ pub struct Economics {
 /// The Autarkiegrad implied by three metered energies, in `[0, 1]`.
 ///
 /// `(consumption − import) / consumption`, with consumption taken as
-/// `import + max(0, production − export)` — everything drawn from the grid, plus
-/// everything produced that did not leave. It lives here because there are two
-/// callers and a fleet averages both: two arithmetics would be a mean over two
-/// different questions.
+/// `import + max(0, production − export)`. All callers share this function,
+/// because a fleet averages their results.
 ///
-/// It counts a store's **round-trip losses** as consumption. Energy that went
-/// into a battery and came back smaller is on both sides of the fraction,
-/// because a connection point cannot tell a kilowatt-hour that heated water from
-/// one that warmed a cell. Every commercial home energy manager reports it the
-/// same way and the effect is under a percentage point — but it is an
-/// approximation rather than an identity, and a figure quoted to a customer
-/// should say so.
+/// It counts a store's **round-trip losses** as consumption, because a connection
+/// point cannot tell them apart. The result is an approximation, and a figure
+/// quoted to a customer should say so.
 #[must_use]
 pub fn self_sufficiency(imported_kwh: f64, produced_kwh: f64, exported_kwh: f64) -> f64 {
     let self_used = (produced_kwh - exported_kwh).max(0.0);
@@ -151,20 +128,14 @@ pub struct DayKpis {
     /// The furthest the Einspeiseleistung ever went over the § 9 EEG ceiling,
     /// watts. Zero on a compliant day.
     ///
-    /// Both § 14a and § 9 EEG are statutory limits on the same connection
-    /// point, enforced by the same guard on the same tick, so both get a
-    /// compliance answer.
-    ///
     /// Measured against the **instantaneous** ceiling, because § 9 Abs. 2 EEG
-    /// says Leistung. The quarter-hour register a settlement is built from is a
-    /// different and coarser question, and a roof can sit above the statutory
-    /// limit for minutes inside a slot whose average is under it.
+    /// says Leistung. A roof can sit above the limit for minutes inside a
+    /// quarter hour whose average is under it.
     ///
-    /// There is no companion boolean, deliberately:
-    /// [`DayKpis::respected_the_feed_in_ceiling`] derives from this number, so
-    /// the two cannot disagree. Its § 14a neighbour has one because
-    /// [`DayKpis::respected_the_grid`] is *not* derivable — a `[A1 7.2]` record
-    /// can be non-compliant for reasons an overshoot in watts does not capture.
+    /// [`DayKpis::respected_the_feed_in_ceiling`] derives from this number.
+    /// [`DayKpis::respected_the_grid`] is a field of its own because a
+    /// `[A1 7.2]` record can be non-compliant for reasons an overshoot in watts
+    /// does not capture.
     #[cfg_attr(feature = "serde", serde(default))]
     pub worst_feed_in_overshoot_w: f64,
     /// Minutes the arbiter spent with no plan it was willing to follow.
@@ -314,19 +285,12 @@ pub struct Finding {
 /// The whole fleet in one answer.
 ///
 /// `obsd` computes this and serves it at `/v1/fleet`; `agentd` reads it and
-/// correlates across the findings. Two separate deployables, so it lives here
-/// for the same reason [`DayKpis`] does — see the module note.
+/// correlates across the findings.
 ///
-/// **Lists, never rates.** Every finding is a list with a site and a date: one
-/// household in ten thousand that failed to respect a network operator's
-/// reduction is an incident with a name, and `99,99 %` is the same fact reading
-/// as success. What is averaged is averaged only over what may be — see
-/// [`Summary::self_sufficiency`] and [`Summary::saving_eur`], whose denominators
-/// are deliberately different.
-///
-/// That also bounds the document by *findings* rather than by fleet size, which
-/// is what makes it the one a consumer reads: a fleet in good order is a handful
-/// of numbers whatever its size.
+/// **Findings are lists, never rates**: each names a site and a date, and the
+/// document grows with the findings, not with the fleet. Averages cover only the
+/// days they may be taken over — see [`Summary::self_sufficiency`] and
+/// [`Summary::saving_eur`], whose denominators differ.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
@@ -389,14 +353,10 @@ pub struct Summary {
     pub unplanned_minutes: u64,
     /// Every day a device could not hold a command the arbiter gave it.
     ///
-    /// The seam between the control loop and the wiring: a charge point is off
-    /// or above the 6 A of IEC 61851 with nothing in between, so the arbiter
-    /// routinely decides a value a device cannot hold and
-    /// `ems_device::realisable` resolves it — correctly, and silently, while
-    /// every layer above goes on believing the decided value. A **named** day
-    /// rather than a rate, for the same reason `breached` is: a wallbox that
-    /// refuses a third of its commands is one household with one installation
-    /// problem, and a fleet average puts it at half a per cent.
+    /// A charge point is off or above the 6 A of IEC 61851, so the arbiter can
+    /// decide a value the device cannot hold, and `ems_device::realisable`
+    /// resolves it silently. Listed by site and day like `breached`, because it
+    /// points at one installation's problem that a fleet average would hide.
     pub clipping: Vec<Finding>,
     /// How much energy that came to across the fleet, kWh.
     pub clipped_kwh: f64,
@@ -537,13 +497,8 @@ mod a_day_a_box_can_actually_report {
 
     #[test]
     fn a_household_that_imported_anything_is_not_wholly_self_sufficient() {
-        // The property the arithmetic this replaced could violate, and did. The
-        // simulator's own version summed the loads it could see for the
-        // denominator and put `production − export` over them — so on a June day
-        // where the surplus went into a battery the numerator counted charging
-        // as self-consumption and the denominator did not, the fraction passed
-        // one, and it clamped. `just demo offline` reported **100 %
-        // self-sufficiency and 2,6 kWh imported** in the same table.
+        // Battery charging has to count on both sides of the fraction, or a
+        // sunny day would clamp at 100 % although energy was imported.
         let ss = self_sufficiency(2.6, 51.4, 6.2);
         assert!(ss < 1.0, "2,6 kWh came off the grid: {ss}");
         assert!((ss - 45.2 / 47.8).abs() < 1e-9);

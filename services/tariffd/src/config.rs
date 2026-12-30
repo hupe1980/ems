@@ -95,20 +95,14 @@ pub struct Settings {
     pub max_backoff_s: u64,
     /// The curated Modul 3 calendars, one per network operator and year.
     ///
-    /// There is no machine-readable national format for a Zählzeitdefinition —
-    /// a PDF or an Excel sheet per network operator — so somebody transcribes
-    /// each one, once per Netzgebiet rather than once per household, and this
-    /// is where the fleet keeps them. The shape of each calendar is
-    /// [`ems_grid::modul3::Transcription`], the same one a box takes as
-    /// `[tariff.modul3]`, so a transcription is portable between the two.
+    /// There is no machine-readable national format for a Zählzeitdefinition, so
+    /// somebody transcribes each operator's price sheet, once per Netzgebiet.
+    /// The shape is [`ems_grid::modul3::Transcription`], the same one a box takes
+    /// as `[tariff.modul3]`.
     ///
-    /// Every entry is checked against the BDEW Anwendungshilfe at start-up and
-    /// a violation **refuses to start** the daemon: a fleet serving windows
-    /// nobody may sell is a whole Netzgebiet of households priced against a
-    /// tariff nobody may be billed on, which is worse than one box. A
-    /// `source` is required for the same reason it is under `run --check` —
-    /// when a household queries a bill, the first question is which document
-    /// said so.
+    /// Every entry is checked against the BDEW Anwendungshilfe at start-up, and
+    /// a violation **refuses to start** the daemon. A `source` is required, so a
+    /// queried bill can be traced to its document.
     #[serde(default)]
     pub modul3: Vec<Modul3Entry>,
     /// The Model Context Protocol surface, off by default.

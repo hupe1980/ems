@@ -1,26 +1,11 @@
 //! Every S2 description one household would send, in one call.
 //!
-//! The individual `describe_*` functions in [`crate::describe`] each answer for
-//! one device. This answers for a **site**, and the difference is not
-//! convenience: it is the only way the flexibility model can be a dependency
-//! rather than a document.
+//! [`crate::describe`] answers for one device, [`describe_site`] for a whole
+//! [`Site`]. [`SiteDescription::undescribed`] names every asset the mapping gave
+//! a control type that this crate cannot express.
 //!
-//! A description function with no caller is the failure mode this workspace is
-//! most prone to — implemented, cited, tested, and reached by nothing, which no
-//! property test catches because a property is a statement about code that runs.
-//! So the reference day describes its whole household through here every run and
-//! reports the count, and [`SiteDescription::undescribed`] names anything the
-//! mapping claimed a control type for and the crate could not actually express.
-//! A number that goes up is a device that arrived; a number in `undescribed` is
-//! a `describe_*` that has not been written yet, and it says so out loud instead
-//! of being invisible.
-//!
-//! # It builds messages, it does not send them
-//!
-//! Everything here is a pure function of the site and an instant. Driving an
-//! actual session — the handshake, `SelectControlType`, the status reports, the
-//! instruction acknowledgements — needs a socket, and belongs with the daemon
-//! that owns one.
+//! The result is a pure function of the site and its context. Sending the
+//! messages needs a socket and belongs to the daemon that owns one.
 
 use std::collections::BTreeMap;
 

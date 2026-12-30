@@ -43,13 +43,11 @@ async fn main() -> anyhow::Result<()> {
              set webhook_secrets in the configuration file"
         );
     }
-    // Resolved once, at startup, and it is a **hard** failure: a reference to a
-    // secret that is not there is a deployment somebody thought they had
-    // configured, and coming up with an empty list would look exactly like one
-    // nobody configured at all.
+    // Resolved once, at startup. A reference to a secret that is not there is a
+    // **hard** failure, because an empty list would look like a deployment
+    // nobody configured.
     // Flattened to (site, secret) pairs: `verify` reports *which* key signed a
-    // report, and the site beside it is how `obsd` learns who sent it rather
-    // than believing what the payload claims.
+    // report, and the site beside it is who sent it, whatever the payload claims.
     let mut secrets: Vec<(String, ems_service::webhook::Webhook)> = Vec::new();
     for (site, keys) in &settings.webhook_secrets {
         for key in keys {

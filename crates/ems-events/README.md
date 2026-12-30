@@ -23,8 +23,6 @@ assert_eq!(kind.dataschema(), "https://hupe1980.github.io/ems/contracts/events/v
 | `de.ems.test.ping` | gateway → subscribers | internal |
 | `de.ems.site.day.reported`, `de.ems.site.departure.rehearsed` | gateway → fleet | confidential · GDPR · standard |
 
-Every type in this list is sent by something, and `cargo xtask check-events` fails on any type nothing sends.
-
 Each event arrives with:
 
 - `dataschema`, its schema URI;
